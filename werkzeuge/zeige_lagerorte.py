@@ -433,7 +433,9 @@ def main():
             chars_stat[nm] = {"zeilen": None, "stueck": None,
                               "fehler": f"{type(e).__name__}: {e}"}
             continue
-        _z_neu = lagerorte.zeilen_aus_assets(assets, ctypes, cid, "char")
+        _z_neu = lagerorte.zeilen_aus_assets(
+            assets, ctypes, cid, "char",
+            frachter_typen=esi.frachter_type_ids_safe())      # emm1316
         roh_je_bes.append((nm, assets or [],
                            {z.get("item_id") for z in _z_neu}))
         chars_stat[nm] = {
@@ -472,7 +474,8 @@ def main():
                     "fehler": f"{type(e).__name__}: {e}"}
                 continue
             _z_corp = lagerorte.zeilen_aus_assets(
-                ca, ctypes, int(corp_id), "corp", divisions=divs)
+                ca, ctypes, int(corp_id), "corp", divisions=divs,
+                frachter_typen=esi.frachter_type_ids_safe())  # emm1316
             roh_je_bes.append((f"Corp: {cname}", ca or [],
                                {z.get("item_id") for z in _z_corp}))
             chars_stat[f"Corp: {cname}"] = {

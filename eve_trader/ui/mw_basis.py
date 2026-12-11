@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea,
                                QAbstractSpinBox, QApplication, QComboBox, QDialog,
                                QDoubleSpinBox, QLineEdit, QSlider, QSpinBox, QStyle,
                                QStyleOptionViewItem, QTableWidgetItem,
-                               QWidget)
+                               QFrame, QVBoxLayout, QWidget)
 
 from ..config import KEIN_DECRYPTOR
 from ..sprache import t
@@ -100,6 +100,16 @@ ROLLE_KOPIERNAME = Qt.UserRole + 8
 # Je Runplaner-Zeile die Klick-Werte [(tid, Runs je Kopie, reaktion)] -
 # jede Namens-Kopie merkt damit die Job-Zuordnung mit (emm402).
 ROLLE_KLICKWERTE = Qt.UserRole + 9
+# DER NAME IST DER KNOPF (emm1304, Nutzer 07.12.2026: "jeder Blueprint, ERZ
+# Reaction name soll der Amber knopf sein. beim draufklicken auf den namen
+# wird schon kopiert" / "dass man direkt auf MultispectrumSHield Hardener
+# klicken kann"). ERSETZT beide Entscheide darueber: "ohne Amber-Rahmen"
+# (15.09.2026) und "kein Kopieren per Linksklick" (emm401 - der Klick merkte
+# die Job-Zuordnung damals nicht; seit emm402 tut er es).
+# Wert der Rolle an Spalte 0: "an" = amber, Klick kopiert; "grau" = grau,
+# Klick kopiert (gedeckte Erz-Zeile); "aus" = grau, KEIN Klick (emm1244:
+# gedeckte Bau-Zeile). Ohne Wert ist der Name gewoehnlicher Text.
+ROLLE_NAMENSKNOPF = Qt.UserRole + 13
 
 
 def kopier_text_rect(option_oder_view, index, item_rect=None):
@@ -139,6 +149,145 @@ def kopier_text_rect(option_oder_view, index, item_rect=None):
         return _r.adjusted(24, 0, 0, 0) if _r is not None else None
 
 
+from PySide6.QtWidgets import QStyledItemDelegate as _QSID1304   # noqa: E402
+
+
+class NamensKnopf(_QSID1304):
+    """Zeichnet den NAMEN in Spalte 0 eines Baums als Knopf und meldet den
+    Klick darauf (emm1304) - fuer jede Zeile, die `ROLLE_NAMENSKNOPF` traegt.
+
+    ZEICHNEN: die Zeile wie immer (Kaestchen, Symbol, Text), darum ein
+    abgerundeter Rahmen wie bei den Run-Knoepfen daneben: amber bei "an",
+    grau bei "grau". "aus" (erledigte Zeile) bekommt KEINEN Rahmen mehr
+    (emm1306, Nutzer 08.12.2026 mit Bild: "das sieht mir mehr wie eine
+    Warnung aus bei ESI Done" - ein Rahmen um einen Namen, den man nicht
+    mehr anklicken kann, las sich wie ein Hinweis; die Zeile sieht jetzt
+    aus wie jede andere erledigte Zeile). Bei "an" wird auch der Text
+    amber - aber nur,
+    wenn die Zeile keine eigene Farbe traegt (gruen abgehakt, violett im
+    Bau bleiben lesbar, wie sie sind).
+    KLICKEN: genau das gezeichnete Rechteck ist die Trefferflaeche (es wird
+    beim Zeichnen gemerkt - dieselbe Rechnung fuer beides, sonst klickt man
+    ins Leere). Das Kaestchen links davon bleibt frei: ein Haken darf nie
+    still die Zwischenablage ueberschreiben. Gemeldet wird beim LOSLASSEN
+    der linken Taste, wenn auch das Druecken auf demselben Knopf lag.
+    `bei_klick(item)` bekommt die Zeile."""
+
+    def __init__(self, baum, bei_klick):
+        super().__init__(baum)
+        self._baum = baum
+        self._bei_klick = bei_klick
+        self._rects = {}
+        self._gedrueckt = None
+        baum.setItemDelegateForColumn(0, self)
+        baum.viewport().setMouseTracking(True)
+        baum.viewport().installEventFilter(self)
+        # (emm1305) wird der Baum geleert, sind alle gemerkten Rechtecke
+        # alt - hier wegwerfen, nie mitten im Zeichnen.
+        try:
+            baum.model().modelReset.connect(lambda: self._rects.clear())
+        except (RuntimeError, AttributeError):
+            pass
+
+    def knopf_rect(self, opt):
+        """Rechteck des Knopfs zu einer FERTIG gefuellten Option: der Platz
+        des Textes, so breit wie der Text selbst (nicht wie die Spalte)."""
+        from PySide6.QtCore import QRect
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        r = QRect(style.subElementRect(QStyle.SE_ItemViewItemText, opt, widget))
+        breite = QFontMetrics(opt.font).horizontalAdvance(opt.text) + 14
+        r.setWidth(max(0, min(r.width(), breite)))
+        # Der Rahmen liegt UM den Text (gemessen: mit dem Zeilen-Innenabstand
+        # des Run planners ist der Textplatz nur 14 px hoch - ein Rahmen
+        # innerhalb davon schnitte in die Schrift), bleibt aber in der Zelle.
+        return r.adjusted(-3, -3, 3, 3).intersected(
+            QRect(opt.rect).adjusted(0, 1, 0, -1))
+
+    def paint(self, painter, option, index):
+        art = index.data(ROLLE_NAMENSKNOPF)
+        if art not in ("an", "grau"):
+            if art == "aus":            # emm1306: kein Rahmen, kein Rechteck
+                self._rects.pop(index.internalId(), None)
+            super().paint(painter, option, index)
+            return
+        from PySide6.QtCore import QRect, QRectF
+        from PySide6.QtGui import QBrush, QColor, QPainter, QPalette, QPen
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        if art == "an":
+            _fg = index.data(Qt.ForegroundRole)
+            _c = _fg.color() if isinstance(_fg, QBrush) else None
+            if _c is None or _c == QColor(theme.TEXT):
+                _pal = QPalette(opt.palette)
+                for _rolle in (QPalette.Text, QPalette.HighlightedText):
+                    _pal.setColor(_rolle, QColor(theme.AMBER))
+                opt.palette = _pal
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
+        r = self.knopf_rect(opt)
+        self._rects[index.internalId()] = QRect(r)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(QColor(theme.AMBER_DIM if art == "an"
+                                   else theme.MUTED), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        painter.restore()
+
+    def rect_von(self, item):
+        """Das zuletzt GEZEICHNETE Knopf-Rechteck dieser Zeile (Koordinaten
+        des Viewports) oder None - fuer den Klick und fuer Pruefungen."""
+        try:
+            return self._rects.get(
+                self._baum.indexFromItem(item, 0).internalId())
+        except Exception:
+            return None
+
+    def _treffer(self, pos):
+        idx = self._baum.indexAt(pos)
+        if not idx.isValid() or idx.column() != 0:
+            return None
+        if idx.data(ROLLE_NAMENSKNOPF) not in ("an", "grau"):
+            return None
+        _zeile = self._baum.visualRect(idx).adjusted(-6, -6, 6, 6)
+        r = self._rects.get(idx.internalId())
+        if r is None or not _zeile.contains(r.center()):
+            # KEIN oder ein ALTES Rechteck (emm1305, Befund der Durchsicht:
+            # nach einem Neuaufbau oder Rollen kann das gemerkte Rechteck
+            # fehlen oder woanders liegen, bis die Zeile neu gezeichnet ist
+            # - der Klick ginge ins Leere). Dann JETZT zeichnen und noch
+            # einmal nachsehen.
+            self._baum.viewport().repaint()
+            r = self._rects.get(idx.internalId())
+            if r is None or not _zeile.contains(r.center()):
+                return None
+        return idx if r.contains(pos) else None
+
+    def eventFilter(self, obj, ev):
+        try:
+            _typ = ev.type()
+            if _typ == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                _idx = self._treffer(ev.position().toPoint())
+                self._gedrueckt = (_idx.internalId() if _idx is not None
+                                   else None)
+            elif (_typ == QEvent.MouseButtonRelease
+                  and ev.button() == Qt.LeftButton):
+                _idx = self._treffer(ev.position().toPoint())
+                _g, self._gedrueckt = self._gedrueckt, None
+                if _idx is not None and _idx.internalId() == _g:
+                    self._bei_klick(self._baum.itemFromIndex(_idx))
+            elif _typ == QEvent.MouseMove:
+                if self._treffer(ev.position().toPoint()) is not None:
+                    self._baum.viewport().setCursor(Qt.PointingHandCursor)
+                else:
+                    self._baum.viewport().unsetCursor()
+        except RuntimeError:
+            pass                      # Baum schon abgeraeumt
+        return False
+
+
 # ---- KARTEN VON HAND ANORDNEN ---------------------------------------------
 # NUTZER, 15.09.2026: "koennen wir einen Button einfuehren 'Baupläne selber
 # anordnen' und dann kann man die per Drag and Drop so ziehen wie man will.
@@ -154,6 +303,79 @@ def kopier_text_rect(option_oder_view, index, item_rect=None):
 # MAUSRAD BLEIBT MAUSRAD: gefiltert werden nur Druecken/Bewegen/Loslassen der
 # LINKEN Taste. Wheel-Ereignisse laufen unangetastet an die Bildlaufleiste -
 # ausdrueckliche Nutzer-Bedingung ("scrollen muss auch gehen").
+class BaumGruppe(QWidget):
+    """Eine Kopf-Karte und darunter eingerueckte Karten, links mit einer
+    Baum-Linie verbunden (emm1100, Nutzer 28.11.2026: "man soll sehen das
+    sie mit einer zusammenfuehrenden Linie auf der linken seite der karten
+    miteinander verbunden sind wie ein Baum ganz links also am Anfang vom
+    Baum eine neue Karte da steht Parallel Buildplans").
+
+    Die Linie wird GEZEICHNET, nicht aus Rahmen zusammengesetzt: sie
+    folgt den Karten, egal wie hoch eine wird (ein aufgeklapptes Buendel).
+    `linien()` liefert dieselben Strecken, die `paintEvent` zieht - damit
+    eine Pruefung messen kann, was gezeichnet wird."""
+    EINZUG = 34          # wie die Kinder eines Buendels
+    AST_HOEHE = 42       # Mitte einer Plan-Karte (84 px)
+
+    def __init__(self, kopf, farbe, parent=None):
+        super().__init__(parent)
+        self._farbe = farbe
+        self._kopf = kopf
+        self._kinder = []
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(7)
+        v.addWidget(kopf)
+        self._box = QWidget(self)
+        self._bv = QVBoxLayout(self._box)
+        self._bv.setContentsMargins(self.EINZUG, 0, 0, 0)
+        self._bv.setSpacing(7)
+        v.addWidget(self._box)
+
+    def kind(self, w):
+        self._bv.addWidget(w)
+        self._kinder.append(w)
+
+    def kinder(self):
+        return list(self._kinder)
+
+    def linien(self):
+        """[(x1, y1, x2, y2)]: der Stamm vom Kopf bis zum letzten Kind,
+        dann je Kind ein Ast nach rechts bis kurz vor die Karte."""
+        # BIS AN DIE KARTE (emm1105, Nutzer-Bild 28.11.2026: "die Striche
+        # duerfen gerne bis hin zu den karten gehen und nicht so weit weg
+        # driften"): der Ast endet an der linken Kante der KARTE, nicht an
+        # einem festen Mass - die Karte kann in ihrer Huelle mittig stehen.
+        from PySide6.QtCore import QPoint
+        x = self.EINZUG // 2
+        aeste = []
+        for k in self._kinder:
+            if k.isHidden():
+                continue
+            # de_scan6: aus - Objektname der Plan-Karte, kein Anzeigetext
+            karte = k.findChild(QFrame, "Card") or k
+            # de_scan6: an
+            p = karte.mapTo(self, QPoint(0, 0))
+            aeste.append((p.y() + min(karte.height() // 2, self.AST_HOEHE),
+                          max(x + 4, p.x())))
+        if not aeste:
+            return []
+        oben = self._kopf.y() + self._kopf.height()
+        return ([(x, oben, x, aeste[-1][0])]
+                + [(x, y, xe, y) for y, xe in aeste])
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        stift = QPen(QColor(self._farbe))
+        stift.setWidth(2)
+        p.setPen(stift)
+        for x1, y1, x2, y2 in self.linien():
+            p.drawLine(x1, y1, x2, y2)
+        p.end()
+
+
 class KartenSortierer(QObject):
     """Macht Widgets in einem QVBoxLayout mit der Maus verschiebbar.
 
@@ -685,6 +907,123 @@ def zerstoert(w):
         return True
 
 
+# ---------------------------------------------------------------------------
+# TIPPEN IM DROPDOWN TROTZ STERN (emm1127). Nutzer 29.11.2026: "In den
+# Dropdowns gibts stationen mit einem Stern vornedran ... ausserdem kann ich so
+# kein buchstabe auf tastatur eingeben und die station laesst sich finden,
+# weil ein stern da am anfang ist und kein buchstabe".
+# Der Stern markiert eine SPIELERSTRUKTUR (die fuenf festen Hubs und
+# zusaetzliche NPC-Stationen haben keinen). Qt sucht beim Tippen nach dem
+# TEXTANFANG - der war dort immer der Stern. Der Text bleibt, wie er ist
+# (andere Stellen lesen ihn); gesucht wird am Namen dahinter.
+# ---------------------------------------------------------------------------
+def tipp_text(text) -> str:
+    """Der Name eines Dropdown-Eintrags, wie man ihn tippt: ohne fuehrende
+    Markierungen (Stern, Symbol, Leerzeichen), klein. Rein."""
+    s = str(text or "")
+    i = 0
+    while i < len(s) and not s[i].isalnum():
+        i += 1
+    return s[i:].lower()
+
+
+def tipp_treffer(texte, puffer, start=-1):
+    """Index des naechsten Eintrags, dessen Name mit `puffer` beginnt - oder
+    None. EIN Buchstabe geht vom Eintrag NACH `start` reihum weiter (derselbe
+    Buchstabe noch einmal = der naechste Treffer); mehrere Buchstaben suchen
+    ab `start` selbst. Rein."""
+    p = str(puffer or "").lower()
+    n = len(texte or ())
+    if not p or not n:
+        return None
+    ab = (int(start) + 1) if len(p) == 1 else max(0, int(start))
+    for k in range(n):
+        i = (ab + k) % n
+        if tipp_text(texte[i]).startswith(p):
+            return i
+    return None
+
+
+class _TippSuche(QObject):
+    """Ereignisfilter fuer `tippen_ohne_stern`."""
+    PAUSE_S = 1.0
+
+    def __init__(self, cb):
+        super().__init__(cb)
+        self._cb = cb
+        self._puffer = ""
+        self._zeit = 0.0
+
+    def eventFilter(self, obj, ev):
+        if ev.type() != QEvent.KeyPress:
+            return False
+        try:
+            tx = ev.text()
+            if (not tx or len(tx) != 1 or not tx.isprintable() or tx == " "
+                    or ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier
+                                         | Qt.MetaModifier)):
+                return False
+            import time as _t
+            jetzt = _t.monotonic()
+            if jetzt - self._zeit > self.PAUSE_S:
+                self._puffer = ""
+            self._zeit = jetzt
+            cb = self._cb
+            texte = [cb.itemText(i) for i in range(cb.count())]
+            offen = cb.view().isVisible()
+            start = (cb.view().currentIndex().row() if offen
+                     else cb.currentIndex())
+            # Derselbe Buchstabe noch einmal = weiterblaettern.
+            if self._puffer == tx.lower():
+                puffer = self._puffer
+            else:
+                puffer = self._puffer + tx.lower()
+            i = tipp_treffer(texte, puffer, start)
+            if i is None and len(puffer) > 1:
+                puffer = tx.lower()
+                i = tipp_treffer(texte, puffer, start)
+            self._puffer = puffer
+            if i is not None:
+                if offen:
+                    cb.view().setCurrentIndex(cb.model().index(i, 0))
+                else:
+                    cb.setCurrentIndex(i)
+            return True
+        except RuntimeError:
+            return False
+
+
+def combo_index_von(cb, wert):
+    """Index des Eintrags, dessen Daten `wert` sind - oder -1.
+
+    WARUM NICHT `findData` (emm1212, Nutzer 03.12.2026: "multi hub wurde
+    schon wieder nicht gespeichert"): die Hub-Dropdowns tragen fuer eine
+    Spielerstruktur das Tupel ("struct", id). `QComboBox.findData` findet
+    ein Tupel NIE (gemessen: -1, auch fuer dasselbe Tupel), nur einfache
+    Werte wie "jita". Dazu kommt die gespeicherte Form: aus dem Tupel wird
+    in der settings.json eine LISTE. Beim Oeffnen eines Plans fiel deshalb
+    jede Struktur auf den ersten Eintrag zurueck, und die Zeile danach
+    (`... = cb.currentData()`) ueberschrieb die geladene Wahl. Hier wird
+    selbst verglichen, Liste und Tupel gelten als dasselbe."""
+    def _norm(d):
+        return tuple(d) if isinstance(d, (list, tuple)) else d
+    _w = _norm(wert)
+    for _i in range(cb.count()):
+        if _norm(cb.itemData(_i)) == _w:
+            return _i
+    return -1
+
+
+def tippen_ohne_stern(cb):
+    """Ein Dropdown, dessen Eintraege mit einer Markierung beginnen koennen,
+    per Tastatur durchsuchbar machen (s. oben). -> cb"""
+    f = _TippSuche(cb)
+    cb.installEventFilter(f)
+    cb.view().installEventFilter(f)
+    cb._tipp_suche = f
+    return cb
+
+
 def ohne_mausrad(w):
     """Bedienelement nur per Klick/Tastatur: das Mausrad scrollt die Seite."""
     w.installEventFilter(_RadSperre(w))
@@ -1181,3 +1520,744 @@ class MinimizableDialog(QDialog):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+def tipp_html(text, width=460):
+    """Einen Tooltip-Text als Rich-Text mit fester Maximalbreite (emm1062,
+    Nutzer 27.11.2026: "alle Tooltipps sollen eine maximale laenge der
+    Textbox haben, lieber mehr zeilen wenn der Text lang ist als nur eine
+    Zeile und viel zu lange"). Dasselbe Format wie
+    `MainWindow._wrap_tooltips`; schon formatierter Text (beginnt mit "<")
+    bleibt, leerer Text bleibt leer. Rein -> str."""
+    import html as _html
+    from . import theme as _theme
+    txt = str(text or "")
+    if not txt.strip() or txt.lstrip().startswith("<"):
+        return txt
+    body = _html.escape(txt).replace("\n", "<br>")
+    # de_scan3: aus  (CSS im Rich-Text-Tooltip, kein Anzeigetext)
+    return (f"<div style='max-width:{int(width)}px; white-space:normal; "
+            f"font-size:13px; font-weight:400; color:{_theme.TEXT};'>"
+            f"{body}</div>")
+    # de_scan3: an
+
+
+class _ListenTipp(QObject):
+    """Tooltips der EINTRAEGE eines Dropdowns (emm1062). Qt zeigt sie als
+    EINE Zeile am Mauszeiger - quer ueber das Fenster und mitten auf der
+    aufgeklappten Liste (Nutzer, Screenshot: "tooltipps ueber
+    Autodecryptors verdecken den button/Dropdown"). `_wrap_tooltips`
+    erreicht sie nicht: es sind Eintrags-Daten (ToolTipRole), keine
+    Widget-Tooltips. Dieser Filter sitzt am Viewport der Liste, bricht den
+    Text um (`tipp_html`) und zeigt ihn UNTER der aufgeklappten Liste."""
+
+    def __init__(self, combo, width=460):
+        super().__init__(combo)
+        self._combo = combo
+        self._width = int(width)
+
+    def tipp_fuer(self, index):
+        """Umgebrochener Tooltip des Eintrags (leer = keiner)."""
+        try:
+            return tipp_html(index.data(Qt.ToolTipRole) if index.isValid()
+                             else "", self._width)
+        except RuntimeError:
+            return ""
+
+    def ort(self):
+        """Wo der Tooltip erscheint: linke untere Ecke der aufgeklappten
+        Liste (Bildschirm-Koordinaten) - er verdeckt keinen Eintrag."""
+        fenster = self._combo.view().window()
+        return fenster.mapToGlobal(fenster.rect().bottomLeft())
+
+    def eventFilter(self, obj, event):
+        try:
+            if event.type() == QEvent.ToolTip:
+                from PySide6.QtWidgets import QToolTip
+                view = self._combo.view()
+                txt = self.tipp_fuer(view.indexAt(event.pos()))
+                if txt:
+                    QToolTip.showText(self.ort(), txt, view)
+                else:
+                    QToolTip.hideText()
+                return True
+        except RuntimeError:
+            pass
+        return False
+
+
+def listen_tipps(combo, width=460):
+    """Die Eintrags-Tooltips EINES Dropdowns umbrechen und unter die Liste
+    setzen (emm1062). Mehrfach-Aufruf ist harmlos (ein Filter je Dropdown).
+    -> der Filter."""
+    alt = getattr(combo, "_listen_tipp1062", None)
+    if alt is not None:
+        return alt
+    f = _ListenTipp(combo, width)
+    combo.view().viewport().installEventFilter(f)
+    combo._listen_tipp1062 = f
+    return f
+
+
+class ZweiTabellen(QObject):
+    """ZWEI KARTEN NEBENEINANDER, EINE LISTE (emm1070, Nutzer 27.11.2026:
+    "mach das skills fenster so dass man die charaktere scrollen kann ohne
+    das die Skills verschwinden, also skills und charaktere in 2 karten
+    legen"). Links die festen Spalten (so breit wie ihr Inhalt), rechts der
+    Rest mit eigenem Querbalken. Beide rollen SENKRECHT gemeinsam, die
+    Auswahl einer Zeile gilt in beiden, und sortiert wird die GEMEINSAME
+    Zeilenliste - ein Klick auf einen Spaltenkopf egal welcher Karte ordnet
+    beide (zwei getrennt sortierte Tabellen liefen sofort auseinander).
+
+    `zeilen` = [(zellen_links, zellen_rechts)], Zelle = dict mit
+    "t" Text, "v" Sortierwert (Zahl; fehlt er, sortiert der Text),
+    "farbe", "fett", "mitte", "rolle" (-> Qt.UserRole)."""
+
+    def __init__(self, kopf_links, kopf_rechts, zeilen, sortierbar=False,
+                 parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+        self.zeilen = list(zeilen)
+        self.sortierbar = bool(sortierbar)
+        self.sortiert = None                 # (seite, spalte, absteigend)
+        self._sync = False
+        self.links = self._tabelle(kopf_links, 0)
+        self.rechts = self._tabelle(kopf_rechts, 1)
+        self.links.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        _vl, _vr = self.links.verticalScrollBar(), self.rechts.verticalScrollBar()
+        _vr.valueChanged.connect(lambda v: self._rollen(_vl, v))
+        _vl.valueChanged.connect(lambda v: self._rollen(_vr, v))
+        self.links.itemSelectionChanged.connect(lambda: self._wahl(0))
+        self.rechts.itemSelectionChanged.connect(lambda: self._wahl(1))
+        self.widget = QWidget(parent)
+        lay = QHBoxLayout(self.widget)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self.links)
+        lay.addWidget(self.rechts, 1)
+        self.fuellen()
+
+    def _tabelle(self, kopf, seite):
+        from PySide6.QtWidgets import (QAbstractItemView, QHeaderView,
+                                       QTableWidget)
+        tb = QTableWidget(0, len(kopf))
+        tb.setHorizontalHeaderLabels(list(kopf))
+        tb.verticalHeader().setVisible(False)
+        tb.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        tb.setSelectionBehavior(QAbstractItemView.SelectRows)
+        tb.setSelectionMode(QAbstractItemView.SingleSelection)
+        tb.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        tb.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        # BEIDE mit Querbalken-Platz: nur dann sind die zwei Sichtfenster
+        # gleich hoch und das gemeinsame Rollen stimmt bis zur letzten Zeile.
+        tb.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        hh = tb.horizontalHeader()
+        for c in range(len(kopf)):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        if self.sortierbar:
+            hh.setSectionsClickable(True)
+            hh.sectionClicked.connect(lambda c, _s=seite: self.sortieren(_s, c))
+        kopier_menue(tb)
+        return tb
+
+    def _rollen(self, balken, wert):
+        if balken.value() != wert:
+            balken.setValue(wert)
+
+    def _wahl(self, seite):
+        if self._sync:
+            return
+        quelle, ziel = ((self.links, self.rechts) if seite == 0
+                        else (self.rechts, self.links))
+        self._sync = True
+        try:
+            r = quelle.currentRow()
+            if r >= 0 and quelle.selectedItems():
+                ziel.selectRow(r)
+            else:
+                ziel.clearSelection()
+        finally:
+            self._sync = False
+
+    @staticmethod
+    def _zelle(z):
+        from PySide6.QtGui import QColor
+        it = QTableWidgetItem(str(z.get("t", "")))
+        if z.get("mitte"):
+            it.setTextAlignment(Qt.AlignCenter)
+        if z.get("farbe"):
+            it.setForeground(QColor(z["farbe"]))
+        if z.get("fett"):
+            f = it.font()
+            f.setBold(True)
+            it.setFont(f)
+        if z.get("rolle") is not None:
+            it.setData(Qt.UserRole, z["rolle"])
+        return it
+
+    def fuellen(self):
+        """Beide Karten aus `zeilen` neu fuellen (nach dem Sortieren)."""
+        for seite, tb in ((0, self.links), (1, self.rechts)):
+            tb.setRowCount(len(self.zeilen))
+            for r, z in enumerate(self.zeilen):
+                for c, zelle in enumerate(z[seite]):
+                    if c < tb.columnCount():
+                        tb.setItem(r, c, self._zelle(zelle))
+        self.links.resizeColumnsToContents()
+        self.rechts.resizeColumnsToContents()
+        for r in range(len(self.zeilen)):
+            h = max(self.links.rowHeight(r), self.rechts.rowHeight(r))
+            self.links.setRowHeight(r, h)
+            self.rechts.setRowHeight(r, h)
+        # Die linke Karte ist so breit wie ihre Spalten - nie breiter, nie
+        # mit eigenem Querbalken.
+        self.links.setFixedWidth(
+            sum(self.links.columnWidth(c)
+                for c in range(self.links.columnCount()))
+            + 2 * self.links.frameWidth() + 2)
+
+    @staticmethod
+    def _schluessel(zelle):
+        v = zelle.get("v")
+        if isinstance(v, (int, float)):
+            return (0, float(v), "")
+        return (1, 0.0, str(zelle.get("t", "")).lower())
+
+    def sortieren(self, seite, spalte, absteigend=None):
+        """Die GEMEINSAME Zeilenliste nach einer Spalte ordnen. Derselbe
+        Kopf noch einmal: Richtung wechselt. -> (seite, spalte, absteigend)"""
+        if not self.sortierbar:
+            return None
+        if absteigend is None:
+            alt = self.sortiert
+            absteigend = bool(alt and alt[0] == seite and alt[1] == spalte
+                              and not alt[2])
+        self.zeilen.sort(key=lambda z: self._schluessel(z[seite][spalte]),
+                         reverse=bool(absteigend))
+        self.sortiert = (seite, spalte, bool(absteigend))
+        self.fuellen()
+        for s, tb in ((0, self.links), (1, self.rechts)):
+            hh = tb.horizontalHeader()
+            hh.setSortIndicatorShown(s == seite)
+            if s == seite:
+                hh.setSortIndicator(spalte, Qt.DescendingOrder if absteigend
+                                    else Qt.AscendingOrder)
+        return self.sortiert
+
+
+def dropdown_pfeil(combo, farbe=None, groesse=18):
+    """EIN PFEIL RECHTS IM DROPDOWN (emm1071, Nutzer 27.11.2026, Screenshot:
+    "auto decryptor und auto Build plan ist nicht erkenntlich genug dass es
+    ein Dropdown menu ist, zeige einen pfeil oder sowas als symbol noch
+    zusaetzlich"). Das Thema zeichnet Dropdowns bewusst ohne Pfeil - bei den
+    amber AUSLOESERN sieht das aus wie ein Knopf. Der Pfeil ist ein
+    gezeichnetes Symbol (icons "chevron") in einem Kind-Label am rechten
+    Rand; Klicks gehen durch ihn hindurch an das Dropdown. KEINE Bilddatei.
+    Mehrfach-Aufruf harmlos. -> das Label."""
+    alt = getattr(combo, "_dropdown_pfeil1071", None)
+    if alt is not None:
+        return alt
+    from PySide6.QtWidgets import QHBoxLayout, QLabel
+    lbl = QLabel(combo)
+    lbl.setPixmap(icons.pixmap("chevron", farbe, groesse, 2.4))
+    lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    lbl.setStyleSheet("background:transparent; border:none; padding:0px;")
+    lay = QHBoxLayout(combo)
+    lay.setContentsMargins(0, 0, 9, 0)
+    lay.addStretch(1)
+    lay.addWidget(lbl)
+    combo._dropdown_pfeil1071 = lbl
+    return lbl
+
+
+class _BeiGroesse(QObject):
+    """Ruft `fn`, kurz nachdem ein Widget seine GROESSE geaendert hat
+    (entprellt - waehrend des Ziehens am Fensterrand kommen Dutzende
+    Ereignisse). emm1081."""
+
+    def __init__(self, widget, fn, ms=120):
+        super().__init__(widget)
+        self._fn = fn
+        self._tm = QTimer(self)
+        self._tm.setSingleShot(True)
+        self._tm.setInterval(int(ms))
+        self._tm.timeout.connect(self._los)
+        widget.installEventFilter(self)
+
+    def _los(self):
+        try:
+            self._fn()
+        except RuntimeError:
+            pass                      # Fenster inzwischen geschlossen
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self._tm.start()
+        return False
+
+
+# ---------------------------------------------------------------------------
+# NAMENS-SUCHE: NUR NAMEN, DIE MIT DEM GETIPPTEN BEGINNEN (emm1297, ersetzt
+# emm1296 vom selben Tag). Nutzer 06.12.2026, Bild "New build plan": "Rhea"
+# getippt - die Liste zeigte "Medium Warhead Flare Catalyst II", "Medium
+# Warhead Rigor Catalyst I", ..., "Rhea" erst in der Mitte ("Warhead"
+# enthaelt die Buchstaben "rhea"). emm1296 stellte "Rhea" nur nach OBEN und
+# liess die "Warhead"-Treffer darunter stehen. Er dazu: "nein rhea soll
+# kommen aber nicht das andere was rhea im namen hat" und "also nur von
+# beginn am im namen nicht mittendrin".
+def such_treffer(namen, text):
+    """Die Namen, die das Vorschlagsfenster fuer `text` zeigen soll - in
+    dieser Reihenfolge. Gross/Klein egal; Leerzeichen zaehlen wie getippt.
+
+    STUFEN, die erste mit Treffern gewinnt ALLEIN:
+      1. der Name BEGINNT mit dem Text (der genaue Name zuerst, sonst nach
+         dem Alphabet) - "Rhea" -> "Rhea", "Rhea Blueprint"; kein "Warhead";
+      2. sonst: ein WORT im Namen beginnt damit ("Locus" -> "Large Energy
+         Locus Coordinator II");
+      3. sonst: der Text steht irgendwo im Namen.
+    Stufe 2 und 3 sind MEINE Ergaenzung (nicht sein Wort): ohne sie bliebe
+    die Liste leer, sobald kein Name so anfaengt - gezeigt wird "mittendrin"
+    also nur, wenn es vorn nichts gibt. Ohne Text: alle Namen nach dem
+    Alphabet (wie bisher). Rein."""
+    import re
+    liste = [str(n) for n in (namen or [])]
+    # NICHT STUTZEN (emm1305, Befund der Durchsicht, gemessen): Qt filtert
+    # die Vorschlaege mit GENAU dem getippten Text, samt Leerzeichen - ein
+    # gestutzter Text hier ergab bei "rhea " eine andere Liste als Qt danach
+    # zeigte (der genaue Name "Rhea" fiel weg). Jetzt rechnen beide mit
+    # demselben Text; nur eine Eingabe aus lauter Leerzeichen gilt als leer.
+    q = str(text or "").lower()
+    if not q.strip():
+        return sorted(liste, key=str.lower)
+    wort = re.compile(r"(?<![a-z0-9])" + re.escape(q))
+
+    def _rang(n):
+        _l = n.lower()
+        if _l == q:
+            return 0
+        if _l.startswith(q):
+            return 1
+        if wort.search(_l):
+            return 2
+        return 3 if q in _l else 4
+    _mit = sorted((_rang(n), n.lower(), n) for n in liste)
+    for _stufen in ((0, 1), (2,), (3,)):
+        _t = [n for _r, _l, n in _mit if _r in _stufen]
+        if _t:
+            return _t
+    return []
+
+
+from PySide6.QtWidgets import QCompleter as _QCompleter1296      # noqa: E402
+from PySide6.QtCore import QStringListModel as _QSLM1296         # noqa: E402
+
+
+class RangCompleter(_QCompleter1296):
+    """QCompleter, der nur die Namen aus `such_treffer` anbietet (emm1297).
+
+    ZWEI Modelle: die QUELLE (alle Namen - das QStringListModel, das der
+    Aufrufer uebergibt und spaeter selbst neu fuellt) und die SICHT (was
+    Qt zu sehen bekommt). Die Sicht wird bei JEDER Eingabe neu aus der
+    Quelle gebaut - in `splitPath`, das Qt genau dann ruft, wenn es den
+    getippten Text uebernimmt, also VOR seinem eigenen Filtern - und wenn
+    die Quelle neu gefuellt wird. Qts Teilwort-Filter laeuft weiter, laesst
+    aber alles durch, was die Sicht enthaelt. emm1296 ordnete noch das eine
+    Modell um; ausblenden geht so nicht, ohne Namen zu verlieren."""
+
+    def __init__(self, *args):
+        _modell = None
+        if args and isinstance(args[0], _QSLM1296):
+            _modell, args = args[0], args[1:]
+        super().__init__(*args)
+        self._quelle = None
+        self._sicht = _QSLM1296(self)
+        super().setModel(self._sicht)
+        if _modell is not None:
+            self.setModel(_modell)
+
+    def setModel(self, modell):
+        if not isinstance(modell, _QSLM1296):
+            self._quelle = None
+            super().setModel(modell)
+            return
+        self._quelle = modell
+        modell.modelReset.connect(lambda: self._nachziehen())
+        self._nachziehen()
+
+    def quelle(self):
+        """Das Modell mit ALLEN Namen (das der Aufrufer fuellt)."""
+        return self._quelle
+
+    def _nachziehen(self, text=None):
+        try:
+            if self._quelle is None:
+                return
+            _neu = such_treffer(
+                self._quelle.stringList(),
+                self.completionPrefix() if text is None else text)
+            if _neu != self._sicht.stringList():
+                self._sicht.setStringList(_neu)
+        except RuntimeError:
+            pass                       # Modell schon abgeraeumt (Fenster zu)
+
+    def splitPath(self, path):
+        self._nachziehen(path)
+        return super().splitPath(path)
+
+
+def namens_completer(namen, parent, sichtbar=12):
+    """Fertig eingestellter `RangCompleter` ueber eine Namensliste: Popup,
+    Namen ab Beginn (`such_treffer`), Gross/Klein egal - fuer die Auswahlfenster
+    "New build plan" und "Add end product"."""
+    comp = RangCompleter(parent)
+    comp.setModel(_QSLM1296(sorted((str(n) for n in (namen or [])),
+                                   key=str.lower), comp))
+    comp.setCompletionMode(_QCompleter1296.PopupCompletion)
+    comp.setFilterMode(Qt.MatchContains)
+    comp.setCaseSensitivity(Qt.CaseInsensitive)
+    comp.setMaxVisibleItems(int(sichtbar))
+    return comp
+
+
+from PySide6.QtWidgets import (QFrame as _QFrame1141,          # noqa: E402
+                               QScrollArea as _QScroll1141,
+                               QWidget as _QWidget1141)
+
+
+class FensterRoller(_QScroll1141):
+    """DER GANZE FENSTERINHALT ROLLT, STATT GEQUETSCHT ZU WERDEN (emm1141).
+
+    Nutzer 30.11.2026 (fuenfte Meldung zum Bauplan-Fenster): "wenn ich
+    zusaetzlich noch den Details Tab oeffne werden alle Textboxen ebenfalls
+    zusammengedrueckt" - auf die Rueckfrage "Ja, Bildlaufleiste".
+    Das Fenster hat eine feste Mindestgroesse (820 x 420), sein Inhalt
+    braucht aber oft mehr; Qt drueckte dann ALLES unter die Mindesthoehe
+    (Zeilen uebereinander). Gemessen: den Reitern unten weniger Hoehe zu
+    geben hilft nur auf zwei von fuenf Reitern und quetscht "Materials".
+
+    REGEL, GENAU EINE: der Inhalt ist so hoch wie das Fenster - ausser er
+    braucht MINDESTENS mehr, dann bekommt er genau diese Hoehe und rechts
+    erscheint die Bildlaufleiste. "Mindestens" wird mit dem Umbruch bei der
+    echten Breite gemessen (`totalMinimumHeightForWidth`, emm1140). Solange
+    alles passt, verhaelt sich das Fenster wie vorher.
+    Bewusst NICHT `setWidgetResizable(True)`: Qt nimmt dort bei Layouts mit
+    Hoehe-fuer-Breite die WUNSCH-Hoehe, die Leiste kaeme dann auch, wenn
+    alles noch passt."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(False)
+        self.setFrameShape(_QFrame1141.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._innen = _QWidget1141()
+        self.setWidget(self._innen)
+        self._laeuft = False
+
+    def inhalt(self):
+        return self._innen
+
+    def noetig(self, breite) -> int:
+        """Mindesthoehe des Inhalts bei dieser Breite (0 ohne Layout)."""
+        lay = self._innen.layout()
+        if lay is None:
+            return 0
+        if lay.hasHeightForWidth():
+            return int(lay.totalMinimumHeightForWidth(int(breite)))
+        return int(lay.minimumSize().height())
+
+    def anpassen(self):
+        """Inhalt auf Fenstergroesse - oder auf seine Mindesthoehe, wenn die
+        groesser ist (dann mit Leiste). -> True, wenn gerollt wird."""
+        if self._laeuft:
+            return False
+        self._laeuft = True
+        try:
+            b, h = int(self.width()), int(self.height())
+            if b <= 0 or h <= 0:
+                return False
+            if self.noetig(b) <= h:
+                if self.verticalScrollBarPolicy() != Qt.ScrollBarAlwaysOff:
+                    self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                if self._innen.size().width() != b or self._innen.size().height() != h:
+                    self._innen.resize(b, h)
+                return False
+            if self.verticalScrollBarPolicy() != Qt.ScrollBarAlwaysOn:
+                self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+            b2 = max(1, b - int(self.verticalScrollBar().sizeHint().width()))
+            n2 = self.noetig(b2)
+            if n2 <= h:
+                # Schmaler braucht nie WENIGER Hoehe - passt es bei der
+                # schmaleren Breite, war der Wert fuer die volle Breite
+                # veraltet (gemessen in b1141: Leiste stand, obwohl der
+                # Inhalt genau so hoch war wie das Fenster). Also: passt.
+                self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                if self._innen.size().width() != b or self._innen.size().height() != h:
+                    self._innen.resize(b, h)
+                return False
+            h2 = max(h, n2)
+            if self._innen.size().width() != b2 or self._innen.size().height() != h2:
+                self._innen.resize(b2, h2)
+            return True
+        except RuntimeError:                 # Qt-Objekt schon geloescht
+            return False
+        finally:
+            self._laeuft = False
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.anpassen()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.anpassen()
+
+    def eventFilter(self, obj, ev):
+        # QScrollArea haengt sich selbst als Filter an sein Widget - hier
+        # kommt also jede Layout-Anfrage des Inhalts vorbei.
+        aus = super().eventFilter(obj, ev)
+        try:
+            if obj is self._innen and ev.type() == QEvent.LayoutRequest:
+                self.anpassen()
+        except RuntimeError:
+            pass
+        return aus
+
+
+def bei_groesse(widget, fn, ms=120):
+    """`fn` nach jeder Groessenaenderung von `widget` rufen (einmal je
+    Widget - ein zweiter Aufruf gibt den vorhandenen Filter zurueck)."""
+    alt = getattr(widget, "_bei_groesse1081", None)
+    if alt is not None:
+        return alt
+    f = _BeiGroesse(widget, fn, ms)
+    widget._bei_groesse1081 = f
+    return f
+
+
+# ---------------------------------------------------------------------------
+# RESTZEIT IM RUN PLANNER (emm1313, Nutzer 08.12.2026: "Koennen wir im
+# Runplaner so wie in Industry Jobs anzeigen lassen wenn etwas 'building'
+# status also blue Dot hat, wie lange es noch dauert? mit auch so
+# fortschrittsbalken der runter laeuft? keine sekunden anzeige aber bis minute
+# genau reicht. Plus im uebertitel wie 'Copying, invention, Component usw..
+# anzeigen wie lange es noch dauert bis die komplette Gruppe ferrtig ist? ...
+# zeigt halt einfach verifacht gesagt den am laengsten dauernden Job an" und
+# "Diese Anzeige darf rechts neben Time stehen").
+#
+# Die Zeile traegt in Spalte 3 (Time) die Rolle `ROLLE_REST` = (start, ende)
+# in Epochensekunden; der Stufen-Kopf traegt seit emm1315 dasselbe Paar des
+# Jobs, der in der Stufe zuletzt fertig wird (vorher (None, ende) ohne
+# Balken - Nutzer 08.12.2026 mit Bild des Stufen-Kopfs: "das ist kein
+# Fortschritsbalken wie in Industry Jobs, das ist einfach eine Zahl").
+# GEZEICHNET wird rechts in derselben Zelle, die Restzeit wird
+# BEIM ZEICHNEN aus der Uhr gerechnet: ein Takt im Fenster stoesst nur das
+# Neuzeichnen an, es gibt keine Liste von Zeilen, die veralten koennte.
+# BEWUSST KEINE NEUE SPALTE: viele Stellen (und ein gemerkter Kopf-Zustand
+# des Nutzers) rechnen mit den sechs Spalten des Run planners.
+ROLLE_REST = Qt.UserRole + 14
+
+
+def rest_von_jobs(jobs, ts, mit_bereit=False):
+    """(start, ende) des LAUFENDEN Jobs, der zuletzt fertig wird - dann ist
+    die ganze Zeile durch. `ts` macht aus einem ESI-Zeitstempel
+    Epochensekunden (None = unlesbar). Abholbereite und pausierte Jobs
+    zaehlen nicht (die laufen nicht mehr bzw. gerade nicht). Ohne laufenden
+    Job mit lesbarem Ende: None. Rein.
+
+    `mit_bereit` (emm1317): auch ABHOLBEREITE Jobs zaehlen - fuer die Zeile,
+    an der nur noch abzuliefern ist; ihr Ende liegt in der Vergangenheit,
+    der Zeichner schreibt dann "Ready"."""
+    best = None
+    _ok = (None, "active", "ready") if mit_bereit else (None, "active")
+    for j in jobs or ():
+        if j.get("status") not in _ok:
+            continue
+        e = ts(j.get("end_date"))
+        if e is None:
+            continue
+        if best is None or e > best[1]:
+            best = (ts(j.get("start_date")), e)
+    return best
+
+
+def rest_fuer_zeile(jobs_item, cname, runs, benutzt, ts):
+    """((start, ende) | None, [job_ids]) - die Restzeit fuer eine Zeile, die
+    laut ESI-Budget LAEUFT, der aber kein eigener Job zugeordnet ist
+    (emm1317, Nutzer 08.12.2026 mit Bild einer Zeile mit blauem Punkt ohne
+    Balken: "Wenn ich eine charakter Job aufmache so wie bei Leziris Gotflow
+    round 3 moecht ich ebenfalls sehen wie lange genau dieser job noch
+    geht"). Der blaue Punkt kommt aus dem Budget des ITEMS, die Jobs einer
+    Zeile werden aber ueber den CHARAKTER zugeordnet - laeuft der Job bei
+    einem anderen Charakter als geplant, hatte die Zeile keinen.
+
+    Genommen werden die laufenden Jobs des Items (`jobs_item`), frueh
+    fertige zuerst: die noch von KEINER Zeile benutzten (`benutzt` =
+    job_ids), davon zuerst die des Charakters der Zeile; so viele, bis ihre
+    Runs die Zeile (`runs`) decken. Sind alle benutzt, gelten wieder alle
+    (dann steht eben dieselbe Zeit an zwei Zeilen - besser als keine).
+    Laeuft keiner mehr, zaehlen die abholbereiten ("Ready"). Rein."""
+    def _lesbar(st):
+        out = []
+        for j in jobs_item or ():
+            if j.get("status") not in st:
+                continue
+            e = ts(j.get("end_date"))
+            if e is not None:
+                out.append((e, j))
+        out.sort(key=lambda p: p[0])
+        return [j for _e, j in out]
+    kand = _lesbar((None, "active"))
+    bereit = False
+    if not kand:
+        kand, bereit = _lesbar(("ready",)), True
+    if not kand:
+        return None, []
+    _ben = set(benutzt or ())
+    frei = [j for j in kand if j.get("job_id") not in _ben] or kand
+    eigene = [j for j in frei if cname and str(j.get("char") or "") == str(cname)]
+    pool = eigene or frei
+    nimm, summe = [], 0
+    for j in pool:
+        nimm.append(j)
+        try:
+            summe += max(0, int(j.get("runs") or 0))
+        except (TypeError, ValueError):
+            pass
+        if summe >= int(runs or 0):
+            break
+    return (rest_von_jobs(nimm, ts, mit_bereit=bereit),
+            [j.get("job_id") for j in nimm if j.get("job_id") is not None])
+
+
+def rest_anzeige(start, ende, jetzt):
+    """(rest_sekunden, anteil) fuer die Restzeit-Anzeige: Rest nie negativ;
+    `anteil` 0..1 = wie weit der Job ist, None ohne Start (Stufen-Kopf).
+    Rein."""
+    rest = max(0, int(float(ende) - float(jetzt)))
+    anteil = None
+    try:
+        if start is not None and float(ende) > float(start):
+            anteil = max(0.0, min(1.0, (float(jetzt) - float(start))
+                                  / (float(ende) - float(start))))
+    except (TypeError, ValueError):
+        anteil = None
+    return rest, anteil
+
+
+def rest_text(sek):
+    """Restzeit MIT MINUTEN, auch ueber einem Tag ("1 d 1 h 12 m") - damit
+    man sie laufen sieht (emm1314, Nutzer 08.12.2026: "Es soll ein live timer
+    werden"; die Kurzform der Job-Karten zeigt ab einem Tag nur Tage und
+    Stunden und stand im Run planner eine Stunde lang still). Keine Sekunden
+    (sein Wort: "bis minute genau reicht"). Rein."""
+    s = max(0, int(sek or 0))
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m = s // 60
+    if d:
+        return f"{d} " + t("d") + f" {h} h {m} m"
+    if h:
+        return f"{h} h {m} m"
+    return f"{m} m" if m else "< 1 m"
+
+
+class RestZeichner(_QSID1304):
+    """Zeichnet in Spalte 3 (Time) des Run planners rechts die Restzeit
+    eines laufenden Jobs als BALKEN WIE IN INDUSTRY JOBS (emm1315): eine
+    Flaeche, die sich mit dem Fortschritt fuellt, die Restzeit steht darin
+    (`JobZeile` fuellt genauso ihren Hintergrund). Links bleibt der Text der
+    Zelle, wie er war. Ist das Ende schon vorbei, steht "ready" in Gruen da
+    (ESI liefert den Stand der Jobs mit Verzug). Ohne Start (kein Anteil)
+    bleibt die Flaeche leer, die Zeit steht trotzdem da."""
+
+    BALKEN = 190        # emm1317: "Building 1 d 23 h 52 m" braucht Platz
+    RAND = 6            # Abstand zum rechten Zellenrand
+    FUELLUNG = 110      # Deckkraft der Fuellung (0..255)
+
+    def __init__(self, baum):
+        super().__init__(baum)
+        self._baum = baum
+        baum.setItemDelegateForColumn(3, self)
+
+    @staticmethod
+    def balken_platz(links_x, rechts_x, textbreite, breite=150, rand=6):
+        """(x, w) der Balken-Flaeche in der Zelle oder None, wenn neben dem
+        Zellentext (endet bei `links_x`) kein Platz fuer die Zeit ist. Die
+        Flaeche sitzt rechts und wird schmaler, wenn es eng wird - nie
+        schmaler als die Zeit darin. Rein."""
+        w = min(int(breite), int(rechts_x) - int(rand) - int(links_x))
+        if w < int(textbreite) + 16:
+            return None
+        return (int(rechts_x) - int(rand) - w, w)
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        d = index.data(ROLLE_REST)
+        if not d:
+            return
+        try:
+            start, ende = d[0], float(d[1])
+        except (TypeError, ValueError, IndexError):
+            return
+        import time as _time
+        from PySide6.QtCore import QRect, QRectF
+        from PySide6.QtGui import QColor, QPainter
+        rest, anteil = rest_anzeige(start, ende, _time.time())
+        # WAS DER BALKEN SAGT (emm1317, Nutzer 08.12.2026: "koennen wir in
+        # den Fortschrittsladebalken 'Building' hineinschreiben, damit man
+        # auch sieht um was es geht?" und fuer den fertigen Job: "oder
+        # besser, 'Ready'").
+        if rest <= 0:
+            text, farbe = t("Ready"), QColor(theme.GREEN)
+            anteil = 1.0 if anteil is not None else None
+        else:
+            text = t("Building {zeit}").format(zeit=rest_text(rest))
+            farbe = QColor(theme.CYAN_RUN)
+        fm = option.fontMetrics
+        r = QRect(option.rect)
+        tw = fm.horizontalAdvance(text)
+        _zw = fm.horizontalAdvance(str(index.data(Qt.DisplayRole) or ""))
+        # RECHTSBUENDIGER ZELLENTEXT (die geplante Zeit der Job-Zeilen steht
+        # rechts): der Balken sitzt dann LINKS davon, nicht darauf.
+        _al = index.data(Qt.TextAlignmentRole)
+        try:
+            _alv = int(getattr(_al, "value", _al) or 0)
+        except (TypeError, ValueError):
+            _alv = 0
+        # DER BALKEN WAECHST MIT DEM TEXT (groessere Schrift, lange Zeit):
+        # nie schmaler als der Text darin, solange die Zelle Platz hat.
+        _bb = max(self.BALKEN, tw + 20)
+        if _alv & 0x0002:                             # Qt.AlignRight
+            platz = self.balken_platz(r.left() + 4,
+                                      r.right() - ((_zw + 10) if _zw else 0),
+                                      tw, _bb, self.RAND)
+        else:
+            platz = self.balken_platz(r.left() + _zw + 14, r.right(), tw,
+                                      _bb, self.RAND)
+        self.letzte_flaeche = None        # fuer die Bildpunkt-Pruefung (b1315)
+        if platz is None:
+            return                        # kein Platz neben dem Zellentext
+        bx, bw = platz
+        bh = max(12, min(22, r.height() - 8))
+        by = r.center().y() - bh / 2.0 + 0.5
+        self.letzte_flaeche = (bx, by, bw, bh)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        # die Bahn: dunkle Flaeche mit feinem Rand (der Baum ist selbst
+        # dunkel - ohne Rand saehe man die leere Bahn nicht)
+        painter.setPen(QColor(theme.BORDER))
+        painter.setBrush(QColor(theme.PANEL2))
+        painter.drawRoundedRect(QRectF(bx + 0.5, by, bw - 1, bh), 4, 4)
+        if anteil is not None and anteil > 0:
+            _c = QColor(farbe)
+            _c.setAlpha(self.FUELLUNG)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(_c)
+            painter.drawRoundedRect(
+                QRectF(bx + 1, by + 0.5, max(4.0, (bw - 2) * anteil), bh - 1),
+                4, 4)
+        painter.setPen(QColor(theme.GREEN) if rest <= 0 else QColor(theme.TEXT))
+        painter.drawText(QRect(bx, r.top(), bw, r.height()),
+                         Qt.AlignVCenter | Qt.AlignHCenter, text)
+        painter.restore()

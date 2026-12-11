@@ -151,11 +151,20 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
                                 "loaded (ESI unreachable?) \u2013 the old snapshot "
                                 "stays active."))
     agg = {}
+    # KAUF-ORDERS MIT REICHWEITE (emm1119, s. hubs.py): Orders ausserhalb
+    # der Station, deren Reichweite sie erreicht, zaehlen zur Kauf-Seite.
+    from . import hubs as _hubs1119
+    kand1119, hubsys1119 = [], [None]
 
     def fold(orders):
         for o in orders:
             if station and o.get("location_id") != station:
+                _k1119 = _hubs1119.kauf_kandidat(o, station)
+                if _k1119 is not None:
+                    kand1119.append(_k1119)
                 continue        # nur Orders an der Hub-Station zählen
+            if station and hubsys1119[0] is None:
+                hubsys1119[0] = o.get("system_id")
             tid = o["type_id"]
             a = agg.setdefault(tid, {"type_id": tid, "sell_min": 0.0, "buy_max": 0.0,
                                      "sell_qty": 0, "buy_qty": 0,
@@ -234,6 +243,10 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
 
     if should_cancel and should_cancel():
         return []
+    try:
+        _hubs1119.kauf_reichweite_anwenden(agg, kand1119, hubsys1119[0])
+    except Exception:
+        pass      # ohne Reichweiten-Orders bleibt es beim Stand der Station
     rows = list(agg.values())
     store.save_snapshot(rows, region, hub_id=hub_id)
     if hub_label:
@@ -563,6 +576,37 @@ def window_stats(history: list, days: int) -> dict:
 
 
 # ---- deal computation ------------------------------------------------------
+def abruf_mischen(liquide, fresh, budget, alter):
+    """Welche Items bekommen in diesem Scan eine NEUE Preishistorie?
+    (emm1348, Nutzer 10.12.2026: "ich habe das gefuehl egal wie oft ich
+    scanne es kommen immer die selben Items").
+
+    GEMESSEN an seinem Speicher (Jita): 18'004 Items je erfasst, aber nur
+    3'736 im 7-Tage-Fenster der Auswertung, 14'268 aelter. Die Auswahl
+    nahm IMMER zuerst die umsatzstaerksten je Preisklasse - nach einer
+    Woche Pause fing jeder Scan wieder bei denselben an und kam nie
+    tiefer in den Markt.
+
+    JETZT GEMISCHT: `liquide` (die bisherige Auswahl, vom Aufrufer auf
+    das halbe Budget gekuerzt) bleibt - dort sind die besten Chancen -,
+    der Rest des Budgets geht an die Items aus `fresh`, die am LAENGSTEN
+    keinen Abruf hatten (`alter` {type_id: Zeitpunkt des letzten
+    Abrufs}; nie abgerufen = zuerst, bei Gleichstand das umsatzstaerkere).
+    So deckt jeder Scan neues Gebiet ab. Rein."""
+    budget = max(0, int(budget or 0))
+    aus = list(liquide or [])[:budget]
+    _hat = {_x[0]["type_id"] for _x in aus}
+
+    def _rang(_x):
+        _t = _x[0]["type_id"]
+        return (float((alter or {}).get(_t) or 0.0),
+                -(float(_x[0].get("sell_qty", 0) or 0)
+                  * float(_x[0].get("sell_min", 0) or 0)), _t)
+    _rest = sorted((_x for _x in (fresh or [])
+                    if _x[0]["type_id"] not in _hat), key=_rang)
+    return aus + _rest[:budget - len(aus)]
+
+
 def find_deals(snapshot, settings, days, mode, filters, progress=None,
                recipes=None, build_opts=None, region=config.FORGE_REGION,
                should_cancel=None, flip_rank="spanne", diag=None,
@@ -629,6 +673,7 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
     min_realistic_qty = filters.get("min_realistic_qty", 0) or 0  # realist. Stück/Tag
     min_exit_qty = filters.get("min_exit_qty", 0) or 0            # Swing: realist. Verkauf/Tag
     min_expected_isk = filters.get("min_expected_isk", 0) or 0    # Swing: absoluter Gewinn/Stk-Boden
+    min_expected_day = filters.get("min_expected_day", 0) or 0    # Swing: Gewinn je TAG am Ausstieg (emm1350)
     avoid_falling = filters.get("avoid_falling", False)
     min_expected = filters.get("min_expected_pct", 0) or 0
     # a real reversion dip is moderate; huge gaps below "normal" are almost always
@@ -805,8 +850,18 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
             if len(fresh) <= fetch_budget:
                 new_sel = fresh
             else:
-                new_sel = _stratified_pick(fresh, max(1, fetch_budget // 6),
-                                           max(1, fetch_budget // 6))[:fetch_budget]
+                # (emm1348) halb wie bisher die umsatzstaerksten je
+                # Preisklasse, halb die am laengsten nicht untersuchten -
+                # s. `abruf_mischen`.
+                _halb1348 = max(1, fetch_budget // 2)
+                try:
+                    _alter1348 = store.history_alter_map(region)
+                except Exception:
+                    _alter1348 = {}
+                new_sel = abruf_mischen(
+                    _stratified_pick(fresh, max(1, _halb1348 // 6),
+                                     max(1, _halb1348 // 6))[:_halb1348],
+                    fresh, fetch_budget, _alter1348)
         else:
             new_sel = []
         pre = sel + new_sel
@@ -1444,6 +1499,18 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
             # aber winzigem ISK-Gewinn (die Daytrade-„25-ISK“-Lektion in Swing-Form)
             if mode != "flip" and min_expected_isk and exp_profit < min_expected_isk:
                 _d("exp_isk_low")
+                continue
+            # (emm1350, Nutzer 10.12.2026: Gewinn pro Tag statt je Stueck
+            # "macht sowas auch im Swingtrade sinn?" - "Ja, bauen")
+            # GEWINN JE TAG AM AUSSTIEG: der Boden je Stueck oben wirft
+            # jede billige Massenware heraus, egal wie viel davon taeglich
+            # gehandelt wird. Dieser Boden rechnet Gewinn je Stueck x die
+            # Stueck, die man pro Tag realistisch wieder loswird -
+            # DIESELBE Groesse wie beim Tor "Min sellable/day"
+            # (Tagesvolumen / Verkaeufer+1). 0 = aus.
+            if mode != "flip" and min_expected_day and \
+                    exp_profit * (daily_vol / (n_sell + 1)) < min_expected_day:
+                _d("exp_day_low")
                 continue
             if min_sell_fill and sell_fill < min_sell_fill:
                 _d("sell_fill_low")

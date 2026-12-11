@@ -145,7 +145,9 @@ def main():
         except Exception as e:
             fehler.append(f"Assets {nm}: {type(e).__name__}: {e}")
             continue
-        _zn = lagerorte.zeilen_aus_assets(assets, ctypes, cid, "char")
+        _zn = lagerorte.zeilen_aus_assets(
+            assets, ctypes, cid, "char",
+            frachter_typen=esi.frachter_type_ids_safe())      # emm1316
         _je_ort = {}
         for _z0 in _zn:
             _je_ort.setdefault(int(_z0.get("ort") or 0), []).append(_z0)
@@ -182,7 +184,8 @@ def main():
                 fehler.append(f"Corp {_cname}: {type(e).__name__}: {e}")
                 continue
             _zc = lagerorte.zeilen_aus_assets(
-                _ca, ctypes, int(_corp_id), "corp", divisions=divs)
+                _ca, ctypes, int(_corp_id), "corp", divisions=divs,
+                frachter_typen=esi.frachter_type_ids_safe())  # emm1316
             _je_ort = {}
             for _z0 in _zc:
                 _je_ort.setdefault(int(_z0.get("ort") or 0), []).append(_z0)

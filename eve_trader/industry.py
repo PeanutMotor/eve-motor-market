@@ -254,6 +254,11 @@ def init_db():
                 blueprint_id INTEGER, skill_id INTEGER
             );
             CREATE INDEX IF NOT EXISTS ix_bpsci ON bp_science_skills(blueprint_id);
+            CREATE TABLE IF NOT EXISTS bp_job_skills (
+                blueprint_id INTEGER, activity_id INTEGER, skill_id INTEGER,
+                level INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS ix_bpjob ON bp_job_skills(blueprint_id);
             CREATE TABLE IF NOT EXISTS bp_invention_skills (
                 blueprint_id INTEGER, skill_id INTEGER, is_encryption INTEGER
             );
@@ -410,6 +415,78 @@ def bp_science_skills_map() -> dict:
         return {}
 
 
+def bp_job_skills_map() -> dict:
+    """(blueprint_id, activity_id) -> {skill_id: Mindeststufe} - welche Skills
+    ein Charakter braucht, um diesen Job im Spiel ueberhaupt STARTEN zu
+    koennen (SDE industryActivitySkills mit `level`; Fertigung, Reaktion,
+    Kopieren, Invention). emm1068, Nutzer 27.11.2026: "MoMa soll ab jetzt
+    auch darauf achten welcher charakter die noetigen skills ueberhaupt hat".
+    Leer, wenn die SDE diese Daten (noch) nicht hat - dann einmal "Load
+    recipes"; leer heisst: NICHTS wird eingeschraenkt."""
+    if not os.path.exists(_db_path()):
+        return {}
+    try:
+        out = {}
+        with _conn() as c:
+            for r in c.execute(
+                    "SELECT blueprint_id, activity_id, skill_id, level "
+                    "FROM bp_job_skills"):
+                out.setdefault((int(r["blueprint_id"]), int(r["activity_id"])),
+                               {})[int(r["skill_id"])] = int(r["level"] or 0)
+        return out
+    except Exception:
+        return {}
+
+
+def skills_fehlen(req, char_skills):
+    """Welche Pflicht-Skills fehlen einem Charakter fuer EINEN Job?
+    `req` = {skill_id: Mindeststufe}, `char_skills` = {skill_id: Stufe}
+    (Schluessel int oder str - die Einstellungen speichern sie als Text).
+    -> [(skill_id, noetig, vorhanden)], leer = er darf.
+    "WIR WISSEN ES NICHT" IST NICHT "ES FEHLT" (Regel 1): ein Charakter ohne
+    geladene Skills (leer/None) wird NICHT ausgeschlossen - dann gilt das
+    bisherige Verhalten. Ein Skill, der in geladenen Skills nicht vorkommt,
+    ist dagegen wirklich Stufe 0 (ESI listet nur injizierte Skills)."""
+    if not req or not char_skills:
+        return []
+    hat = {}
+    for k, v in char_skills.items():
+        try:
+            hat[int(k)] = int(v or 0)
+        except (TypeError, ValueError):
+            continue
+    if not hat:
+        return []
+    out = []
+    for sid, need in req.items():
+        try:
+            sid_i, need_i = int(sid), int(need or 0)
+        except (TypeError, ValueError):
+            continue
+        if need_i > 0 and hat.get(sid_i, 0) < need_i:
+            out.append((sid_i, need_i, hat.get(sid_i, 0)))
+    return sorted(out)
+
+
+# (emm1352) DATACORE-SKILLS, DIE IN DER NAMENSLISTE DES SDE-IMPORTS FEHLTEN.
+# Die Liste dort (`_sci_names`) ist die der 20 Skills mit -1 % FERTIGUNGSZEIT
+# je Stufe - fuer die Invention-Chance wurde sie mitbenutzt, und "Nanite
+# Engineering" (gibt keine Fertigungszeit, ist aber Datacore-Skill) fehlte.
+# NUTZER-MESSUNG 11.12.2026 im Spiel: Small Auxiliary Thrusters II mit
+# Symmetry, Peanut Motor (Minmatar Encryption 5, Molecular 4, Nanite 4):
+# 47,3 % - MoMa rechnete 42,8 % (34 % x 1,258, nur EIN Science-Skill),
+# richtig ist 34 % x (1 + 5/40 + 8/30) = 47,3 %. Drei Gegenproben am selben
+# Tag (beide Skills bekannt) passten auf die Nachkommastelle.
+# 11442 = "Nanite Engineering": GEMESSEN in seiner SDE (Pflicht-Skill der
+# Invention von 159 Blaupausen, Name ueber den ESI-Namens-Cache geprueft),
+# nicht aus dem Gedaechtnis. Der Import nimmt den Skill kuenftig ueber den
+# NAMEN auf; die Konstante traegt Datenbanken, die vorher geladen wurden.
+# BEWUSST NUR DIESER EINE: dieselbe Luecke haben Subsystem-Technology-,
+# Triglavian- und Upwell-Skills (rund 40 Blaupausen) - im Spiel UNGEMESSEN.
+# Eine zu HOCH gerechnete Chance kauft zu wenig Datacores (Regel 3).
+INV_SCIENCE_NACHTRAG = frozenset({11442})
+
+
 def bp_invention_skills_map() -> dict:
     """blueprint_id (T1-BP, das für Invention genutzt wird) -> {"encryption":
     skill_id oder None, "science": [skill_id, ...]} - die Skills, die laut SDE
@@ -428,6 +505,23 @@ def bp_invention_skills_map() -> dict:
                     d["encryption"] = r["skill_id"]
                 else:
                     d["science"].append(r["skill_id"])
+            # (emm1352) NACHTRAG aus den Pflicht-Skills der Invention
+            # (`bp_job_skills`, Aktivitaet 8): nur die Skills aus
+            # INV_SCIENCE_NACHTRAG, nur fuer Blaupausen, die die Tabelle
+            # schon kennt. Fehlt `bp_job_skills` (alte Datenbank), bleibt
+            # es beim bisherigen Stand.
+            try:
+                for r in c.execute(
+                        "SELECT blueprint_id, skill_id FROM bp_job_skills "
+                        "WHERE activity_id=?", (INVENTION,)):
+                    _sid = int(r["skill_id"])
+                    if _sid not in INV_SCIENCE_NACHTRAG:
+                        continue
+                    d = out.get(r["blueprint_id"])
+                    if d is not None and _sid not in d["science"]:
+                        d["science"].append(_sid)
+            except sqlite3.Error:
+                pass
         return out
     except Exception:
         return {}
@@ -510,7 +604,11 @@ def transport_estimate(buy: dict, volumes: dict, capacity_m3: float = 0.0,
     trips = (int(-(-total // cap)) if cap > 0 else (1 if total > 0 else 0))
     over_capacity = bool(cap > 0 and total > cap)
     _c_m3 = total * float(rate_per_m3 or 0)
-    _c_trip = trips * float(trip_cost or 0)
+    # "OWN TRIP" IST EIN EINMALIGER BETRAG (emm1135, Nutzer 29.11.2026: "die
+    # pauschale ist gemeint meine Fahrt, ich fahre einmal fuer 50 mio. nicht
+    # pro trip, das ist einfach ein einziger pauschalbetrag" / "ja das ist
+    # immer einmalig"). Bis dahin: mal der Fahrtenzahl - bei ihm 2 x 50 Mio.
+    _c_trip = float(trip_cost or 0) if total > 0 else 0.0
     if mode == "per_trip":
         _c_m3 = 0.0            # Altverhalten
     elif mode == "per_m3":
@@ -620,7 +718,7 @@ def multihub_split(leiter, menge):
 
 
 def multihub_pfn(basis_fn, buecher, fracht_je_hub=None, volumes=None,
-                 mit_fracht=False):
+                 mit_fracht=False, mengen=None):
     """Kaufpreis-Funktion ueber MEHRERE Hubs - fuer production_plan/
     build_cost, dieselbe Schnittstelle wie `freight_adjusted_price_fn`.
 
@@ -633,19 +731,113 @@ def multihub_pfn(basis_fn, buecher, fracht_je_hub=None, volumes=None,
     Plan-Ebene). Items OHNE Order an beiden Hubs fallen auf `basis_fn`
     zurueck (der gescannte Hub) - kein Fehler, kein None-Crash; genau der
     Fallback aus OFFENE_PUNKTE Punkt B. Leere `buecher` -> basis_fn
-    unveraendert (kein Wrapper, kein Verhaltensunterschied)."""
+    unveraendert (kein Wrapper, kein Verhaltensunterschied).
+
+    `mengen` = {type_id: Stueck} (emm1217, Nutzer 03.12.2026: "Mit multi
+    Hub aktiv habe ich weniger Profit, warum?"). GEMESSEN an seinem Plan:
+    Compressed Mercoxit bekam 18'360 ISK - den Preis EINER Order ueber 82
+    Stueck an einer Struktur; gebraucht wurden 31'800, die in Wahrheit
+    767 Mio kosten statt 588 Mio. Der Plan kaufte deshalb Erz, das teurer
+    war als das Mineral, und `mat_cost` lag 137 Mio zu tief. Mit `mengen`
+    gibt die Funktion fuer diese Items den DURCHSCHNITTSPREIS fuer genau
+    diese Menge ueber die zusammengelegte Leiter zurueck (dieselbe
+    Reihenfolge wie `multihub_split`); reicht die Tiefe nicht, zaehlt der
+    Rest zum teuersten bekannten Angebot (wie `ladder_detail_for_buy`).
+    Items ohne Menge behalten den guenstigsten Einstieg."""
     if not buecher:
         return basis_fn
     vols = volumes or {}
+    _mengen = {}
+    for _k, _v in (mengen or {}).items():
+        try:
+            if int(_v or 0) > 0:
+                _mengen[int(_k)] = int(_v)
+        except (TypeError, ValueError):
+            continue
 
     def _fn(tid):
         _leiter = multihub_leiter(buecher, tid, fracht_je_hub,
                                   vols.get(tid, 0) or 0)
         if not _leiter:
             return basis_fn(tid)
+        try:
+            _q = _mengen.get(int(tid), 0)
+        except (TypeError, ValueError):
+            _q = 0
+        if _q > 0:
+            _offen = _q
+            _sum = 0.0
+            for _lp, _m, _hub, _roh in _leiter:
+                if _offen <= 0:
+                    break
+                _n = min(_offen, _m)
+                _sum += _n * (_lp if mit_fracht else _roh)
+                _offen -= _n
+            if _offen > 0:
+                _lp, _m, _hub, _roh = _leiter[-1]
+                _sum += _offen * (_lp if mit_fracht else _roh)
+            return _sum / _q
         _lp, _m, _hub, _roh = _leiter[0]
         return _lp if mit_fracht else _roh
     return _fn
+
+
+def multihub_mengen(*kauflisten):
+    """{type_id: Stueck} fuer `multihub_pfn(mengen=...)` - je Item die
+    GROESSTE Menge aus den uebergebenen Kauflisten (emm1217).
+
+    Der Bauplan gibt zwei Listen herein: den Einkauf VOR dem Reprocessing
+    (voller Mineralbedarf) und DANACH (mit den Erzen). So bekommt ein
+    Mineral den Preis fuer seine ganze Menge und ein Erz den Preis fuer
+    die Menge, die der Plan wirklich davon kaufen will."""
+    out = {}
+    for _liste in kauflisten:
+        for _t, _q in (_liste or {}).items():
+            try:
+                _ti, _qi = int(_t), int(round(float(_q or 0)))
+            except (TypeError, ValueError):
+                continue
+            if _qi > out.get(_ti, 0):
+                out[_ti] = _qi
+    return out
+
+
+def multihub_kosten_fuer_buy(buy, buecher, fracht_je_hub=None, volumes=None):
+    """Was die Einkaufsliste ueber die Orderbuecher der Kauf-Hubs WIRKLICH
+    kostet (emm1217) - dieselben Bausteine wie die Karte "Buy from" und
+    die Fracht-Anteile: `multihub_leiter` + `multihub_split`.
+
+    Rueckgabe {"mat_cost": rohe Orderpreise ohne Fracht, "short_materials":
+    [{type_id, needed, available, short}] (Rest zum teuersten bekannten
+    Angebot gerechnet), "ohne_buch": {type_id: Stueck} - diese Posten hat
+    kein Hub im Buch, der Aufrufer bewertet sie wie bisher,
+    "mit_buch": Anzahl Posten mit Buch}."""
+    vols = volumes or {}
+    mat = 0.0
+    shorts = []
+    ohne = {}
+    mit = 0
+    for _t, _q in (buy or {}).items():
+        try:
+            _qi = int(round(float(_q or 0)))
+        except (TypeError, ValueError):
+            continue
+        if _qi < 1:
+            continue
+        _leiter = multihub_leiter(buecher, _t, fracht_je_hub,
+                                  vols.get(_t, 0) or 0)
+        if not _leiter:
+            ohne[_t] = _qi
+            continue
+        mit += 1
+        _teile, _rest = multihub_split(_leiter, _qi)
+        mat += sum(_x[1] for _x in _teile.values())
+        if _rest > 0:
+            mat += _rest * _leiter[-1][3]
+            shorts.append({"type_id": _t, "needed": _qi,
+                           "available": _qi - _rest, "short": _rest})
+    return {"mat_cost": mat, "short_materials": shorts, "ohne_buch": ohne,
+            "mit_buch": mit}
 
 
 def fracht_mindest(volumen, kosten_m3, min_vol, pauschale) -> float:
@@ -673,8 +865,47 @@ def fracht_mindest(volumen, kosten_m3, min_vol, pauschale) -> float:
     return max(0.0, p - k)
 
 
+def fracht_fuhren(volumen, satz, cap=0.0, min_vol=0.0, pauschale=0.0) -> dict:
+    """FRACHT JE FUHRE (emm1146, Nutzer 01.12.2026: "ja es ist immer je
+    Fure"). Ein Frachtdienst nimmt hoechstens `cap` m3 je Auftrag; was
+    darueber liegt, braucht weitere Fuhren - und JEDE Fuhre kostet
+    Satz x ihr Volumen, mindestens aber die `pauschale`, wenn sie unter dem
+    Mindestvolumen `min_vol` bleibt (`fracht_mindest`, dieselbe Regel wie
+    bisher - nur je Fuhre statt fuer die ganze Lieferung).
+
+    Sein Beispiel: 4'561'500 m3 Endprodukte, 350'000 m3 je Fuhre, 450 ISK/m3,
+    10 Mio unter 50'000 m3 -> 14 Fuhren; die letzte hat 11'500 m3 und kostet
+    die 10 Mio statt 5'175'000 -> 2'057'500'000 ISK.
+
+    Rueckgabe {"fuhren", "volumen", "kosten_m3" (Satz x Volumen),
+    "zuschlag" (Summe der Minimum-Zuschlaege), "kosten", "letzte_m3"}.
+    Ohne Satz oder ohne Volumen kostet nichts (kein Frachtdienst = auch
+    kein Minimum). `cap` <= 0: EINE Fuhre mit allem (wie bisher)."""
+    leer = {"fuhren": 0, "volumen": 0.0, "kosten_m3": 0.0, "zuschlag": 0.0,
+            "kosten": 0.0, "letzte_m3": 0.0}
+    try:
+        v = float(volumen or 0)
+        r = float(satz or 0)
+        c = float(cap or 0)
+    except (TypeError, ValueError):
+        return leer
+    if v <= 0 or r <= 0:
+        return leer
+    if c <= 0:
+        voll, rest = 0, v
+    else:
+        voll = int(v // c)
+        rest = v - voll * c
+        if rest <= 1e-9:               # geht genau auf: keine Rest-Fuhre
+            voll, rest = voll - 1, c
+    z = 0.0
+    if voll > 0:
+        z += voll * fracht_mindest(c, r * c, min_vol, pauschale)
+    z += fracht_mindest(rest, r * rest, min_vol, pauschale)
+    return {"fuhren": voll + 1, "volumen": v, "kosten_m3": r * v,
+            "zuschlag": z, "kosten": r * v + z, "letzte_m3": rest}
 def multihub_pauschal_wahl(buecher, bedarf, volumes, fracht_je_hub,
-                           min_vol, pauschale) -> set:
+                           min_vol, pauschale, cap=0.0) -> set:
     """Welche Kauf-Hubs LOHNEN sich wegen der Mindestvolumen-Pauschale nicht?
 
     Nutzer 21.11.2026: "Kauft man Items ueber mehrere Hubs lohnt es sich
@@ -736,7 +967,10 @@ def multihub_pauschal_wahl(buecher, bedarf, volumes, fracht_je_hub,
                 landung += mit
                 vol_h[h] = vol_h.get(h, 0.0) + n * v
                 fr_h[h] = fr_h.get(h, 0.0) + n * v * raten.get(h, 0.0)
-        zuschlag = sum(fracht_mindest(vol_h[h], fr_h.get(h, 0.0), mv, p)
+        # (emm1146) JE FUHRE: mit Frachtraum `cap` zaehlt das Minimum fuer
+        # jede Fuhre einer Strecke, nicht nur fuer die ganze Lieferung.
+        zuschlag = sum(fracht_fuhren(vol_h[h], raten.get(h, 0.0), cap, mv,
+                                     p)["zuschlag"]
                        for h in vol_h if raten.get(h, 0.0) > 0)
         return landung + zuschlag, rest
 
@@ -874,6 +1108,40 @@ def container_group_ids() -> set:
             rows = {r["group_id"]: r["name"]
                     for r in c.execute("SELECT group_id, name FROM group_name")}
         return _container_gids_from(rows)
+    except Exception:
+        return set()
+
+
+# FRACHTSCHIFFE (emm1243, Nutzer 04.12.2026: "frachter jump freigher und alle
+# Hauler genau"). Die Gruppen-NAMEN aus der SDE, gelesen am 04.12.2026 in
+# seiner Rezeptdatenbank (28 Hauler, 380 Deep Space Transport, 513 Freighter,
+# 902 Jump Freighter, 1202 Blockade Runner). Genaue Namen, damit weder die
+# NPC-Gruppen ("Asteroid ... Hauler") noch die Blaupausen-Gruppen
+# ("Freighter Blueprint") mitkommen. Orca/Rorqual gehoeren NICHT dazu.
+FRACHTER_GRUPPEN = ("Hauler", "Deep Space Transport", "Blockade Runner",
+                    "Freighter", "Jump Freighter")
+
+
+def _frachter_gids_from(names_by_gid) -> set:
+    """Gruppen der Frachtschiffe - PURE Funktion, ohne DB testbar."""
+    return {gid for gid, name in (names_by_gid or {}).items()
+            if str(name or "") in FRACHTER_GRUPPEN}
+
+
+def frachter_type_ids() -> set:
+    """type_ids aller Frachter und Hauler - fuer den Laderaum-Bestand des
+    Bauplans (`esi.laderaum_an_orten`). Leeres Set ohne SDE: dann zaehlt
+    kein Laderaum, wie vor emm1243."""
+    if not os.path.exists(_db_path()):
+        return set()
+    try:
+        with _conn() as c:
+            rows = {r["group_id"]: r["name"]
+                    for r in c.execute("SELECT group_id, name FROM group_name")}
+        gids = _frachter_gids_from(rows)
+        if not gids:
+            return set()
+        return {t for t, v in item_category_map().items() if v[1] in gids}
     except Exception:
         return set()
 
@@ -2647,6 +2915,18 @@ def download_sde(progress=None):
             ).fetchall()
         except Exception:
             bp_skill_rows = []
+        # PFLICHT-SKILLS JE JOB (emm1068): dieselbe Tabelle MIT der Stufe.
+        # Eigene Abfrage - fehlt die Spalte in einer SDE-Fassung, bleibt nur
+        # diese Liste leer (dann schraenkt der Runplaner nichts ein).
+        try:
+            bp_job_skill_rows = [
+                (int(r[0]), int(r[1]), int(r[2]), int(r[3] or 0))
+                for r in src.execute(
+                    "SELECT typeID, activityID, skillID, level "
+                    "FROM industryActivitySkills").fetchall()
+                if int(r[1]) in (MANUFACTURING, COPYING, INVENTION, REACTION)]
+        except Exception:
+            bp_job_skill_rows = []
         # Welche Skills geben −1 % Fertigungszeit/Level? Das sind genau die 20
         # Wissenschafts-Skills aus der offiziellen EVE-Doku ("Science skills with 1%
         # reduction in manufacturing time per level"). Diese Liste ist eindeutig und
@@ -2691,12 +2971,25 @@ def download_sde(progress=None):
         # laut SDE für die Erfolgschance zählen - direkt aus denselben
         # industryActivitySkills-Zeilen wie oben gefiltert, nur die Invention-
         # Aktivität statt Fertigung.
+        # (emm1352) Datacore-Skills OHNE Fertigungszeit-Bonus gehoeren in
+        # die Invention-Chance, aber nicht in `science_skill_ids` (die
+        # steuern die Bauzeit) - s. INV_SCIENCE_NACHTRAG.
+        _inv_sci_extra = ("Nanite Engineering",)
+        inv_science_extra_ids = set()
+        try:
+            _q = ("SELECT typeID FROM invTypes WHERE typeName IN (%s)"
+                  % ",".join("?" * len(_inv_sci_extra)))
+            inv_science_extra_ids = {int(r[0]) for r in
+                                     src.execute(_q, _inv_sci_extra).fetchall()}
+        except Exception:
+            inv_science_extra_ids = set()
         invention_skill_rows = []
         for r in bp_skill_rows:
             if int(r[1]) != INVENTION:
                 continue
             sid = int(r[2])
-            if sid in encryption_skill_ids or sid in science_skill_ids:
+            if sid in encryption_skill_ids or sid in science_skill_ids \
+                    or sid in inv_science_extra_ids:
                 invention_skill_rows.append(
                     (int(r[0]), sid, 1 if sid in encryption_skill_ids else 0))
         # Gepacktes Volumen (v.a. Schiffe/Kapitalmodule): invTypes.volume ist die
@@ -3239,6 +3532,11 @@ def download_sde(progress=None):
             c.executemany(
                 "INSERT INTO bp_science_skills(blueprint_id,skill_id) VALUES (?,?)",
                 bp_science_records)
+        c.execute("DELETE FROM bp_job_skills")
+        if bp_job_skill_rows:
+            c.executemany(
+                "INSERT INTO bp_job_skills(blueprint_id,activity_id,skill_id,level) "
+                "VALUES (?,?,?,?)", bp_job_skill_rows)
         c.execute("DELETE FROM bp_invention_skills")
         if bp_invention_records:
             c.executemany(
@@ -3530,7 +3828,24 @@ def owned_bp_runs(blueprints, target_bp_ids=None):
     return runs, bpo_ids
 
 
-def _job_cost(mats, activity, prod_qty, opts, parts_out=None, type_id=None):
+def owned_bpc_kopien(blueprints, target_bp_ids=None):
+    """{bp_id: Anzahl eigener KOPIEN mit verbleibenden Runs} - das
+    Gegenstueck zu `owned_bp_runs` (emm1361). Dieselben Regeln, von dort
+    genommen statt nachgebaut: eine Blaupause mit Original zaehlt nicht
+    (unbegrenzt), Kopien ohne Runs auch nicht, Stapel zaehlen ihre
+    Stueckzahl."""
+    runs, _bpo = owned_bp_runs(blueprints, target_bp_ids)
+    aus = {}
+    for b in blueprints or []:
+        bid = b.get("type_id")
+        if bid not in runs or int(b.get("runs", 0) or 0) <= 0:
+            continue
+        aus[bid] = aus.get(bid, 0) + int(b.get("quantity", 1) or 1)
+    return aus
+
+
+def _job_cost(mats, activity, prod_qty, opts, parts_out=None, type_id=None,
+              wo_out=None):
     """EIV-basierte Job-Kosten pro Run – oder None, wenn keine adjusted prices da sind.
       EIV = Σ(Basis-Menge × adjusted_price der Inputs)
       Job = EIV × Index × (1 − Rollenbonus) + EIV × (Facility-Tax + 4 % SCC)
@@ -3586,6 +3901,15 @@ def _job_cost(mats, activity, prod_qty, opts, parts_out=None, type_id=None):
         parts_out["index"] = parts_out.get("index", 0.0) + _p_index
         parts_out["tax"] = parts_out.get("tax", 0.0) + _p_tax
         parts_out["scc"] = parts_out.get("scc", 0.0) + _p_scc
+    if wo_out is not None:
+        # WO UND ZU WELCHEM SATZ die Besitzer-Steuer DIESES Jobs anfaellt
+        # (emm1233, Nutzer 03.12.2026: "wieviel Steuern ich bezahle fuer den
+        # ganzen Job pro station"). Derselbe Betrag wie parts_out["tax"],
+        # nur fuer EINEN Aufruf (ueberschrieben, nicht aufaddiert), dazu
+        # Satz und Struktur-Name aus dem Eintrag, der ihn geliefert hat.
+        wo_out["tax"] = _p_tax
+        wo_out["rate"] = ftax
+        wo_out["name"] = str((_ov or {}).get("struct_name") or "")
     return _p_index + _p_tax + _p_scc
 
 
@@ -4148,6 +4472,129 @@ def material_menge(base_qty, runs, me):
     return max(1, pro_run) * r
 
 
+def material_menge_job(base_qty, runs, me, jobs_max):
+    """MENGE JE JOB + RESERVE (emm1177, 02.12.2026) - die ZWEITE Regel neben
+    `material_menge`, bisher NUR fuer den Vergleich (`opts["je_job"]`).
+
+    ANLASS (gemessen am Plan "All 4 Mainfaction Ships", dann im Spiel
+    bestaetigt): die Rundung je Run plant bei Zutaten mit kleiner Grundmenge
+    die ganze ME-Ersparnis weg. 3'000 Sustained Shield Emitter: Spiel 23'047
+    Sylramic Fibers / 56'337 Titanium Carbide, je Run 24'000 / 57'000.
+    Ueber den Plan 2,04 Mrd ISK an gebauten Zwischenteilen.
+
+    DIE REGEL: Spielbedarf fuer EINEN Job, `max(runs, ceil(base*runs*me))`
+    (alle sechs Zahlen der zwei Vorschauen auf das Stueck), plus 1 Stueck
+    je WEITEREM moeglichen Job. BEWEIS, dass das fuer jede Aufteilung in
+    hoechstens `jobs_max` Jobs reicht: sum(ceil(x_i)) <= ceil(sum(x_i))
+    + (N - 1); und fuer base*me < 1 braucht jeder Job genau seine Runs.
+    Mehr Jobs als Runs gibt es nicht, deshalb `min(jobs_max, runs)`.
+
+    NIE MEHR ALS HEUTE: das Ergebnis ist auf `material_menge` gedeckelt -
+    die Rundung je Run reicht fuer JEDE Aufteilung (Regel 3), mehr braucht
+    es nie. `jobs_max` < 1 oder unbekannt -> die alte Regel."""
+    import math
+    alt = material_menge(base_qty, runs, me)
+    r = int(runs or 0)
+    try:
+        n = int(jobs_max)
+    except (TypeError, ValueError):
+        return alt
+    if r < 1 or n < 1:
+        return alt
+    ein_job = max(r, int(math.ceil(float(base_qty) * r * float(me) - 1e-9)))
+    return min(alt, ein_job + (min(n, r) - 1))
+
+
+def je_job_jobs(regel, tid, activity, runs):
+    """WIE VIELE JOBS KANN DIESES ITEM HOECHSTENS WERDEN? (emm1177) - die
+    Eingabe fuer `material_menge_job`. `regel` = opts["je_job"]:
+    {"jobs": {aktivitaet: Slots aller Bau-Charaktere}, "runs_cap": {tid:
+    Runs je Kopie}}. Ein Item in ganzen Kopien laeuft in genau
+    ceil(Runs / Runs-je-Kopie) Jobs; sonst begrenzen die Slots. Ohne
+    Angabe -> None (alte Regel)."""
+    import math
+    if not isinstance(regel, dict):
+        return None
+
+    def _hol(d, k):
+        # Ein GESPEICHERTER Plan kommt aus JSON - dort sind alle
+        # Schluessel Text (dieselbe Falle wie emm672).
+        d = d or {}
+        return d.get(k) if k in d else d.get(str(k))
+    # ENDPRODUKTE: JEDER RUN EIN EIGENER JOB (emm1189). Ein erfundenes
+    # Ende laeuft in so vielen Jobs, wie es Kopien gibt - das koennen mehr
+    # sein als Slots (Wellen), und die Kopien gibt es beim Planen noch gar
+    # nicht. Mit `runs` als Job-Zahl bleibt dort praktisch die alte Menge.
+    try:
+        if int(tid) in {int(x) for x in (regel.get("enden") or ())}:
+            return max(1, int(runs or 0))
+    except (TypeError, ValueError):
+        return None
+    try:
+        m = int(_hol(regel.get("runs_cap"), tid) or 0)
+        if m > 0:
+            return max(1, int(math.ceil(int(runs or 0) / float(m))))
+        n = int(_hol(regel.get("jobs"), activity) or 0)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def baum_menge(regel, eltern_tid, tid, runs, alt):
+    """MENGE EINER ZEILE IM REZEPTBAUM (emm1202, Nutzer 02.12.2026: "Ja,
+    umstellen"). Der Baum rechnete weiter je RUN gerundet (`alt`), waehrend
+    Einkaufsliste und Run planner seit emm1189 je JOB runden - zwei Zahlen
+    fuer dieselbe Sache.
+
+    Mit der Regel des Plans (`plan["mengen_regel"]`) gilt deren Menge fuer
+    `runs` Runs des Eltern-Items; ohne Regel, ohne Eltern-Item oder fuer eine
+    Zutat, die die Regel nicht kennt (alter/eingefrorener Plan, Buendel-Kopf,
+    Zweig, den der Plan kauft), bleibt es bei `alt`. NIE MEHR als `alt`: die
+    Regel je Job ist per Bauart hoechstens so gross wie die je Run."""
+    try:
+        alt = float(alt or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if alt <= 0 or eltern_tid is None:
+        return max(alt, 0.0)
+    q = menge_fuer_runs(regel, eltern_tid, tid, runs)
+    if q is None:
+        return alt
+    return float(min(q, alt))
+
+
+def menge_fuer_runs(regel, tid, m, runs):
+    """WAS BRAUCHEN `runs` RUNS VON `tid` AN MATERIAL `m`? (emm1185) - fuer
+    Restbedarf, Reservierung und Deckung, sobald der Plan je Job rechnet.
+
+    `regel` = plan["mengen_regel"] = {"je_job": ..., "roh": {tid: {m: [Basis,
+    ME-Faktor]}}, "akt": {tid: Aktivitaet}}; `production_plan` legt sie NUR
+    an, wenn er mit opts["je_job"] gerechnet hat. -> None, wenn der Plan die
+    Angabe nicht traegt (alter Plan, alte Regel): der Aufrufer rechnet dann
+    wie bisher.
+
+    WARUM NICHT ANTEILIG (Inventar 02.12.2026): `Plan-Summe x Rest / Runs`
+    verteilt die Reserve gleichmaessig auf alle Runs - ein Rest, der noch in
+    mehreren Jobs laeuft, bekaeme ZU WENIG. Diese Funktion rechnet den Rest
+    wie einen eigenen kleinen Plan: ein Job + 1 Stueck je weiterem Job."""
+    if not isinstance(regel, dict):
+        return None
+
+    def _hol(d, k):
+        d = d or {}
+        return d.get(k) if k in d else d.get(str(k))
+    e = _hol(_hol(regel.get("roh"), tid), m)
+    if not e:
+        return None
+    try:
+        base, me = float(e[0]), float(e[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    act = _hol(regel.get("akt"), tid)
+    return material_menge_job(base, runs, me,
+                              je_job_jobs(regel.get("je_job"), tid, act, runs))
+
+
 def plan_mats_pro_run(plan, tid):
     """Zutaten JE RUN eines Bau-Items, abgeleitet aus dem PLAN - fuer Anzeigen,
     die nur einen Teil der Runs zeigen (Runplaner-Baum je Charakter, "Selber
@@ -4173,6 +4620,29 @@ def plan_mats_pro_run(plan, tid):
     if not mats or runs < 1:
         return None
     return [(m, -(-int(q) // runs)) for m, q in mats]
+
+
+def plan_mats_fuer_runs(plan, tid, runs):
+    """Zutaten fuer `runs` Runs eines Bau-Items AUS DEM PLAN (emm1187) - fuer
+    Zeilen, die nur einen Teil der Runs zeigen (Run planner, "Selber
+    aufteilen"). Rechnet der Plan je Job (`mengen_regel`), kommt die Menge
+    aus `menge_fuer_runs`; sonst wie bisher `plan_mats_pro_run` x Runs.
+    WARUM: unter der neuen Regel ist "je Run x Runs" MEHR, als der Plan
+    kauft - die Zeile widerspraeche der Einkaufsliste. -> [(m, Menge)] oder
+    None, wenn der Plan das Item nicht kennt."""
+    pr = plan_mats_pro_run(plan, tid)
+    if pr is None:
+        return None
+    try:
+        r = int(runs or 0)
+    except (TypeError, ValueError):
+        return None
+    regel = (plan or {}).get("mengen_regel")
+    aus = []
+    for m, je in pr:
+        q = menge_fuer_runs(regel, tid, m, r) if (regel and r > 0) else None
+        aus.append((m, int(q) if q is not None else je * r))
+    return aus
 
 
 def full_build_chain(type_id, units, recipes: Recipes, opts: dict,
@@ -4341,7 +4811,8 @@ def science_job_fee(eiv_run, runs, cost_index, structure_bonus=0.0,
     return idx_part + base * (float(facility_tax or 0.0) + 0.04)
 
 
-def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None):
+def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None,
+              tax_out=None):
     """Invention-Kosten (Datacores + Decryptor) für `runs` Fertigungs-Runs -
     auf Basis der ≥75%-Sicherheits-Versuchszahl (wie im Invention-Tab
     angezeigt), NICHT mehr des reinen Wahrscheinlichkeits-Erwartungswerts
@@ -4352,7 +4823,11 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None):
     wird gekauft statt erfunden - opts['inv_manual_override'][bp_id]),
     kosten hier 0 - keine Invention nötig."""
     if bp_id in (opts.get("inv_manual_override") or {}):
-        return 0.0
+        # (emm1344) REICHEN DIE EIGENEN KOPIEN NICHT, WIRD DER REST
+        # ERFUNDEN - s. `own_bpc_rest_runs`. Unten zieht `inv_owned_runs`
+        # die eigenen Runs ab; gerechnet wird also genau der Rest.
+        if own_bpc_rest_runs(bp_id, runs, opts) <= 0:
+            return 0.0
     if not opts.get("invention", True):
         return 0.0
     inv = invention_quelle_fuer_bp(bp_id, recipes, opts)
@@ -4426,9 +4901,10 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None):
     # rueckgerechnet, Abweichung < 0,001%), Kopieren die des T1-Produkts.
     # v1-GRENZE (dokumentiert): als Science-System gilt das BAU-System des
     # Plans (opts["sci_index_*"], vom Dialog aus esi.system_cost_indices()
-    # gefuellt); Struktur-Bonus/-Steuer der Science-Struktur sind 0, solange
-    # das Tool keine eigene Science-Struktur-Wahl kennt. Fehlen die Indizes
-    # (aeltere Aufrufer), bleibt alles beim alten Verhalten.
+    # gefuellt). Besitzer-STEUER (emm1234), ROLLENBONUS und SYSTEM-INDEX
+    # (emm1235) und das KOSTEN-RIG (emm1236, im Struktur-Bonus enthalten)
+    # kommen aus der zugewiesenen Invention- bzw. Kopier-Struktur. Fehlen
+    # die Indizes (aeltere Aufrufer), bleibt alles beim alten Verhalten.
     fee = 0.0
     _idx_inv = opts.get("sci_index_invention")
     _idx_cp = opts.get("sci_index_copying")
@@ -4437,16 +4913,40 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None):
             _m = recipes.bp_materials.get((_bpid, MANUFACTURING)) or []
             return sum(_q * (adj.get(_t, 0) or 0) for _t, _q in _m)
         _sb = float(opts.get("sci_structure_bonus", 0.0) or 0.0)
+        # STRUKTUR-STEUER DER SCIENCE-JOBS (emm1234, Nutzer 03.12.2026: "ja
+        # aber natuerlich sonst ist ja die ganze Rechnung falsch"). Bis dahin
+        # setzte NIEMAND `sci_facility_tax` - Kopieren und Invention
+        # rechneten mit 0 % Besitzer-Steuer. Jetzt liefert der Aufrufer den
+        # Satz der zugewiesenen Invention-Struktur und, getrennt, den der
+        # Kopier-Struktur (emm1112: Kopieren hat einen eigenen Topf; ohne
+        # eigenen Satz gilt der der Invention).
         _sx = float(opts.get("sci_facility_tax", 0.0) or 0.0)
+        _sxc = opts.get("sci_facility_tax_copy")
+        _sxc = _sx if _sxc is None else float(_sxc or 0.0)
+        # ROLLENBONUS DER SCIENCE-STRUKTUR (emm1235): Kopieren laeuft in
+        # einer eigenen Struktur und bekommt deren Bonus (negativer Anteil,
+        # Azbel -0.04); ohne eigenen Wert gilt der der Invention.
+        _sbc = opts.get("sci_structure_bonus_copy")
+        _sbc = _sb if _sbc is None else float(_sbc or 0.0)
+
+        def _steuer(_art, _eiv, _idx, _satz):
+            # Der Steuer-Anteil EINER Gebuehr, fuer die Details-Zeilen je
+            # Struktur: dieselbe Formel mit und ohne Satz (Regel 8a).
+            if tax_out is not None and _satz:
+                tax_out[_art] = tax_out.get(_art, 0.0) + (
+                    science_job_fee(_eiv, attempts, _idx, _sb, _satz)
+                    - science_job_fee(_eiv, attempts, _idx, _sb, 0.0))
         if _idx_inv is not None:
             fee += science_job_fee(_eiv_run(bp_id), attempts,
                                    _idx_inv, _sb, _sx)
+            _steuer("inv", _eiv_run(bp_id), _idx_inv, _sx)
         if _idx_cp is not None and not _relic:
             # Bei T3 wird NICHT kopiert - das Relic wird direkt erfunden.
             # (Die Gebuehr waere ueber die leere Fertigungs-EIV des Relics
             # ohnehin 0, aber die Rechnung soll das WISSEN, nicht erraten.)
             fee += science_job_fee(_eiv_run(_t1), attempts,
-                                   _idx_cp, _sb, _sx)
+                                   _idx_cp, _sbc, _sxc)
+            _steuer("copy", _eiv_run(_t1), _idx_cp, _sxc)
     return attempts * dc + fee
 
 
@@ -4489,7 +4989,27 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     # normalen Plans bleibt ein Bau (Root-Kauf-Bug).
     _enden_billig = bool(opts.get("enden_kauf_billig")) and bool(_enden)
 
-    def _me_of(tid, activity):
+    # MENGENREGEL (emm1177): ohne opts["je_job"] rechnet ALLES wie bisher
+    # (`material_menge`, je Run). Mit der Angabe rechnet der Plan je Job +
+    # Reserve - bisher nur fuer den Vergleich im Fenster, nie fuer die
+    # Einkaufsliste (Regel 7c: umgeschaltet wird erst nach Nutzer-Entscheid).
+    _je_job = opts.get("je_job") or None
+    if _je_job:
+        # (emm1189) die Enden DIESES Plans gehoeren in die Regel - auch in
+        # den Export, damit Restbedarf & Co. dieselbe Job-Zahl nehmen.
+        _je_job = dict(_je_job)
+        _je_job["enden"] = sorted(
+            {int(type_id)} | {int(x) for x in _enden}
+            | {int(x) for x in (_je_job.get("enden") or ())})
+    _roh_regel, _akt_regel = {}, {}      # Export fuer `menge_fuer_runs`
+
+    def _menge(tid, activity, base_qty, runs, me):
+        if not _je_job:
+            return material_menge(base_qty, runs, me)
+        return material_menge_job(base_qty, runs, me,
+                                  je_job_jobs(_je_job, tid, activity, runs))
+
+    def _me_of(tid, activity, runs=None):
         """ME-Faktor pro Item: Rig wirkt nur auf die passende Item-Domäne (me_map),
         sonst der pauschale Wert (Blueprint-ME ohne passenden Rig). Für invented
         T2-Items gilt die ECHTE Invention-ME (2% Basis + Decryptor-Bonus) statt
@@ -4505,6 +5025,20 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
                                       (opts.get("ec_me_map") or {}).get(tid, 0) or 0)
             else:
                 pct = me_map.get(tid, opts.get("me", 0))
+                # (emm1344) EIGENE KOPIEN REICHEN NICHT -> ein Teil der
+                # Runs laeuft auf ERFUNDENEN Kopien mit deren ME. Der Plan
+                # kennt je Item nur EINE ME, also gilt fuer alle Runs die
+                # SCHLECHTERE (Regel 3: lieber etwas zu viel Material als
+                # zu wenig fuer die erfundenen Runs).
+                if bp and runs and own_bpc_rest_runs(bp[0], runs, opts) > 0:
+                    _im1344 = _invention_me_pct(bp[0], recipes, opts,
+                                                trotz_eigener=True)
+                    if _im1344 is not None:
+                        _pi1344 = me_invented_pct(
+                            _im1344,
+                            (opts.get("rig_me_map") or {}).get(tid, 0) or 0,
+                            (opts.get("ec_me_map") or {}).get(tid, 0) or 0)
+                        pct = min(pct or 0, _pi1344)
             return 1 - (pct or 0) / 100.0
         if activity == REACTION:
             pct = me_map_reaction.get(tid, (opts.get("me_reaction", 0) or 0))
@@ -4668,23 +5202,35 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     # unten in jc_total/inv_total/mat_cost/stock_cost einfliessen - nur
     # nicht zusammengeworfen. Invariante: Summe der Werte == Gesamtwert.
     jc_items = {}; inv_items = {}; buy_cost_items = {}; stock_cost_items = {}
+    jc_tax_items = {}; jc_tax_wo = {}    # Besitzer-Steuer je Item + [Struktur, Satz]
+    inv_tax_items = {}; copy_tax_items = {}   # dasselbe fuer Invention / Kopieren
     queue = deque(t for t in buildable if consumers[t] == 0)
     processed = set()
 
     def build_estimate(tid, D):
         bp_id, activity, out_qty, mats = recipe_of[tid]
         runs = int(math.ceil(D / out_qty)) if D > 0 else 0
-        me = _me_of(tid, activity)
+        me = _me_of(tid, activity, runs)
         c = 0.0; eiv = []; complete = True
         for m, base_qty in mats:
-            jq = material_menge(base_qty, runs, me)
+            jq = _menge(tid, activity, base_qty, runs, me)
             em = eff(m)
             if em is None:               # Material weder bau- noch bepreisbar
                 complete = False
             c += jq * (em or 0)
             eiv.append((m, base_qty * runs))
         if tid != BUENDEL_ID:           # das Buendel ist kein Job
-            c += _job_cost(eiv, activity, out_qty, opts) or 0.0
+            # MIT DEN STRUKTUR-WERTEN DIESES ITEMS (emm1255, Befund der
+            # Durchsicht 04.12.2026, nachgestellt; Nutzer: "Ja, beheben").
+            # Die ENTSCHEIDUNG bauen-oder-kaufen rief `_job_cost` ohne
+            # `type_id` - sie rechnete mit Index/Steuer/Rig der Aktivitaet,
+            # die BUCHUNG weiter unten mit denen des Items
+            # (`jobcost_by_tid`). Steht das Item in einer teureren Struktur,
+            # entschied der Plan "bauen" (billig geschaetzt) und buchte
+            # dann teuer: im Testfall 13'400 statt 11'500 fuers Kaufen -
+            # gegen die Zusage "nie teurer als der Kaufpreis". `build_cost`
+            # und die Buchung gaben `type_id` schon mit; hier fehlte es.
+            c += _job_cost(eiv, activity, out_qty, opts, type_id=tid) or 0.0
             if activity == MANUFACTURING:
                 c += _inv_cost(bp_id, runs, recipes, price_fn, opts)
         # WEG A: Ruecklaeufer-Gutschrift je Run (s. build_cost, gleiche
@@ -4848,9 +5394,13 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
             build_made[tid] = build_made.get(tid, 0) + int(made)
         if made - D > 0:
             surplus[tid] = made - D
-        me = _me_of(tid, activity)
+        me = _me_of(tid, activity, runs)
+        if _je_job:
+            _roh_regel[tid] = {m: [base_qty, me]
+                               for m, base_qty in recipe_of[tid][3]}
+            _akt_regel[tid] = activity
         for m, base_qty in recipe_of[tid][3]:
-            jq = material_menge(base_qty, runs, me)
+            jq = _menge(tid, activity, base_qty, runs, me)
             build_mats[tid].append((m, jq))
             demand[m] += jq
             consumers[m] -= 1
@@ -4861,16 +5411,29 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
         # oben rechnet auch fuer Items, die am Ende GEKAUFT werden (reine
         # Entscheidungs-Schaetzung); dort mitzuzaehlen wuerde die Teile
         # groesser machen als die Summe.
+        _wo1233 = {}                        # emm1233: Steuer + Ort dieses Jobs
         if tid != BUENDEL_ID:               # das Buendel ist kein Job
             _jc1 = _job_cost(eiv, activity, out_qty, opts,
-                             parts_out=jc_parts, type_id=tid) or 0.0
+                             parts_out=jc_parts, type_id=tid,
+                             wo_out=_wo1233) or 0.0
             jc_total += _jc1
             jc_items[tid] = jc_items.get(tid, 0.0) + _jc1
+            if _wo1233:
+                # Invariante: Summe(job_tax_items) == job_cost_parts["tax"].
+                jc_tax_items[tid] = jc_tax_items.get(tid, 0.0) + _wo1233["tax"]
+                jc_tax_wo[tid] = [_wo1233["name"], _wo1233["rate"]]
             if activity == MANUFACTURING:
+                _st1234 = {}
                 _iv1 = _inv_cost(bp_id, runs, recipes, price_fn, opts,
-                                 mats_out=inv_mats)
+                                 mats_out=inv_mats, tax_out=_st1234)
                 inv_total += _iv1
                 inv_items[tid] = inv_items.get(tid, 0.0) + _iv1
+                if _st1234.get("inv"):
+                    inv_tax_items[tid] = (inv_tax_items.get(tid, 0.0)
+                                          + _st1234["inv"])
+                if _st1234.get("copy"):
+                    copy_tax_items[tid] = (copy_tax_items.get(tid, 0.0)
+                                           + _st1234["copy"])
 
     # INVENTION-MATERIAL (Datacores/Decryptoren) als echter Bedarf, aufgeteilt
     # in "aus dem Bestand gedeckt" und "muss gekauft werden" - genau das
@@ -4976,11 +5539,38 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
             # Je Item (Summe je Schluessel == job_cost / inv_cost / mat_cost /
             # stock_cost) - Eingabe fuer buendel_kosten_je_ende().
             "job_cost_items": jc_items, "inv_cost_items": inv_items,
+            # Besitzer-Steuer je Item und WO sie anfaellt ([Struktur-Name,
+            # Satz als Anteil]) - fuer die Details-Zeilen je Struktur
+            # (emm1233).
+            "job_tax_items": jc_tax_items, "job_tax_wo": jc_tax_wo,
+            # Steuer der Invention- und Kopier-Jobs je Item (emm1234) - sie
+            # steckt in inv_cost. Ort und Satz gelten je Aktivitaet fuer den
+            # ganzen Plan (eine Invention-, eine Kopier-Struktur).
+            "inv_tax_items": inv_tax_items, "copy_tax_items": copy_tax_items,
+            "sci_tax_wo": {
+                "invention": [str(opts.get("sci_struct_name") or ""),
+                              float(opts.get("sci_facility_tax") or 0.0)],
+                "copy": [str(opts.get("sci_struct_name_copy",
+                                      opts.get("sci_struct_name")) or ""),
+                         float((opts.get("sci_facility_tax")
+                                if opts.get("sci_facility_tax_copy") is None
+                                else opts.get("sci_facility_tax_copy"))
+                               or 0.0)]},
             "buy_cost_items": buy_cost_items, "stock_cost_items": stock_cost_items,
             # NUR die Items, die am Ende auch wirklich im Plan stehen -
             # sonst meldete die Anzeige Positionen, die gar nicht vorkommen.
             "nicht_kaufbar": {t for t in nicht_kaufbar
-                              if t in buy or t in decision}}
+                              if t in buy or t in decision},
+            # (emm1185) NUR wenn je Job gerechnet wurde: Basis + ME je
+            # Zutat, damit Restbedarf & Co. denselben Weg gehen koennen.
+            # Runs je Kopie nur fuer die Items DIESES Plans (der Besitz
+            # aller Blaupausen gehoert nicht in jeden Schnappschuss).
+            **({"mengen_regel": {
+                "je_job": dict(_je_job, runs_cap={
+                    _t: _m for _t, _m in
+                    (_je_job.get("runs_cap") or {}).items()
+                    if _t in build_runs}),
+                "roh": _roh_regel, "akt": _akt_regel}} if _je_job else {})}
 
 
 
@@ -5775,7 +6365,33 @@ def beste_relic_quellen(recipes, runs_je_bp, price_fn, opts):
     return aus
 
 
-def _invention_me_pct(bp_id, recipes, opts):
+def own_bpc_rest_runs(bp_id, runs, opts):
+    """Runs, die trotz "Eigene BPC" noch ERFUNDEN werden muessen (emm1344).
+
+    Nutzer 10.12.2026 (Durchsicht "nur gewarnt statt gerechnet"): "ich
+    finde alles gut sollten wir fixen" / "Ja, so bauen". NACHGESTELLT
+    (Small Auxiliary Thrusters II x200, Kopie fuer 30 Runs): ohne Haken
+    rechnete der Plan 179 Versuche fuer den Rest, MIT Haken 0 - 170 Runs
+    ohne Kopie, nichts auf der Einkaufsliste, nur eine Warnzeile (emm706).
+
+    REGEL: mit Haken UND per ESI bekannten eigenen Runs
+    (`opts["inv_owned_runs"]`), die nicht reichen, ist der Rest zu
+    erfinden. Kennt das Werkzeug KEINE Kopie (der Nutzer kauft sie zu,
+    oder er besitzt ein Original - das steht nie in `inv_owned_runs`),
+    bleibt es bei 0: "Nichtwissen" ist kein Auftrag zu erfinden. Rein."""
+    if bp_id not in (opts.get("inv_manual_override") or {}):
+        return 0
+    try:
+        _eig = int((opts.get("inv_owned_runs") or {}).get(bp_id, 0) or 0)
+        _runs = int(runs or 0)
+    except (TypeError, ValueError):
+        return 0
+    if _eig <= 0:
+        return 0
+    return max(0, _runs - _eig)
+
+
+def _invention_me_pct(bp_id, recipes, opts, trotz_eigener=False):
     """ECHTE ME einer invented BPC (2% Basis-Invention-ME + Decryptor-Bonus)
     statt der geschätzten Kategorie-/Blueprint-ME - eine invented BPC hat NIE
     eine frei recherchierte ME, nur die feste Invention-ME. Nutzt den per-Item
@@ -5788,7 +6404,11 @@ def _invention_me_pct(bp_id, recipes, opts):
     "Eigene BPC" markiert hat (opts['inv_manual_override'][bp_id]) - dann
     sollen die manuell eingetragene ME (me_map, normaler Pfad) gelten, nicht
     die Invention-Rechnung."""
-    if bp_id in (opts.get("inv_manual_override") or {}):
+    # `trotz_eigener` (emm1344): die Invention-ME auch fuer ein Item mit
+    # "Eigene BPC" liefern - gebraucht, wenn die Kopien nicht reichen und
+    # der Rest erfunden wird (`_me_of` nimmt dann den schlechteren Wert).
+    if (bp_id in (opts.get("inv_manual_override") or {})
+            and not trotz_eigener):
         return None
     if not opts.get("invention", True):
         return None
@@ -6191,7 +6811,7 @@ def job_slots(skills):
 
 
 def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None,
-                   fuel_ids=None,
+                   fuel_ids=None, per_item_chars=None,
                    per_item_cap=None, per_item_runs_cap=None, stage_ziel=None):
     """Verteilt die Runs eines Bauplans auf Charaktere/Slots, damit alles möglichst
     gleichzeitig fertig wird – mit Aufteilung großer Items über mehrere Slots/Chars.
@@ -6233,12 +6853,24 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
     from collections import defaultdict
     if end_bp is None:
         end_bp = mfg_bp
+    # per_item_chars (emm1068): optional {tid: {char_id, ...}} - NUR diese
+    # Charaktere haben die Pflicht-Skills fuer das Item. Items ohne Eintrag:
+    # jeder angekreuzte Charakter. Wirkt als NACHLAUF je Stufe (s. unten) -
+    # ohne Eintrag bleibt die Planung Zeile fuer Zeile wie bisher.
+    _skill_ohne = []            # Items, fuer die KEIN angekreuzter Charakter reicht
 
-    def elig(activity):
+    def elig(activity, stage=None):
         if activity == REACTION:
             key, flag = "reaction_slots", "can_react"
         else:
             key, flag = "mfg_slots", "can_mfg"
+        # ENDPRODUKT = EIGENE ROLLE (emm1128). Ohne `can_end` am Charakter
+        # (aeltere Aufrufer, gespeicherte Planer-Eingaben) gilt wie bisher
+        # die Bau-Rolle.
+        if stage == "end":
+            return [(c["id"], c["name"], max(1, int(c.get(key, 0) or 0)))
+                    for c in chars
+                    if c.get("can_end", c.get("can_mfg", True))]
         # WER ANGEKREUZT IST, IST DABEI (Nutzer-Befund Sitzung 11: drei
         # Bau-Charaktere angekreuzt, alle Komponenten landeten auf EINEM).
         # Frueher stand hier zusaetzlich `and int(c.get(key, 0) or 0) >= 1` -
@@ -6291,6 +6923,13 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                        "reaction_2": 0.0, "component": 0.0, "end": 0.0}
     # WER SETZT DIESE UNTERGRENZE? {stage: {tid, name, runs, slots, seconds}}
     stage_min_by = {}
+    # LAENGSTE SINNVOLLE DAUER JE STUFE (emm1171) - das rechte Ende des
+    # Reglers im Run planner: alle Runs eines Items auf EINEM Slot. Items in
+    # ganzen Kopien lassen sich nicht zusammenfassen und zaehlen mit ihrer
+    # heutigen Dauer. Nie unter der Mindestdauer, nie ueber 30 Tage (laenger
+    # laeuft im Spiel kein Job).
+    stage_max_times = {"fuel": 0.0, "unrefined": 0.0, "reaction_1": 0.0,
+                       "reaction_2": 0.0, "component": 0.0, "end": 0.0}
     per_char = defaultdict(float)
     per_char_stage = {}
     job_durs = {}          # (cid, stage) -> Liste einzelner Job-Dauern (Sekunden)
@@ -6325,7 +6964,7 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
             except (TypeError, ValueError):
                 v = 0
             return v if v >= 1 else None
-        machines = elig(act)
+        machines = elig(act, stage)
         if not machines:
             continue
         factor = {c["id"]: (c.get("react_time", 1.0) if is_reaction
@@ -6592,6 +7231,14 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                     "runs": _wer_st[2], "slots": _wer_st[3],
                     "seconds": _dauer_st}
             stage_min_times[stage] = _dauer_st
+            _max_st = _dauer_st
+            for j in jobs_sorted:
+                _s0 = budget.get(j["tid"]) or 0
+                if (_s0 >= 1 and work_of.get(j["tid"])
+                        and j["tid"] not in _unit):
+                    _max_st = max(_max_st, int(j["runs"]) * _sek_je_run(j))
+            stage_max_times[stage] = max(_dauer_st,
+                                         min(_max_st, 30 * 86400.0))
             if _dauer_st > 0:
                 _T_st = max(_dauer_st, float((stage_ziel or {}).get(stage) or 0.0))
                 for j in jobs_sorted:
@@ -7020,7 +7667,418 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 _d3 = _r3 * tv_by_track.get((_ti3, _tid3, _nm3), 0.0)
                 _k3 = (tracks[_ti3], _tid3, _nm3)
                 item_dur[_k3] = max(item_dur.get(_k3, 0.0), _d3)
+        # BUENDELN NUR OHNE ZEITVERLUST (emm1107, Nutzer 28.11.2026 "ja" auf
+        # "Buendeln nur, wenn die Stufe dadurch nicht laenger wird"; davor:
+        # "wir wollen ja optimieren und nicht verschlechtern"). ERSETZT den
+        # Satz aus emm786 "die Stufe darf dadurch laenger werden" - gemeint
+        # waren Minuten, GEMESSEN wurden Tage: Endprodukt-Stufe seines Plans
+        # mit einem Charakter MEHR 4,50 statt 2,29 Tage, mit allen 1,54 statt
+        # 0,75. Damit wurde der Planer mit mehr Charakteren langsamer. Jetzt:
+        # Stand merken, buendeln, und zuruecknehmen, wenn der laengste Slot
+        # dadurch laenger geworden ist.
+        def _stand1107():
+            return (list(load), dict(tr_runs),
+                    {k: list(v) for k, v in tr_chunks.items()},
+                    dict(tv_by_track), dict(item_dur), list(_skill_ohne))
+
+        def _setzen1107(st):
+            load[:] = st[0]
+            tr_runs.clear(); tr_runs.update(st[1])
+            tr_chunks.clear()
+            tr_chunks.update({k: list(v) for k, v in st[2].items()})
+            tv_by_track.clear(); tv_by_track.update(st[3])
+            item_dur.clear(); item_dur.update(st[4])
+            _skill_ohne[:] = st[5]
+
+        # NUR WER DIE SKILLS HAT (emm1068, Nutzer 27.11.2026: "Transport
+        # Motor 3 soll unglaublich oft Large Rocket Fuel Cache Partition II
+        # bauen, aber ich glaube dazu hat er die Skills gar nicht ... MoMa
+        # soll darauf achten welcher charakter die noetigen skills ueberhaupt
+        # hat"). NACHLAUF statt Eingriff in die Verteilung oben: liegt ein
+        # Item auf einem Slot eines Charakters, der es nicht bauen darf,
+        # zieht der GANZE Slot-Eintrag auf den am wenigsten belasteten Slot
+        # eines Charakters, der darf. Die Zahl der Slots, die ein Item
+        # traegt, steigt dabei nie (Kopien-Deckel bleibt gewahrt). Darf es
+        # KEINER der angekreuzten Charaktere, bleibt die Zeile stehen und
+        # wird gemeldet (`skill_ohne`) - ein Plan ohne diese Zeile wuerde
+        # die Arbeit verschweigen.
+        def _skill_nachlauf1107():
+            _pic = per_item_chars or {}
+            if _pic and tr_chunks:
+                _mach_ids = [cid for cid, _nm, _s in machines]
+                _bewegt = False
+                for _key in sorted(list(tr_chunks.keys()),
+                                   key=lambda k: (-(tr_runs.get(k, 0.0)
+                                                    * tv_by_track.get(k, 0.0)),
+                                                  k[0], str(k[1]))):
+                    if _key not in tr_chunks:
+                        continue
+                    _ti, _tid, _nm = _key
+                    _erl = _pic.get(_tid)
+                    if _erl is None or tracks[_ti] in _erl:
+                        continue
+                    _kand = [i for c in _mach_ids if c in _erl
+                             for i in char_tracks.get(c, ())]
+                    if not _kand:
+                        if not any(o["tid"] == _tid and o["stage"] == stage
+                                   for o in _skill_ohne):
+                            _skill_ohne.append({"tid": _tid, "name": _nm,
+                                                "stage": stage})
+                        continue
+                    _chl = list(tr_chunks.get(_key) or [])
+                    _r = float(tr_runs.get(_key, 0.0))
+                    if not _chl or _r <= 0:
+                        continue
+                    _zt = min(_kand, key=lambda i: (load[i], i))
+                    _von, _zc = tracks[_ti], tracks[_zt]
+                    _tv_s = tv_by_track.get(_key, 0.0)
+                    _f_s = factor.get(_von, 1.0) * sci_factor.get((_von, _tid), 1.0)
+                    _f_z = factor.get(_zc, 1.0) * sci_factor.get((_zc, _tid), 1.0)
+                    _tv_z = _tv_s * (_f_z / _f_s) if _f_s > 0 else _tv_s
+                    load[_ti] = max(0.0, load[_ti] - _r * _tv_s)
+                    tr_chunks.pop(_key, None)
+                    tr_runs.pop(_key, None)
+                    tv_by_track.pop(_key, None)
+                    _kz = (_zt, _tid, _nm)
+                    tr_chunks.setdefault(_kz, []).extend(_chl)
+                    tr_runs[_kz] = tr_runs.get(_kz, 0.0) + _r
+                    if _kz not in tv_by_track:
+                        tv_by_track[_kz] = _tv_z
+                    load[_zt] += _r * tv_by_track[_kz]
+                    _bewegt = True
+                if _bewegt:
+                    item_dur.clear()
+                    for (_ti5, _tid5, _nm5), _r5 in tr_runs.items():
+                        _d5 = _r5 * tv_by_track.get((_ti5, _tid5, _nm5), 0.0)
+                        _k5 = (tracks[_ti5], _tid5, _nm5)
+                        item_dur[_k5] = max(item_dur.get(_k5, 0.0), _d5)
+                    # die Stufe dauert jetzt so lange wie ihr laengster Slot
+                    stage_times[stage] = max(load) if load else 0.0
+        # CHARAKTERE MIT MEHR SLOTS ZUERST (emm1301, Nutzer 07.12.2026, Run
+        # planner eines Buendels mit 16 Endprodukten: "generell bei der Job
+        # verteilung von allem, wenn die charaktere die skills ahben achte
+        # darauf das Charaktere mit mehr Bau/Science slots bevorzugt werden,
+        # lieber 1 charakter mit 10 Bauslots waehlen als 2 charakter mit je
+        # 5 Slots oder schlimmer 1 Chjrakter 2x runden geben mit 5 slots").
+        # GEMESSEN an seinem Plan (Datenkopie): Apple Motor (5 Slots) trug
+        # 16 Jobs = 4 Runden, waehrend Transport Motor und Leziris Getflow
+        # (je 10 Slots, duerfen dasselbe bauen) bei 2 Runden standen.
+        # GEZAEHLT WIRD IN RUNDEN: eine Runde = einmal alle Slots eines
+        # Charakters starten (so zeigt sie der Run planner, "round 2 ...").
+        # Zehn Jobs sind auf einem 10-Slot-Charakter EINE Runde, auf zwei
+        # 5-Slot-Charakteren zwei, auf einem 5-Slot-Charakter auch zwei -
+        # genau seine drei Faelle. NACHLAUF (wie Buendeln und Skills): Jobs
+        # ziehen von Charakter A zu Charakter B, wenn die Zahl der Runden
+        # dadurch SINKT - entweder ueber die beiden (A verliert mehr Runden
+        # als B dazubekommt), oder wenn MEHRERE kleinere Charaktere zusammen
+        # ganz auf einen groesseren passen und dabei Runden wegfallen (zwei
+        # 5-Slot-Charaktere mit je einer Runde -> eine Runde auf dem
+        # 10-Slot-Charakter). Bleibt die Rundenzahl GLEICH, bleibt alles, wie
+        # es ist: ein kleiner Charakter, der seine Slots in der ERSTEN Runde
+        # fuellt, ist besser als eine zusaetzliche Runde auf einem grossen
+        # (Nutzer 24.09.2026: "da gibt es noch mehr Charaktere zur Auswahl
+        # ... da koennte man sich die 2. Welle sparen"; aa368).
+        # Und nur, wenn B das Item bauen darf (`per_item_chars`), die
+        # Blaupausen reichen (Kopien-Deckel wie beim Buendeln) und KEIN Slot
+        # dadurch laenger laeuft als die Stufe vorher dauerte (emm1107:
+        # "optimieren und nicht verschlechtern"). Zuerst der Umzug, der die
+        # meisten Runden spart; bei Gleichstand zum Charakter mit den
+        # meisten Slots, vom Charakter mit den wenigsten. Gleich grosse
+        # Charaktere tauschen nur, wenn eine Runde wegfaellt (angebrochene
+        # Runden zusammenlegen) - das Buendeln der zweiten Welle auf EINEN
+        # Charakter (emm786) bleibt also bestehen.
+        def _mehr_slots_zuerst1301():
+            if len(cid_slots) < 2 or not tr_chunks:
+                return
+            _t0 = (max(load) if load else 0.0) + 1.0
+            _pic = per_item_chars or {}
+            _cap_c = {c: max(1, len(char_tracks.get(c) or ()))
+                      for c in cid_slots}
+            _reihe = {c: i for i, c in enumerate(cid_slots)}
+
+            def _rd(n, c):
+                return -(-int(n) // _cap_c[c])
+
+            def _darf(tid, c):
+                _erl = _pic.get(tid)
+                return _erl is None or c in _erl
+
+            def _lage():
+                je = {c: [] for c in cid_slots}
+                for (_ti, _tid, _nm), _chl in tr_chunks.items():
+                    _tvx = tv_by_track.get((_ti, _tid, _nm), 0.0)
+                    for _cr in _chl:
+                        je[tracks[_ti]].append((_cr * _tvx, _cr, _ti, _tid, _nm))
+                return je
+
+            def _umzug(rec, ziel):
+                _d1, _cr, _ti, _tid, _nm = rec
+                _von = tracks[_ti]
+                _key_s = (_ti, _tid, _nm)
+                _chl = tr_chunks.get(_key_s) or []
+                if (_cr not in _chl or not _darf(_tid, ziel)
+                        or tr_runs.get(_key_s, 0.0) < _cr):
+                    return False
+                _tv_s = tv_by_track.get(_key_s, 0.0)
+                _f_s = factor.get(_von, 1.0) * sci_factor.get((_von, _tid), 1.0)
+                _f_z = factor.get(ziel, 1.0) * sci_factor.get((ziel, _tid), 1.0)
+                _tv_neu = _tv_s * (_f_z / _f_s) if _f_s > 0 else _tv_s
+                _tr_z = list(char_tracks.get(ziel) or ())
+                # KOPIEN-DECKEL wie beim Buendeln: ein Slot, der das Item
+                # schon traegt, ist immer erlaubt (dort laeuft es
+                # nacheinander); ein NEUER Slot nur, solange die Zahl der
+                # Traeger unter der Zahl der Blaupausen bleibt.
+                _traeger = sum(1 for (_i4, _t4, _n4), _c4 in tr_chunks.items()
+                               if _t4 == _tid and _c4)
+                if len(_chl) == 1:
+                    _traeger -= 1           # die Quelle wird frei
+                _kand = (_tr_z if _traeger < _cap_for(_tid) else
+                         [i for i in _tr_z if tr_chunks.get((i, _tid, _nm))])
+                _zt, _zl = None, None
+                for i in _kand:
+                    _l = load[i] + _cr * tv_by_track.get((i, _tid, _nm), _tv_neu)
+                    if _l <= _t0 and (_zl is None or _l < _zl):
+                        _zt, _zl = i, _l
+                if _zt is None:
+                    return False
+                _chl.remove(_cr)
+                load[_ti] = max(0.0, load[_ti] - _cr * _tv_s)
+                tr_runs[_key_s] -= _cr
+                if not _chl:
+                    tr_chunks.pop(_key_s, None)
+                    tr_runs.pop(_key_s, None)
+                    tv_by_track.pop(_key_s, None)
+                _key_z = (_zt, _tid, _nm)
+                tr_chunks.setdefault(_key_z, []).append(_cr)
+                tr_runs[_key_z] = tr_runs.get(_key_z, 0.0) + _cr
+                if _key_z not in tv_by_track:
+                    tv_by_track[_key_z] = _tv_neu
+                load[_zt] += _cr * tv_by_track[_key_z]
+                return True
+
+            _gesperrt = set()
+            _gesperrt_b = set()
+
+            # NIE LAENGER - AUCH IN RUNDEN GERECHNET (emm1305, Befund der
+            # Durchsicht 07.12.2026, gemessen: die Sperre oben prueft nur die
+            # Zeit je SLOT; in der Runden-Rechnung des Run planners - eine
+            # Runde dauert so lange wie ihr laengster Job, die naechste
+            # beginnt erst danach - wurde der laengste Charakter in 1'656 von
+            # 10'444 Zufalls-Stufen laenger). `_wellen(c)` ist genau diese
+            # Summe; kein Umzug darf den Empfaenger ueber den laengsten
+            # Charakter VOR dem Ausgleich heben.
+            def _wellen(c):
+                _ds = sorted((r[0] for r in _lage()[c]), reverse=True)
+                return sum(_ds[i] for i in range(0, len(_ds), _cap_c[c]))
+            _w0 = max((_wellen(c) for c in cid_slots), default=0.0) + 1.0
+
+            def _frei_geben(*cs):
+                # Nach einem gelungenen Umzug duerfen Versuche mit DIESEN
+                # Charakteren neu geprueft werden (emm1305: die Sperren
+                # blieben sonst bis zum Ende stehen - in 2 % der
+                # Zufalls-Stufen blieb dadurch eine Runde liegen).
+                for _e in [e for e in _gesperrt if e[0] in cs or e[1] in cs]:
+                    _gesperrt.discard(_e)
+                for c in cs:
+                    _gesperrt_b.discard(c)
+            _bewegt = False
+            for _schritt in range(len(cid_slots) * len(cid_slots) + 64):
+                je = _lage()
+                n = {c: len(je[c]) for c in cid_slots}
+                best = None
+                for a in cid_slots:
+                    if n[a] < 1:
+                        continue
+                    ra = _rd(n[a], a)
+                    _rest = n[a] - (ra - 1) * _cap_c[a]
+                    for b in cid_slots:
+                        if b == a:
+                            continue
+                        _mov = sum(1 for r in je[a] if _darf(r[3], b))
+                        if _mov < 1:
+                            continue
+                        rb = _rd(n[b], b)
+                        # Stueckzahlen, bei denen A eine Runde verliert,
+                        # dazu "alles, was darf".
+                        _ks = {_mov}
+                        _k = _rest
+                        while _k <= _mov:
+                            _ks.add(_k)
+                            _k += _cap_c[a]
+                        for k in _ks:
+                            d1 = ((_rd(n[a] - k, a) - ra)
+                                  + (_rd(n[b] + k, b) - rb))
+                            if d1 >= 0 or (a, b, k) in _gesperrt:
+                                continue
+                            _key = (d1, -_cap_c[b], _rd(n[b] + k, b),
+                                    _cap_c[a], -k,
+                                    _reihe[a], _reihe[b])
+                            if best is None or _key < best[0]:
+                                best = (_key, a, b, k)
+                if best is None:
+                    # MEHRERE KLEINE ZUSAMMEN AUF EINEN GROSSEN: paarweise
+                    # spart hier nichts mehr - aber zwei (oder mehr) kleinere
+                    # Charaktere, die GANZ auf einen groesseren passen,
+                    # koennen zusammen Runden sparen. Kleinste Geber zuerst;
+                    # genommen wird die erste Gruppe, mit der die Rundenzahl
+                    # sinkt. Geht ein Job nicht mit (Zeit, Blaupausen),
+                    # bleibt alles stehen und dieser Empfaenger ruht.
+                    _weiter = False
+                    for b in sorted(cid_slots,
+                                    key=lambda c: (-_cap_c[c], _rd(n[c], c),
+                                                   _reihe[c])):
+                        if b in _gesperrt_b:
+                            continue
+                        _geber = sorted(
+                            (c for c in cid_slots
+                             if _cap_c[c] < _cap_c[b] and n[c] >= 1
+                             and all(_darf(r[3], b) for r in je[c])),
+                            key=lambda c: (_cap_c[c], n[c], _reihe[c]))
+                        _sk, _sr, _wahl = 0, 0, []
+                        for c in _geber:
+                            _sk += n[c]
+                            _sr += _rd(n[c], c)
+                            _wahl.append(c)
+                            if (len(_wahl) >= 2 and
+                                    _rd(n[b] + _sk, b) - _rd(n[b], b) < _sr):
+                                break
+                        else:
+                            continue
+                        _vor = _stand1107()
+                        _ok = True
+                        for c in _wahl:
+                            for rec in sorted(je[c]):
+                                if not _umzug(rec, b):
+                                    _ok = False
+                                    break
+                            if not _ok:
+                                break
+                        if _ok and _wellen(b) <= _w0:
+                            _bewegt = True
+                            _weiter = True
+                            _frei_geben(b, *_wahl)
+                            break
+                        _setzen1107(_vor)
+                        _gesperrt_b.add(b)
+                    if _weiter:
+                        continue
+                    # FREIE ERSTE RUNDE VOR ZWEITER RUNDE (wie emm786, Regel
+                    # 1): hat ein Charakter ZWEI oder mehr Runden und steht
+                    # ein mindestens gleich grosser Charakter ganz leer,
+                    # zieht die letzte (angebrochene) Runde dorthin. Die
+                    # Rundenzahl bleibt gleich, aber niemand faehrt eine
+                    # zweite Runde, waehrend ein gleich grosser Charakter
+                    # nichts tut. Nie zu einem KLEINEREN Charakter.
+                    # GLEICH GROSSE TEILEN SICH DIE RUNDEN (emm1306, Nutzer
+                    # 08.12.2026: "hier faende ich es besser dass nicht einer
+                    # 2 runden bekommt, sonder dass wir mit 2 charakter
+                    # arbeiten die je 10 slots haben"): dasselbe gilt jetzt
+                    # nicht nur fuer einen LEEREN Empfaenger, sondern fuer
+                    # jeden mindestens gleich grossen, der ZWEI oder mehr
+                    # Runden WENIGER faehrt (6 und 2 Runden -> 4 und 4). Die
+                    # Summe der Runden bleibt gleich (der Geber verliert
+                    # seine letzte Runde, der Empfaenger bekommt hoechstens
+                    # eine dazu), laenger wird nichts (`_umzug` je Slot,
+                    # `_wellen` in Runden, seit emm1318 auch gegen den Stand
+                    # direkt vor dem Umzug). Umgezogen werden die KUERZESTEN
+                    # Jobs des Gebers - das ist genau seine letzte Runde.
+                    for a in sorted(cid_slots,
+                                    key=lambda c: (-_rd(n[c], c), _cap_c[c],
+                                                   _reihe[c])):
+                        ra = _rd(n[a], a)
+                        if ra < 2:
+                            break
+                        _rest = n[a] - (ra - 1) * _cap_c[a]
+                        for b in sorted(
+                                (c for c in cid_slots
+                                 if c != a and _rd(n[c], c) <= ra - 2
+                                 and _cap_c[c] >= _cap_c[a]
+                                 and (a, c, "s") not in _gesperrt),
+                                key=lambda c: (_rd(n[c], c), -_cap_c[c],
+                                               _reihe[c])):
+                            _recs = sorted(r for r in je[a]
+                                           if _darf(r[3], b))[:_rest]
+                            if len(_recs) < _rest:
+                                continue
+                            _vor = _stand1107()
+                            # NIE LAENGER ALS UNMITTELBAR VORHER (emm1318,
+                            # Fund der Durchsicht vor 1.1.8, nachgestellt:
+                            # zwei Charaktere mit 10 Slots, einer 20 %
+                            # schneller - das Teilen hob die Stufe von 560
+                            # auf 600 s, weil `_t0`/`_w0` den Stand VOR dem
+                            # ganzen Ausgleich messen und die paarweisen
+                            # Schritte davor schon Zeit gespart hatten).
+                            # Zieht die Runde zu einem Charakter, der schon
+                            # Jobs hat, darf weder der laengste Slot noch der
+                            # laengste Charakter (in Runden) laenger werden
+                            # als direkt vor diesem Umzug. Der LEERE
+                            # Empfaenger bleibt wie seit emm1301.
+                            _leer1318 = n[b] == 0
+                            _wm1318 = max(_wellen(c) for c in cid_slots)
+                            _lm1318 = max(load) if load else 0.0
+                            if (all(_umzug(rec, b) for rec in _recs)
+                                    and _wellen(b) <= _w0
+                                    and (_leer1318 or (
+                                        max(_wellen(c) for c in cid_slots)
+                                        <= _wm1318 + 1e-6
+                                        and (max(load) if load else 0.0)
+                                        <= _lm1318 + 1e-6))):
+                                _bewegt = True
+                                _weiter = True
+                                _frei_geben(a, b)
+                                break
+                            _setzen1107(_vor)
+                            _gesperrt.add((a, b, "s"))
+                        if _weiter:
+                            break
+                    if _weiter:
+                        continue
+                    break
+                _key, a, b, k = best
+                _vor = _stand1107()
+                _n = 0
+                for rec in sorted(r for r in je[a] if _darf(r[3], b)):
+                    if _n >= k:
+                        break
+                    if _umzug(rec, b):
+                        _n += 1
+                d1 = ((_rd(n[a] - _n, a) - _rd(n[a], a))
+                      + (_rd(n[b] + _n, b) - _rd(n[b], b)))
+                if _n < 1 or d1 >= 0 or _wellen(b) > _w0:
+                    # nicht alles liess sich umziehen (Zeit, Blaupausen), der
+                    # Rest lohnt nicht, oder der Empfaenger wuerde in Runden
+                    # gerechnet laenger -> zurueck; DIESE Stueckzahl ruht,
+                    # eine kleinere fuer dasselbe Paar wird noch versucht.
+                    _setzen1107(_vor)
+                    _gesperrt.add((a, b, k))
+                else:
+                    _bewegt = True
+                    _frei_geben(a, b)
+            if _bewegt:
+                item_dur.clear()
+                for (_ti6, _tid6, _nm6), _r6 in tr_runs.items():
+                    _d6 = _r6 * tv_by_track.get((_ti6, _tid6, _nm6), 0.0)
+                    _k6 = (tracks[_ti6], _tid6, _nm6)
+                    item_dur[_k6] = max(item_dur.get(_k6, 0.0), _d6)
+        # BEIDE WEGE ZU ENDE RECHNEN, DER SCHNELLERE GILT (emm1107): erst
+        # nach dem Skill-Nachlauf steht fest, wie lange die Stufe dauert -
+        # gemessen: mit 4 Charakteren machte das Buendeln die Stufe sogar
+        # KUERZER (2,80 statt 3,10 Tage), mit 5 laenger (4,50 statt 2,29).
+        # Bei Gleichstand gilt die gebuendelte Fassung (weniger Einloggen).
+        _start1107 = _stand1107()
+        _skill_nachlauf1107()
+        stage_times[stage] = max(load) if load else 0.0
+        _ohne1107 = (stage_times[stage], _stand1107())
+        _setzen1107(_start1107)
         _wave2_buendeln()
+        _skill_nachlauf1107()
+        stage_times[stage] = max(load) if load else 0.0
+        if stage_times[stage] > _ohne1107[0] + 1.0:
+            _setzen1107(_ohne1107[1])
+            stage_times[stage] = _ohne1107[0]
+        # (emm1301) zuletzt: Charaktere mit mehr Slots zuerst - auf dem
+        # Stand, der oben gewonnen hat. Laenger wird die Stufe dadurch nie.
+        _mehr_slots_zuerst1301()
         stage_times[stage] = max(load) if load else 0.0
         agg = defaultdict(lambda: [0.0, 0])          # (cid, tid, name) → [runs, #jobs]
         agg_parts = {}                               # (cid, tid, name) → Runs je Job (nur mit Deckel)
@@ -7095,8 +8153,10 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
             + stage_times["component"] + stage_times["end"])
     return {"assignments": assignments, "stage_times": stage_times,
             "stage_min_times": stage_min_times,
+            "stage_max_times": stage_max_times,
             "stage_min_by": stage_min_by,
             "total_seconds": total, "per_char": dict(per_char),
+            "skill_ohne": _skill_ohne,
             "per_char_stage": {f"{cid}|{st}": v
                                for (cid, st), v in per_char_stage.items()},
             "waves_by_char_stage": waves_by_char_stage}

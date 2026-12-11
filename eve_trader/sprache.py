@@ -500,6 +500,14 @@ KATALOG = {
         "Max below normal %": "Max unter Normal %",
         "Min exp. profit %": "Min erw. Gewinn %",
         "Min exp. profit (ISK/unit)": "Min erw. Gewinn (ISK/Stk)",
+        "Min exp. profit/day (ISK)": "Min erw. Gewinn/Tag (ISK)",
+        "profit per day too small": "Gewinn pro Tag zu klein",
+        "Minimum expected profit PER DAY on recovery: profit per unit \u00d7 the units you can realistically sell per day (daily volume \u00f7 sell competitors+1). Lets cheap mass goods through that the per-unit floor would kill. 0 = off.":
+            "Mindest-Gewinn PRO TAG bei Erholung: Gewinn je St\u00fcck \u00d7 die St\u00fcckzahl, die du pro Tag realistisch verkaufen kannst (Tagesvolumen \u00f7 Verk\u00e4ufer+1). L\u00e4sst billige Massenware durch, die der Boden je St\u00fcck aussortieren w\u00fcrde. 0 = aus.",
+        "Bulk goods \u00b7 cheap, huge volume":
+            "Massenware \u00b7 billig, riesiges Volumen",
+        "Cheap mass goods (ore, minerals, ammo, commodities) with a small dip: only a few ISK per unit, but at huge daily volume that is real ISK per day. Gated by profit per DAY, not per unit.":
+            "Billige Massenware (Erz, Minerale, Munition, Commodities) mit kleinem R\u00fccksetzer: nur wenige ISK je St\u00fcck, bei riesigem Tagesvolumen aber echtes ISK pro Tag. Gefiltert wird nach Gewinn pro TAG, nicht je St\u00fcck.",
         "Min sellable/day (0=\u221e)": "Min verkaufbar/Tag (0=\u221e)",
         "Price from": "Preis ab",
         "Price to (0=\u221e)": "Preis bis (0=\u221e)",
@@ -814,8 +822,8 @@ KATALOG = {
             'Seltener gebrauchte Aktionen: ESI-Daten laden, Mengen-Optimierer, orderbuch-genaue Preise – und bei eingefrorenen Plänen „Einfrier-Bestand neu setzen“.',
         'Fetches across all linked characters which original blueprints (BPO) you own and how many.':
             'Holt über alle verknüpften Charaktere, welche Original-Blueprints (BPO) du besitzt und wie viele.',
-        'ISK per m³ of transport volume – e.g. the price of your hauling service.\nMultiplied by the total volume of the shopping list and charged ON TOP of the flat fee below.':
-            'ISK je m³ Transportvolumen – z.B. der Preis deines Frachtdienstes.\nWird mit dem Gesamtvolumen der Einkaufsliste multipliziert und ZUSÄTZLICH zur Pauschale unten berechnet.',
+        'ISK per m³ of transport volume – e.g. the price of your hauling service.\nMultiplied by the total volume of the shopping list.':
+            'ISK je m³ Transportvolumen – z.B. der Preis deines Frachtdienstes.\nWird mit dem Gesamtvolumen der Einkaufsliste multipliziert.',
         'A freely entered amount deducted from the profit – e.g. purchased BPCs, brokerage, corp dues.\nApplies to the WHOLE build plan, not per unit.':
             'Frei eingebbarer Betrag, der vom Gewinn abgezogen wird – z.B. gekaufte BPCs, Vermittlungsgebühren, Corp-Abgaben.\nGilt für den GESAMTEN Bauplan, nicht je Stück.',
         'Profit in relation to the total cost (build cost + transport).\nPositive = you earn, negative = you are paying in.':
@@ -1110,8 +1118,6 @@ KATALOG = {
             'Öffnen',
         'MY BUILD PLANS':
             'MEINE BAUPLÄNE',
-        'Check finished status (ESI)':
-            'Fertig-Status prüfen (ESI)',
         'PROFIT OVERVIEW':
             'GEWINN-ÜBERSICHT',
         'Not loaded yet – press „↻ Load blueprints“.':
@@ -1303,28 +1309,7 @@ KATALOG = {
         '\u26a0 No market scan yet \u2013 run it once.':
             '\u26a0 Noch kein Markt-Scan \u2013 einmal ausf\u00fchren.',
         # ---- Zielzeit je Stufe im Runplaner (24.09.2026) ----
-        'as fast as possible': 'so schnell wie m\u00f6glich',
-        '{n} h': '{n} h',
-        '{n} d': '{n} T',
         '{d} d {h} h': '{d} T {h} h',
-        'How long may THIS stage run? Days and hours together. The first '
-        'entry is \u201eas fast as possible\u201c \u2013 the time the stage '
-        'needs anyway; anything shorter is not offered because it would '
-        'not change the plan. The more time you give it, the fewer '
-        'blueprints and slots the planner uses.':
-            'Wie lange darf DIESE Stufe laufen? Tage und Stunden zusammen. '
-            'Der erste Eintrag ist \u201eso schnell wie m\u00f6glich\u201c \u2013 die '
-            'Zeit, die die Stufe ohnehin braucht; k\u00fcrzer wird gar nicht '
-            'angeboten, weil es am Plan nichts \u00e4ndern w\u00fcrde. Je mehr '
-            'Zeit du ihr gibst, desto weniger Blaupausen und Slots nimmt der '
-            'Planer.',
-        'as long as it takes': 'so lange wie n\u00f6tig',
-        'Shorter than {d} is not possible: {name} needs {runs} run(s) '
-        'and can use {slots} slot(s) at once. More characters or more '
-        'blueprint copies for that item would shorten it.':
-            'K\u00fcrzer als {d} geht nicht: {name} braucht {runs} Run(s) '
-            'und kann {slots} Slot(s) gleichzeitig nutzen. Mehr Charaktere '
-            'oder mehr Blaupausen-Kopien dieses Items w\u00fcrden es verk\u00fcrzen.',
         '(building {n}/{m} runs)': '(im Bau {n}/{m} Runs)',
         # ---- Plan-Farben (23.09.2026) ----
         'Colour of this build plan \u2013 click to choose.':
@@ -1454,8 +1439,6 @@ KATALOG = {
             'AN: der ESI-Lagerbestand wird für diesen Plan ignoriert, es zählt allein die eingefügte Liste.\nLaufende und fertige Jobs zählen weiter mit – die stehen in keinem Hangar und können gar nicht eingefügt werden.',
         'Per T2 item created through invention: datacores (fixed, from the blueprint recipe) plus a decryptor (selectable).\nSuccess chance, runs, ME and TE change live with the choice.\n\nThe total costs below are EXPECTED VALUES – in a single session you may need considerably more attempts if you are unlucky.':
             'Pro T2-Item, das über Invention entsteht: Datacores (fix, aus dem Blueprint-Rezept) + Decryptor (wählbar).\nErfolgschance, Runs, ME und TE ändern sich live mit der Wahl.\n\nDie Gesamtkosten unten sind ERWARTUNGSWERTE – in einer einzelnen Session kannst du bei Pech deutlich mehr Versuche brauchen.',
-        'A flat amount per TRIP – e.g. the fuel cost of your jump freighter jump.\nIt is multiplied by the number of trips needed (volume ÷ cargo hold, rounded up) and charged ON TOP of the hauling service above.\nEnter in millions or billions, e.g. 50M or 1.2B.':
-            'Pauschale je FAHRT – z.B. die Fuel-Kosten deines Jumpfrachter-Sprungs.\nWird mit der Anzahl nötiger Fahrten multipliziert (Volumen ÷ Frachtraum, aufgerundet) und ZUSÄTZLICH zum Frachtdienst oben berechnet.\nEingabe in Mio/Mrd, z.B. 50M oder 1,2B.',
         'Save this build plan under a name – it then appears under „Current build plans“ to work through.':
             'Diesen Bauplan benannt speichern – erscheint dann unter „Aktuelle Baupläne“ zum Abarbeiten.',
         'No market price available (capital ship) – this is the median price from public contracts (load contract prices in the capital area of the scanner). Not a real market price, only a reference value – alliance-internal contracts are not included.':
@@ -2169,10 +2152,11 @@ KATALOG = {
             "w\u00e4hlen",
         "Science slots \u2013 these runs go parallel to the build.":
             "Science-Slots \u2013 diese Runs laufen parallel zum Bau.",
-        "Copying and invention use the structure assigned to invention in "
-        "the Structures tab.":
-            "Kopieren und Invention nutzen die Struktur, die im "
-            "Struktur-Reiter der Invention zugewiesen ist.",
+        "Structures as assigned to invention and copying in the Structures "
+        "tab; without its own choice, copying uses the invention structure.":
+            "Strukturen wie im Struktur-Reiter für Invention und Kopieren "
+            "zugewiesen; ohne eigene Wahl nutzt das Kopieren die "
+            "Invention-Struktur.",
         "Copy your T1 originals for invention. Same numbers as the "
         "Invention tab \u2013 the slider there sets the parallel copies.":
             "Kopiere deine T1-Originale f\u00fcr die Invention. Dieselben "
@@ -2489,8 +2473,368 @@ KATALOG = {
             "Wie wahrscheinlich die geplanten Versuche wirklich reichen.\nH\u00f6her = mehr Versuche, mehr Datacores, sicherer fertig - aber teurer.\nDas \u00e4ndert NICHT die Erfolgschance je Versuch.\nWirkt auch auf \u201eAuto-Decryptor\u201c: bei hoher Sicherheit lohnen Decryptoren mit besserer Erfolgschance eher.\nGilt nur f\u00fcr diesen Bauplan; ein neuer startet wieder bei {pct} %.",
         "pinned":
             "fixiert",
-        "best character marked \u201eFor invention\u201c":
-            "bestes \u201eF\u00fcr Invention\u201c-markiertes Charakter",
+        "weakest character marked \u201eFor invention\u201c that may start this job \u2013 the jobs are spread over them":
+            "schw\u00e4chster \u201eF\u00fcr Invention\u201c-markierter Charakter, der diesen Job starten darf \u2013 die Jobs werden auf diese verteilt",
+        "frozen plan":
+            "eingefrorener Plan",
+        "\u26a0 Your copies cover {haben} run(s), the plan needs {noetig}. The other {rest} run(s) are invented \u2013 datacores and decryptors for them are on the shopping list, and the material is calculated with the weaker ME of copy and invention.":
+            "\u26a0 Deine Kopien decken {haben} Run(s), der Plan braucht {noetig}. Die \u00fcbrigen {rest} Run(s) werden erfunden \u2013 Datacores und Decryptoren daf\u00fcr stehen auf der Einkaufsliste, und das Material wird mit der schw\u00e4cheren ME aus Kopie und Invention gerechnet.",
+        "Explains this page step by step: what it is for and what the buttons do.":
+            "Erkl\u00e4rt diese Seite Schritt f\u00fcr Schritt: wof\u00fcr sie da ist und was die Kn\u00f6pfe tun.",
+        "Your saved build plans. This help explains the buttons of this page.":
+            "Deine gespeicherten Baupl\u00e4ne. Diese Hilfe erkl\u00e4rt die Kn\u00f6pfe dieser Seite.",
+        "The number is the priority":
+            "Die Nummer ist die Priorit\u00e4t",
+        "Plan #1 gets stock and reserved material first; the plans behind it buy the rest.":
+            "Plan #1 bekommt Bestand und reserviertes Material zuerst; die Pl\u00e4ne dahinter kaufen den Rest.",
+        "Switch it on and drag the cards into your order. That order is the priority.":
+            "Einschalten und die Karten in deine Reihenfolge ziehen. Diese Reihenfolge ist die Priorit\u00e4t.",
+        "Display only: frozen plans first by progress, plans in the making below, finished ones last. The priority stays your own order.":
+            "Nur die Anzeige: eingefrorene Pl\u00e4ne zuerst nach Fortschritt, Pl\u00e4ne in Arbeit darunter, fertige zuletzt. Die Priorit\u00e4t bleibt deine eigene Reihenfolge.",
+        "Progress bar":
+            "Fortschrittsbalken",
+        "Built units of planned units, read from your EVE jobs when the page opens. \u201e(shared)\u201c: another plan builds the same end product.":
+            "Gebaute St\u00fcck von geplanten St\u00fcck, gelesen aus deinen EVE-Jobs beim \u00d6ffnen der Seite. \u201e(shared)\u201c: ein anderer Plan baut dasselbe Endprodukt.",
+        "The lock: reserved material":
+            "Das Schloss: reserviertes Material",
+        "Reserves the material of this plan, so other plans buy their own. Amber means reserved.":
+            "Reserviert das Material dieses Plans, damit andere Pl\u00e4ne ihr eigenes kaufen. Amber hei\u00dft reserviert.",
+        "Frozen plans":
+            "Eingefrorene Pl\u00e4ne",
+        "Freeze a plan in the build plan window after buying: prices and quantities stay as they were that day.":
+            "Friere einen Plan im Bauplan-Fenster ein, nachdem du eingekauft hast: Preise und Mengen bleiben wie an dem Tag.",
+        "Puts the end products on the sell list, with the build cost as purchase price.":
+            "Setzt die Endprodukte auf die Verkaufsliste, mit den Baukosten als Einkaufspreis.",
+        "Tick several plans and they become one. The round arrow on the merged card splits them again.":
+            "Mehrere Pl\u00e4ne anhaken und sie werden einer. Der runde Pfeil auf der Karte trennt sie wieder.",
+        "Opens the archive. A completed plan gets there with the button on its card; nothing is deleted.":
+            "\u00d6ffnet das Archiv. Ein abgeschlossener Plan kommt mit dem Knopf auf seiner Karte dorthin; gel\u00f6scht wird nichts.",
+        "Profit overview":
+            "Gewinn-\u00dcbersicht",
+        "Profit per plan after fees. Untick a plan to leave it out of the total.":
+            "Gewinn je Plan nach Geb\u00fchren. Ohne Haken z\u00e4hlt ein Plan nicht in die Summe.",
+        "That is this page":
+            "Das ist diese Seite",
+        "Open this help again any time with the \u201e?\u201c button.":
+            "Diese Hilfe \u00f6ffnest du jederzeit wieder mit dem \u201e?\u201c-Knopf.",
+        "T2 copies needed":
+            "Ben\u00f6tigte T2-Kopien",
+        "Lists every T2 blueprint copy this plan needs at the end: how many copies and runs, what you own and what is surplus.":
+            "Listet jede T2-Blaupausen-Kopie, die dieser Plan am Ende braucht: wie viele Kopien und Runs, was du hast und was \u00fcbrig ist.",
+        "What this plan needs at the end. Counted in runs, because your copies can have different run counts. Copies in running jobs are not counted.":
+            "Was dieser Plan am Ende braucht. Gez\u00e4hlt wird in Runs, weil deine Kopien verschieden viele Runs haben k\u00f6nnen. Kopien in laufenden Jobs z\u00e4hlen nicht mit.",
+        "Blueprint copy":
+            "Blaupausen-Kopie",
+        "Copies needed":
+            "Kopien n\u00f6tig",
+        "Runs per copy":
+            "Runs je Kopie",
+        "You own":
+            "Du hast",
+        "Click copies the name to the clipboard.":
+            "Klick kopiert den Namen in die Zwischenablage.",
+        "Own BPC \u2013 the plan does not invent this one.":
+            "Eigene BPC \u2013 diese erfindet der Plan nicht.",
+        "original (unlimited)":
+            "Original (unbegrenzt)",
+        "Not loaded \u2013 open the Blueprints tab once, then your blueprints are read from EVE.":
+            "Nicht geladen \u2013 \u00f6ffne einmal den Blueprints-Reiter, dann werden deine Blaupausen aus EVE gelesen.",
+        "{k} copies \u00b7 {r} runs":
+            "{k} Kopien \u00b7 {r} Runs",
+        "{n} runs too many":
+            "{n} Runs zu viel",
+        "{n} runs missing":
+            "{n} Runs fehlen",
+        "This plan needs no T2 copies.":
+            "Dieser Plan braucht keine T2-Kopien.",
+        "Copy list":
+            "Liste kopieren",
+        "One product from blueprint to sale: cost, profit, materials and who builds what.":
+            "Ein Produkt von der Blaupause bis zum Verkauf: Kosten, Gewinn, Material und wer was baut.",
+        "Sets up the whole plan in one go: most profit, or the fastest that still pays.":
+            "Stellt den ganzen Plan in einem Zug ein: meister Gewinn oder der schnellste, der sich noch lohnt.",
+        "\u201eExpand\u201c opens the list of end products: quantity, ME/TE, cost and profit per unit.":
+            "\u201eExpand\u201c \u00f6ffnet die Liste der Endprodukte: Menge, ME/TE, Kosten und Gewinn je St\u00fcck.",
+        "Opens the cost breakdown: where the build cost comes from \u2013 materials, job cost, invention, freight.":
+            "\u00d6ffnet die Kostenaufstellung: woraus sich die Baukosten zusammensetzen \u2013 Material, Jobkosten, Invention, Fracht.",
+        "Hides the cards above the tabs so the tabs get the full height. Esc brings them back.":
+            "Blendet die Karten \u00fcber den Reitern aus, damit die Reiter die ganze H\u00f6he bekommen. Esc holt sie zur\u00fcck.",
+        "For T2: every blueprint gets its decryptor. Auto-Decryptor picks one for all blueprints at once.":
+            "F\u00fcr T2: jede Blaupause bekommt ihren Decryptor. Auto-Decryptor w\u00e4hlt ihn f\u00fcr alle Blaupausen auf einmal.",
+        "Invention jobs at once":
+            "Invention-Jobs gleichzeitig",
+        "Auto-distribute sets for every blueprint how many invention jobs run at the same time.":
+            "Auto-distribute stellt f\u00fcr jede Blaupause ein, wie viele Invention-Jobs gleichzeitig laufen.",
+        "Which blueprints the plan uses, with ME and TE. \u201eBuy Missing Blueprints\u201c copies the ones you lack.":
+            "Welche Blaupausen der Plan nutzt, mit ME und TE. \u201eBuy Missing Blueprints\u201c kopiert die, die dir fehlen.",
+        "Every material of the plan: what you own, what is missing and what you build yourself.":
+            "Jedes Material des Plans: was du hast, was fehlt und was du selbst baust.",
+        "Create a shopping list":
+            "Einkaufsliste erstellen",
+        "Click \u201eCreate shopping list\u201c: a window shows what the plan still has to buy.":
+            "Klick auf \u201eCreate shopping list\u201c: ein Fenster zeigt, was der Plan noch kaufen muss.",
+        "Buy in game":
+            "Im Spiel einkaufen",
+        "There \u201eCopy ALL missing materials\u201c copies the list for EVE's Multibuy; \u201e\u2192 Shopping list (buy orders)\u201c moves it to the left sidebar.":
+            "Dort kopiert \u201eCopy ALL missing materials\u201c die Liste f\u00fcr EVEs Multibuy; \u201e\u2192 Shopping list (buy orders)\u201c legt sie in die linke Leiste.",
+        "Who starts which job. Click a name or a runs button and it is copied for the game.":
+            "Wer welchen Job startet. Ein Klick auf einen Namen oder einen Runs-Knopf kopiert ihn f\u00fcrs Spiel.",
+        "Tick who may do what: End, Comp, React, Inv, Copy. Only ticked characters get jobs.":
+            "Hake an, wer was darf: End, Comp, React, Inv, Copy. Nur angehakte Charaktere bekommen Jobs.",
+        "Fast or long jobs":
+            "Schnell oder lange Jobs",
+        "Every stage has a slider in its title row: left = as fast as possible, right = long jobs on fewer slots.":
+            "Jede Stufe hat einen Regler in ihrer Titelzeile: links = so schnell wie m\u00f6glich, rechts = lange Jobs auf weniger Slots.",
+        "That is the build plan":
+            "Das ist der Bauplan",
+        "Fine filters":
+            "Feinfilter",
+        "Open them only to tune a preset. Most important: \u201eMin profit/day\u201c = profit per unit \u00d7 daily volume.":
+            "Nur \u00f6ffnen, um ein Preset nachzustellen. Am wichtigsten: \u201eMin profit/day\u201c = Gewinn je St\u00fcck \u00d7 Tagesvolumen.",
+        "The list":
+            "Die Liste",
+        "Ranked by rating. \u201eTradability\u201c says how reliably an item trades daily on both sides; 60+ is ideal.":
+            "Nach Bewertung sortiert. \u201eTradability\u201c sagt, wie verl\u00e4sslich ein Item t\u00e4glich auf beiden Seiten gehandelt wird; 60+ ist ideal.",
+        "Nothing found?":
+            "Nichts gefunden?",
+        "This line counts the hits. Hover the \u24d8: it tells which filter removed how many items.":
+            "Diese Zeile z\u00e4hlt die Treffer. Fahr \u00fcber das \u24d8: es sagt, welcher Filter wie viele Items entfernt hat.",
+        "Pins the 15 best hits to the top.":
+            "Heftet die 15 besten Treffer oben an.",
+        "Into the shopping list":
+            "In die Einkaufsliste",
+        "Right-click an item \u2192 \u201e\u2192 Shopping list\u201c. Quantity and \u201eAdd to shopping list\u201c are on the right.":
+            "Rechtsklick auf ein Item \u2192 \u201e\u2192 Shopping list\u201c. Menge und \u201eAdd to shopping list\u201c stehen rechts.",
+        "They set how far below its normal price an item must be and what it must earn per day when it recovers.":
+            "Sie legen fest, wie weit ein Item unter seinem Normalpreis liegen muss und was es pro Tag bringen soll, wenn es sich erholt.",
+        "Candidates to buy now and hold. The expected profit assumes the price returns to its normal level.":
+            "Kandidaten zum Kaufen und Halten. Der erwartete Gewinn nimmt an, dass der Preis auf sein normales Niveau zur\u00fcckkehrt.",
+        "Pins the 15 best candidates to the top.":
+            "Heftet die 15 besten Kandidaten oben an.",
+        "Enter what hauling costs you per m\u00b3 and your cargo size. The profit is shown after freight.":
+            "Trag ein, was dich der Transport je m\u00b3 kostet, und deine Laderaumgr\u00f6\u00dfe. Der Gewinn steht nach Fracht da.",
+        "Sale type and preset":
+            "Verkaufsart und Preset",
+        "Sell order = higher price, with broker fee. Immediate = straight into buy orders. The preset sets the filters.":
+            "Sell-Order = h\u00f6herer Preis, mit Broker-Geb\u00fchr. Sofort = direkt in Kauf-Orders. Das Preset setzt die Filter.",
+        "Minimum margin, profit and demand at the destination. A preset sets them all at once.":
+            "Mindest-Marge, Gewinn und Nachfrage am Ziel. Ein Preset setzt alle auf einmal.",
+        "Loads the order books of the two hubs and compares them.":
+            "L\u00e4dt die Orderb\u00fccher beider Hubs und vergleicht sie.",
+        "Every row is an item to haul, with the profit after freight and fees.":
+            "Jede Zeile ist ein Item zum Transportieren, mit dem Gewinn nach Fracht und Geb\u00fchren.",
+        "Marks the 15 best trips by profit per m\u00b3 and pins them to the top.":
+            "Markiert die 15 besten Fahrten nach Gewinn je m\u00b3 und heftet sie oben an.",
+        "All blueprints your linked characters own, with build cost, sale price and profit per unit.":
+            "Alle Blaupausen deiner verkn\u00fcpften Charaktere, mit Baukosten, Verkaufspreis und Gewinn je St\u00fcck.",
+        "Reads your blueprints from EVE. A blueprint in a running job shows \u201ein job\u201c and does not count as available.":
+            "Liest deine Blaupausen aus EVE. Eine Blaupause in einem laufenden Job zeigt \u201ein job\u201c und z\u00e4hlt nicht als verf\u00fcgbar.",
+        "Filters":
+            "Filter",
+        "End products, components, reactions, profitable only \u2013 and T2 you can invent from your T1 blueprints.":
+            "Endprodukte, Komponenten, Reaktionen, nur profitable \u2013 und T2, das du aus deinen T1-Blaupausen erfinden kannst.",
+        "Originals, copies, missing":
+            "Originale, Kopien, fehlende",
+        "\u201eShow missing\u201c adds the blueprints of the selected category that you do NOT own.":
+            "\u201eShow missing\u201c zeigt zus\u00e4tzlich die Blaupausen der gew\u00e4hlten Kategorie, die du NICHT besitzt.",
+        "Click a column header to sort. Right-click a blueprint \u2192 \u201eNew build plan\u201c.":
+            "Klick auf einen Spaltenkopf sortiert. Rechtsklick auf eine Blaupause \u2192 \u201eNew build plan\u201c.",
+        "The places you build in. Their rigs, tax and system index count in every build plan.":
+            "Die Orte, an denen du baust. Ihre Rigs, Steuer und ihr System-Index z\u00e4hlen in jedem Bauplan.",
+        "Enter each place you build in once \u2013 it is then available in every build plan.":
+            "Trag jeden Ort, an dem du baust, einmal ein \u2013 er steht dann in jedem Bauplan zur Wahl.",
+        "Link the real locations":
+            "Echte Orte verkn\u00fcpfen",
+        "Finds the real EVE structures in your assets and orders. Only then the material lying there counts in the build plan.":
+            "Findet die echten EVE-Strukturen in deinen Assets und Orders. Erst dann z\u00e4hlt das Material dort im Bauplan.",
+        "Which structure for which activity?":
+            "Welche Struktur f\u00fcr welche T\u00e4tigkeit?",
+        "Pick a structure per activity, or leave it on auto: then the best one per build plan is used.":
+            "W\u00e4hle je T\u00e4tigkeit eine Struktur oder lass es auf Auto: dann gilt je Bauplan die beste.",
+        "All linked characters: busy and free job slots, and every running job with its remaining time.":
+            "Alle verkn\u00fcpften Charaktere: belegte und freie Job-Slots und jeder laufende Job mit seiner Restzeit.",
+        "The tiles":
+            "Die Kacheln",
+        "Slots per activity over all characters, and what is ready to deliver. Click a tile to list those jobs.":
+            "Slots je T\u00e4tigkeit \u00fcber alle Charaktere und was abholbereit ist. Ein Klick auf eine Kachel listet diese Jobs.",
+        "One card per character":
+            "Eine Karte je Charakter",
+        "Its jobs: what they build and how long they still take. A finished job keeps its slot until you deliver it.":
+            "Seine Jobs: was sie bauen und wie lange sie noch brauchen. Ein fertiger Job belegt seinen Slot, bis du ihn ablieferst.",
+        "Drag the cards where you want them. Your arrangement is kept, also after restarting.":
+            "Zieh die Karten dorthin, wo du sie willst. Deine Anordnung bleibt, auch nach einem Neustart.",
+        "Switch off the characters you do not want to see here.":
+            "Schalte die Charaktere aus, die du hier nicht sehen willst.",
+        "Reads the jobs from EVE again.":
+            "Liest die Jobs neu aus EVE.",
+        "Where the material of your saved, frozen build plans is lying: one card per station or structure.":
+            "Wo das Material deiner gespeicherten, eingefrorenen Baupl\u00e4ne liegt: eine Karte je Station oder Struktur.",
+        "Which plans":
+            "Welche Pl\u00e4ne",
+        "Choose whose material is listed: saved, frozen plans that are not completed.":
+            "W\u00e4hle, wessen Material gelistet wird: gespeicherte, eingefrorene Pl\u00e4ne, die nicht abgeschlossen sind.",
+        "Locations, items and what is still missing, counted over the listed plans.":
+            "Orte, Items und was noch fehlt, gez\u00e4hlt \u00fcber die gelisteten Pl\u00e4ne.",
+        "The cards":
+            "Die Karten",
+        "Per item: which character or corp hangar has it, and in which container. EVE only uses the hangar of whoever starts the job.":
+            "Je Item: welcher Charakter oder Corp-Hangar es hat und in welchem Container. EVE nimmt nur aus dem Hangar dessen, der den Job startet.",
+        "Search":
+            "Suche",
+        "Type or paste item names, one per line. Finds any item, not only plan material.":
+            "Tippe oder f\u00fcge Itemnamen ein, einen je Zeile. Findet jedes Item, nicht nur Plan-Material.",
+        "Locations":
+            "Orte",
+        "Material at a location you switch off counts nowhere. \u201eOnly build structures (like plan)\u201c switches on exactly your linked structures.":
+            "Material an einem ausgeschalteten Ort z\u00e4hlt nirgends. \u201eOnly build structures (like plan)\u201c schaltet genau deine verkn\u00fcpften Strukturen ein.",
+        "Everything really missing across all listed plans, for EVE's Multibuy. Only material your plans buy.":
+            "Alles, was \u00fcber alle gelisteten Pl\u00e4ne wirklich fehlt, f\u00fcr EVEs Multibuy. Nur Material, das deine Pl\u00e4ne kaufen.",
+        "A doctrine is a set of ship fits. This page shows how well your hub is stocked with them.":
+            "Eine Doktrin ist ein Satz Schiffs-Fits. Diese Seite zeigt, wie gut dein Hub damit best\u00fcckt ist.",
+        "Trade hub":
+            "Handels-Hub",
+        "Where your doctrines are sold and stock is measured. \u201eFetch market\u201c loads its orders.":
+            "Wo deine Doktrinen verkauft werden und der Bestand gemessen wird. \u201eFetch market\u201c l\u00e4dt die Orders dort.",
+        "Rules":
+            "Regeln",
+        "What counts as buyable (up to Jita price plus this margin) and how many complete ships mean 100 %.":
+            "Was als kaufbar z\u00e4hlt (bis Jita-Preis plus dieser Aufschlag) und wie viele komplette Schiffe 100 % bedeuten.",
+        "Create a doctrine first, then add its ships inside it with \u201eAdd ship\u201c.":
+            "Leg zuerst eine Doktrin an, dann f\u00fcge darin mit \u201eAdd ship\u201c ihre Schiffe hinzu.",
+        "The doctrine cards":
+            "Die Doktrin-Karten",
+        "Tick what is missing, then \u201eMulti build plan\u201c, \u201eCopy missing (multibuy)\u201c or \u201eMissing \u2192 shopping list\u201c.":
+            "Hake an, was fehlt, dann \u201eMulti build plan\u201c, \u201eCopy missing (multibuy)\u201c oder \u201eMissing \u2192 shopping list\u201c.",
+        "Overview":
+            "\u00dcbersicht",
+        "One row per doctrine: stock %, build cost and profit for one complete set.":
+            "Eine Zeile je Doktrin: Bestand in %, Baukosten und Gewinn f\u00fcr einen kompletten Satz.",
+        "Everything you hold for trading: what you paid, what it sells for at your hub and what to do with it.":
+            "Alles, was du zum Handeln h\u00e4ltst: was du bezahlt hast, was es an deinem Hub bringt und was damit zu tun ist.",
+        "Character and Refresh":
+            "Charakter und Refresh",
+        "Pick whose items you see. \u201eRefresh\u201c loads your data from EVE again.":
+            "W\u00e4hle, wessen Items du siehst. \u201eRefresh\u201c l\u00e4dt deine Daten neu aus EVE.",
+        "Key figures":
+            "Kennzahlen",
+        "Total assets, wallet, what you invested, and the unrealised profit or loss of what you hold.":
+            "Gesamtverm\u00f6gen, Wallet, was du investiert hast und der noch nicht realisierte Gewinn oder Verlust deiner Best\u00e4nde.",
+        "\u201eStatus\u201c says what to do: sell, hold, or no purchase price. The reason is in the cell's tooltip.":
+            "\u201eStatus\u201c sagt, was zu tun ist: verkaufen, halten oder kein Einkaufspreis. Der Grund steht im Tooltip der Zelle.",
+        "Containers you exclude here do not count towards stock, signals or profit.":
+            "Container, die du hier ausschlie\u00dft, z\u00e4hlen weder f\u00fcr Bestand noch f\u00fcr Signale oder Gewinn.",
+        "Everything you want to buy: from Daytrade, Swing, build plans or added by hand.":
+            "Alles, was du kaufen willst: aus Daytrade, Swing, Baupl\u00e4nen oder von Hand eingetragen.",
+        "Add an item":
+            "Item hinzuf\u00fcgen",
+        "Type any item name and a quantity, then \u201eAdd\u201c.":
+            "Tippe einen Itemnamen und eine Menge, dann \u201eAdd\u201c.",
+        "Copies build plan, swing and manual items for instant purchase. Daytrade items are left out \u2013 they need a buy order.":
+            "Kopiert Bauplan-, Swing- und Hand-Items f\u00fcr den Sofortkauf. Daytrade-Items bleiben drau\u00dfen \u2013 sie brauchen eine Kauf-Order.",
+        "\u201eNext\u201c opens every open item in game one after the other and copies the buy order price. You place the order.":
+            "\u201eNext\u201c \u00f6ffnet jedes offene Item nacheinander im Spiel und kopiert den Kauf-Order-Preis. Die Order setzt du.",
+        "Load prices, \u201eSuggested quantity\u201c by daily volume, and \u201eDeduct what I bought\u201c: bought quantities go down by themselves.":
+            "Preise laden, \u201eSuggested quantity\u201c nach Tagesvolumen und \u201eDeduct what I bought\u201c: gekaufte Mengen gehen von selbst zur\u00fcck.",
+        "Select an item: below the list you get a buy order suggestion for it.":
+            "W\u00e4hle ein Item: unter der Liste bekommst du daf\u00fcr einen Kauf-Order-Vorschlag.",
+        "What you want to sell, with a sale price for each item. It fills from the portfolio: everything marked SELL there.":
+            "Was du verkaufen willst, mit einem Verkaufspreis je Item. Sie f\u00fcllt sich aus dem Portfolio: alles, was dort auf SELL steht.",
+        "On: the price that earns your target margin \u2013 or the market price when that is higher. Off: one tick under the best sell.":
+            "An: der Preis, der deine Ziel-Marge bringt \u2013 oder der Marktpreis, wenn der h\u00f6her ist. Aus: ein Tick unter dem besten Sell.",
+        "Copy prices to the game":
+            "Preise ins Spiel kopieren",
+        "Copies all prices. In EVE's sell window choose \u201eImport prices from clipboard (Decimal Point)\u201c \u2013 all are set at once.":
+            "Kopiert alle Preise. W\u00e4hle in EVEs Verkaufsfenster \u201eImport prices from clipboard (Decimal Point)\u201c \u2013 alle werden auf einmal gesetzt.",
+        "\u201eFill from portfolio\u201c rebuilds the list. \u201eHide active orders\u201c hides items this character is still buying.":
+            "\u201eFill from portfolio\u201c baut die Liste neu. \u201eHide active orders\u201c blendet Items aus, die dieser Charakter noch einkauft.",
+        "Sell straight from the hangar":
+            "Direkt aus dem Hangar verkaufen",
+        "Paste a hangar selection (Ctrl+C in the inventory), then \u201eCopy undercut sell\u201c: one tick under the best sell at the active hub.":
+            "F\u00fcge eine Hangar-Auswahl ein (Strg+C im Inventar), dann \u201eCopy undercut sell\u201c: ein Tick unter dem besten Sell am aktiven Hub.",
+        "Click a sale price in the list to copy just that one.":
+            "Ein Klick auf einen Verkaufspreis in der Liste kopiert nur diesen.",
+        "Shows which of your open orders were outbid or undercut and helps you reprice them quickly.":
+            "Zeigt, welche deiner offenen Orders \u00fcber- oder unterboten wurden, und hilft dir, sie schnell neu zu bepreisen.",
+        "Fetches your open orders and the market prices and marks where you were outbid or undercut. EVE caches orders up to ~20 min.":
+            "Holt deine offenen Orders und die Marktpreise und markiert, wo du \u00fcber- oder unterboten wurdest. EVE puffert Orders bis ~20 min.",
+        "Two lists":
+            "Zwei Listen",
+        "Buy orders (outbid?) and sell orders (undercut?) are checked separately \u2013 one tab each.":
+            "Kauf-Orders (\u00fcberboten?) und Verkaufs-Orders (unterboten?) werden getrennt gepr\u00fcft \u2013 je ein Reiter.",
+        "Switch it on and \u201eNext\u201c appears: it opens every order that needs repricing in game and copies the new price. You paste it.":
+            "Schalte ihn ein und \u201eNext\u201c erscheint: es \u00f6ffnet jede Order, die einen neuen Preis braucht, im Spiel und kopiert ihn. Einf\u00fcgen machst du.",
+        "A key for \u201eNext\u201c":
+            "Eine Taste f\u00fcr \u201eNext\u201c",
+        "Right-click \u201eNext\u201c \u2192 \u201eAssign a key \u2026\u201c. The key then presses \u201eNext\u201c even while MoMa is in the background, e.g. from inside the game.":
+            "Rechtsklick auf \u201eNext\u201c \u2192 \u201eAssign a key \u2026\u201c. Die Taste dr\u00fcckt dann \u201eNext\u201c, auch wenn MoMa im Hintergrund ist, z. B. aus dem Spiel heraus.",
+        "Careful with that key":
+            "Achtung bei dieser Taste",
+        "While MoMa is running, the key belongs to MoMa alone \u2013 no other program reacts to it. Pick one you need nowhere else.":
+            "Solange MoMa l\u00e4uft, geh\u00f6rt die Taste MoMa allein \u2013 kein anderes Programm reagiert darauf. Nimm eine, die du sonst nirgends brauchst.",
+        "Skip recently updated":
+            "K\u00fcrzlich ge\u00e4nderte \u00fcberspringen",
+        "On: \u201eNext\u201c skips orders you repriced less than this long ago. Off: every flagged order is offered again.":
+            "An: \u201eNext\u201c \u00fcberspringt Orders, die du vor k\u00fcrzerer Zeit neu bepreist hast. Aus: jede markierte Order kommt wieder.",
+        "Done orders":
+            "Erledigte Orders",
+        "Filled, expired and cancelled orders stay at the bottom of the list for this many days. 0 = off.":
+            "Erf\u00fcllte, abgelaufene und abgebrochene Orders bleiben so viele Tage unten in der Liste. 0 = aus.",
+        "Finds what is worth building: build cost against sale price for the blueprints that match your filters.":
+            "Findet, was sich zu bauen lohnt: Baukosten gegen Verkaufspreis f\u00fcr die Blaupausen, die zu deinen Filtern passen.",
+        "First: prices and recipes":
+            "Zuerst: Preise und Rezepte",
+        "The scanner needs a market scan of your hub and the recipes \u2013 both buttons are at the top.":
+            "Der Scanner braucht einen Markt-Scan deines Hubs und die Rezepte \u2013 beide Kn\u00f6pfe sind oben.",
+        "Pick a preset \u2013 it sets the fine filters. \u201eCapital mode\u201c shows only capital ships.":
+            "W\u00e4hle ein Preset \u2013 es setzt die Feinfilter. \u201eCapital mode\u201c zeigt nur Capital-Schiffe.",
+        "Tech level, category, race, minimum margin and volume. Open them only to tune a preset.":
+            "Tech-Stufe, Kategorie, Rasse, Mindest-Marge und Volumen. Nur \u00f6ffnen, um ein Preset nachzustellen.",
+        "Calculates the list from the scanned prices and the recipes.":
+            "Rechnet die Liste aus den gescannten Preisen und den Rezepten.",
+        "Right-click an item \u2192 \u201eOpen build plan\u201c. A double-click opens its price history.":
+            "Rechtsklick auf ein Item \u2192 \u201eOpen build plan\u201c. Ein Doppelklick \u00f6ffnet seinen Preisverlauf.",
+        "How many runs of your own blueprints the material in your hangar allows \u2013 with the same stock rules as the build plan.":
+            "Wie viele Runs deiner eigenen Blaupausen das Material in deinem Hangar hergibt \u2013 mit denselben Bestandsregeln wie der Bauplan.",
+        "Reads blueprints and stock again. Material reserved by locked build plans does not count.":
+            "Liest Blaupausen und Bestand neu. Material, das gesperrte Baupl\u00e4ne reserviert haben, z\u00e4hlt nicht.",
+        "\u201eOnly buildable\u201c hides what your stock cannot build. The rest narrows to end products, components, reactions or profitable items.":
+            "\u201eOnly buildable\u201c blendet aus, was dein Bestand nicht bauen kann. Der Rest grenzt auf Endprodukte, Komponenten, Reaktionen oder Profitables ein.",
+        "\u201eRuns\u201c = how often you can build it now. \u201eLimited by\u201c = the material that stops the next run. Right-click \u2192 \u201eOpen build plan\u201c.":
+            "\u201eRuns\u201c = wie oft du es jetzt bauen kannst. \u201eLimited by\u201c = das Material, das den n\u00e4chsten Run verhindert. Rechtsklick \u2192 \u201eOpen build plan\u201c.",
+        "Finds public contracts that sell items below their market value.":
+            "Findet \u00f6ffentliche Vertr\u00e4ge, die Items unter ihrem Marktwert verkaufen.",
+        "Where and at which value":
+            "Wo und zu welchem Wert",
+        "The contracts of this place's region are searched. Value at: the sell price (you list an order) or the buy price (sell instantly).":
+            "Durchsucht werden die Vertr\u00e4ge der Region dieses Orts. Bewertet zum Sell-Preis (du stellst eine Order) oder zum Buy-Preis (sofort verkaufen).",
+        "Fitted rigs":
+            "Eingebaute Rigs",
+        "On: rigs in a ship contract count as fitted and their value is deducted \u2013 rigs are destroyed on removal.":
+            "An: Rigs in einem Schiffs-Vertrag gelten als eingebaut, ihr Wert wird abgezogen \u2013 Rigs gehen beim Ausbau kaputt.",
+        "Values every contract at the prices of your last market scan. BPCs and items without a price count as 0.":
+            "Bewertet jeden Vertrag mit den Preisen deines letzten Markt-Scans. BPCs und Items ohne Preis z\u00e4hlen als 0.",
+        "Limits":
+            "Grenzen",
+        "Minimum price, how many contracts to check (newest first) and the minimum discount.":
+            "Mindestpreis, wie viele Vertr\u00e4ge gepr\u00fcft werden (neueste zuerst) und der Mindest-Rabatt.",
+        "Profit and discount against the market value. Right-click a deal to open it in game.":
+            "Gewinn und Rabatt gegen\u00fcber dem Marktwert. Rechtsklick auf einen Deal \u00f6ffnet ihn im Spiel.",
+        "Invention characters changed":
+            "Invention-Charaktere ge\u00e4ndert",
+        "Build plan order":
+            "Reihenfolge der Baupl\u00e4ne",
+        "\u201e{vorn}\u201c now stands before \u201e{hinten}\u201c. That plan has reserved its material, but a plan further up without a lock counts this material as free \u2013 its shopping list can come out too small ({n} material type(s) affected).":
+            "\u201e{vorn}\u201c steht jetzt vor \u201e{hinten}\u201c. Der hat sein Material reserviert, aber ein Plan weiter vorn ohne Schloss z\u00e4hlt dieses Material als frei \u2013 seine Einkaufsliste kann dadurch zu klein ausfallen ({n} Materialien betroffen).",
+        "Keep order":
+            "So lassen",
+        "Move back":
+            "Zur\u00fcckstellen",
+        "This build plan is frozen. It was calculated with a better invention skill than {name} has (\u00d7{neu} instead of \u00d7{ref}, {n} blueprint(s)).\n\nIf {name} runs invention jobs, fewer T2 copies come out than planned \u2013 datacores and decryptors can run short.\n\nApply the change anyway?":
+            "Dieser Bauplan ist eingefroren. Er wurde mit einem besseren Invention-Skill gerechnet, als {name} hat (\u00d7{neu} statt \u00d7{ref}, {n} Blaupause(n)).\n\nWenn {name} Invention-Jobs f\u00e4hrt, kommen weniger T2-Kopien heraus als geplant \u2013 Datacores und Decryptoren k\u00f6nnen knapp werden.\n\n\u00c4nderung trotzdem \u00fcbernehmen?",
+        "This build plan is frozen. With {name} ticked for invention the run planner calculates a lower success chance (\u00d7{neu} instead of \u00d7{ref}, {n} blueprint(s)) and plans more attempts than the shopping list bought \u2013 datacores and decryptors can run short.\n\nApply the change anyway?":
+            "Dieser Bauplan ist eingefroren. Mit {name} als Invention-Charakter rechnet der Run planner eine niedrigere Erfolgschance (\u00d7{neu} statt \u00d7{ref}, {n} Blaupause(n)) und plant mehr Versuche, als die Einkaufsliste gekauft hat \u2013 Datacores und Decryptoren k\u00f6nnen knapp werden.\n\n\u00c4nderung trotzdem \u00fcbernehmen?",
+        "as it was when the plan was frozen \u2013 the purchase list was built with it":
+            "wie beim Einfrieren des Plans \u2013 damit wurde die Einkaufsliste gebaut",
         "<b>Skill bonus active: \xd7{mod}</b> on the base success chance \u2013 skills of <span style='color:{color}; font-size:15px; font-weight:800;'>{name}</span> ({via})":
             "<b>Skill-Bonus aktiv: \u00d7{mod}</b> auf die Basis-Erfolgschance \u2013 Skills von <span style='color:{color}; font-size:15px; font-weight:800;'>{name}</span> ({via})",
         "\u26A0 <b>No skill bonus included</b> (base SDE value) - mark a character as \u201eFor invention\u201c in the build characters tab + \u201eLoad job slots\u201c for the real, higher success chance.":
@@ -2542,7 +2886,7 @@ KATALOG = {
         "\u26A0 No skill bonus": "\u26A0 Kein Skill-Bonus",
         "\u2248{d} days":
             "\u2248{d} Tage",
-        "{total} copy runs in total for {att} required attempts.\n{waves} job waves one after another (each wave {par} jobs in parallel).\nYou have to make the copies yourself first \u2013 with ONE original, copy jobs run one after another.":
+        "{total} copy runs in total for {att} required attempts.\n{waves} job rounds one after another (each round {par} jobs in parallel).\nYou have to make the copies yourself first \u2013 with ONE original, copy jobs run one after another.":
             "{total} Kopie-Runs insgesamt f\u00fcr {att} n\u00f6tige Versuche.\n{waves} Job-Wellen nacheinander (je Welle {par} Jobs parallel).\nDie Kopien selbst musst du vorher ziehen \u2013 mit EINEM Original laufen Kopier-Jobs nacheinander.",
         "Material cost: only the base ME of this item \u2013 structure and rig ME apply on top and are the same for all decryptors.\nBuild time is for information only \u2013 \u201eAuto-Decryptor\u201c looks at total profit alone.\nInvention time is sequential with 1 free science slot; faster accordingly with more slots.":
             "Materialkosten: nur die Basis-ME dieses Items \u2013 Struktur- und Rig-ME wirken zus\u00e4tzlich und sind f\u00fcr alle Decryptoren gleich.\nBauzeit ist nur zur Info \u2013 \u201eAuto-Decryptor\u201c schaut ausschlie\u00dflich auf den Gesamtgewinn.\nInvention-Zeit gilt sequenziell bei 1 freiem Science-Slot; mit mehr Slots entsprechend schneller.",
@@ -2576,7 +2920,7 @@ KATALOG = {
             "Geplant wird mit {cap} Slots (Maximum laut Skills).\nIngame waren beim letzten \u201eSkills laden\u201c{when} nur {free} davon frei \u2013 der Rest lief gerade.\nDas wird BEWUSST ignoriert: bis diese Stufe drankommt, sind die Jobs fertig. Fr\u00fcher fiel ein Charakter mit 0 freien Slots ganz aus dem Plan, und die Arbeit landete auf einem einzigen.\nBeim \u00d6ffnen eines Bauplans zieht das Tool diesen Stand automatisch nach, wenn er \u00e4lter als 10 Minuten ist.",
         " on {d}":
             " am {d}",
-        "More starts ({jobs}) than simultaneous slots ({cap}) \u2013 you start the surplus ones as soon as a slot frees up (next wave). The stage time already includes this waiting.":
+        "More starts ({jobs}) than simultaneous slots ({cap}) \u2013 you start the surplus ones as soon as a slot frees up (next round). The stage time already includes this waiting.":
             "Mehr Starts ({jobs}) als gleichzeitige Slots ({cap}) \u2013 die \u00fcberz\u00e4hligen startest du nach, sobald ein Slot frei wird (n\u00e4chste Welle). Die Stufenzeit enth\u00e4lt diese Wartezeit bereits.",
         "\n({cap} = FREE slots at the last \u201eLoad skills\u201c, maximum {max} per skills.)":
             "\n({cap} = FREIE Slots vom letzten \u201eSkills laden\u201c, maximal {max} laut Skills.)",
@@ -2639,8 +2983,6 @@ KATALOG = {
             "frei, das diese Zeile noch f\u00fcr andere Baupl\u00e4ne reserviert.",
         "Use what you have, even if buying would be cheaper":
             "Vorhandenes verbauen, auch wenn Kauf billiger w\u00e4re",
-        "Takes ME/TE from your own blueprints (ESI) instead of the fields next to it \u2013 per component the WORST copy found.\nUntick = your numbers next to it apply again.\nWithout an own blueprint for a component, the fields always apply.":
-            "Nimmt ME/TE aus deinen eigenen Blaupausen (ESI) statt aus den Feldern daneben \u2013 je Bauteil die SCHLECHTESTE gefundene Kopie.\nAbhaken = deine Zahlen daneben gelten wieder.\nOhne eigene Blaupause zu einem Bauteil greifen die Felder immer.",
         "Expand/collapse all levels in the recipe structure.":
             "Alle Ebenen in der Rezept-Struktur auf-/zuklappen.",
         "\u229f Collapse all":
@@ -2701,8 +3043,8 @@ KATALOG = {
             "\u21a9 Von der Blacklist nehmen",
         "Cargo per trip in m\u00b3 \u2013 ~350'000 m\u00b3 = 1 jump freighter. 0 = unlimited (no warning/trips).":
             "Frachtraum pro Fahrt in m\u00b3 \u2013 ~350'000 m\u00b3 = 1 Jumpfrachter. 0 = unbegrenzt (keine Warnung/Fahrten).",
-        "ON: the freight service rate (ISK/m\u00b3) is added to the purchase price of every material \u2013 the plan then decides \u201ebuy or build\u201c with the LANDED price instead of the hub price. Bulky material becomes less attractive, compact material more.\nThe freight cost is then inside \u201eBuild cost/unit\u201c and is NOT deducted twice.\nOFF: decision purely by hub price, freight cost deducted from profit only at the end (old behaviour).\nThe flat rate per trip is NEVER apportioned \u2013 it is a step function (an item costs nothing extra until it tips the trip) and stays a plan-level line.":
-            "AN: der Frachtdienst-Satz (ISK/m\u00b3) wird auf den Kaufpreis jedes Materials aufgeschlagen \u2013 der Plan entscheidet \u201ekaufen oder selbst bauen\u201c dann mit dem LANDEPREIS statt dem Hub-Preis. Sperriges Material wird dadurch unattraktiver, kompaktes attraktiver.\nDie Frachtkosten stecken dann in \u201eBaukosten/Stk\u201c und werden NICHT doppelt abgezogen.\nAUS: Entscheidung rein nach Hub-Preis, Frachtkosten erst am Ende vom Gewinn abgezogen (altes Verhalten).\nDie Pauschale pro Fahrt wird NIE umgelegt \u2013 sie ist eine Sprungfunktion (ein Item kostet nichts extra, bis es die Fahrt kippt) und bleibt eine Position auf Plan-Ebene.",
+        "ON: the freight service rate (ISK/m\u00b3) is added to the purchase price of every material \u2013 the plan then decides \u201ebuy or build\u201c with the LANDED price instead of the hub price. Bulky material becomes less attractive, compact material more.\nThe freight cost is then inside \u201eBuild cost/unit\u201c and is NOT deducted twice.\nOFF: decision purely by hub price, freight cost deducted from profit only at the end (old behaviour).\nA flat amount for your own trip goes into \u201eExtra cost\u201c.":
+            "AN: der Frachtdienst-Satz (ISK/m\u00b3) wird auf den Kaufpreis jedes Materials aufgeschlagen \u2013 der Plan entscheidet \u201ekaufen oder selbst bauen\u201c dann mit dem LANDEPREIS statt dem Hub-Preis. Sperriges Material wird dadurch unattraktiver, kompaktes attraktiver.\nDie Frachtkosten stecken dann in \u201eBaukosten/Stk\u201c und werden NICHT doppelt abgezogen.\nAUS: Entscheidung rein nach Hub-Preis, Frachtkosten erst am Ende vom Gewinn abgezogen (altes Verhalten).\nEin Pauschalbetrag f\u00fcr deine eigene Fahrt geh\u00f6rt in \u201eExtra cost\u201c.",
         "A build plan named \u201e{name}\u201c already exists. Overwrite the existing one or create a new one next to it?":
             "Ein Bauplan namens \u201e{name}\u201c existiert schon. Bestehenden \u00fcberschreiben oder einen neuen daneben anlegen?",
         "Overwrite":
@@ -2859,8 +3201,8 @@ KATALOG = {
             "Verkaufssteuer und Broker-Geb\u00fchr des Verkaufs-Charakters an diesem Hub.",
         "The total build cost from the left column.":
             "Die gesamten Baukosten aus der linken Spalte.",
-        "Flat fee for hauling it yourself, times the number of trips.":
-            "Pauschale f\u00fcrs Selberfahren, mal der Anzahl Fahrten.",
+        "Flat fee for hauling it yourself \u2013 charged once per plan.":
+            "Pauschale f\u00fcrs Selberfahren \u2013 einmal je Plan berechnet.",
         "Your own flat extra \u2013 contracts, courier, whatever you enter.":
             "Dein eigener Aufschlag \u2013 Contracts, Kurier, was immer du eintr\u00e4gst.",
         "What is left after fees, build cost, trip and extras.":
@@ -3083,8 +3425,6 @@ KATALOG = {
             "{n} Blueprints geladen. F\u00fcr Gewinn/ISK-Std: Baurezepte laden (Scanner: \u201eBaurezepte laden\u201c) + einmal Markt-Scan.",
         "{n} blueprints":
             "{n} Blueprints",
-        "{n} jobs":
-            "{n} Jobs",
         "runs each":
             "Runs je Job",
         " \xb7 {n} inventable T2 from your T1":
@@ -3788,10 +4128,6 @@ KATALOG = {
             "Kopieren \u2248{d}",
         "Invention \u2248{d}":
             "Invention \u2248{d}",
-        "plus ":
-            "zzgl. ",
-        " (rough, sequential \u2013 runs parallel to the build)":
-            " (grob, sequenziell \u2013 l\u00e4uft parallel zum Bau)",
         "Total (rough): {tot}   \u00b7   Reactions {react} \u2192 Components {comp} \u2192 End product {end}":
             "Gesamt (grob): {tot}   \u00b7   Reaktionen {react} \u2192 Komponenten {comp} \u2192 Endprodukt {end}",
         "\u26a0 Science skill data missing \u2013 press \u201eLoad recipes\u201c once (reload SDE), otherwise the manufacturing times are too long.":
@@ -3909,8 +4245,8 @@ KATALOG = {
             "Ab welcher Stufe der Kette baust du selbst? Setzt die Kategorie-Haken darunter \u2013 eine Abk\u00fcrzung, keine zweite Einstellung.",
         "Stage":
             "Stufe",
-        "Total runs":
-            "Runs gesamt",
+        "Runs needed":
+            "Ben\u00f6tigte Runs",
         "Max runs/job":
             "Max Runs/Job",
         "Rec. copies":
@@ -3921,11 +4257,11 @@ KATALOG = {
             "Alle Blaupausen, die dieser Plan bei der eingestellten Fertigungstiefe braucht.",
         "Reaction stage or component/end product.":
             "Reaktionsstufe bzw. Komponente/Endprodukt.",
-        "Total runs for the current build plan quantity.":
-            "Runs insgesamt f\u00fcr die aktuelle Bauplan-Menge.",
+        "Runs the plan needs for the current quantity \u2013 not runs you own.":
+            "Runs, die der Plan f\u00fcr die aktuelle Menge braucht \u2013 nicht Runs, die du besitzt.",
         "How many runs a single job can hold at most.":
             "Wie viele Runs ein einzelner Job maximal fassen kann.",
-        "Minimum number of waves with a fully researched BPO and unlimited runs, capped at your free job slots.":
+        "Minimum number of rounds with a fully researched BPO and unlimited runs, capped at your free job slots.":
             "Minimale Wellenzahl bei voll erforschter BPO und unbegrenzten Runs, gedeckelt auf deine freien Job-Slots.",
         "Live per ESI: own BPOs (unlimited) and BPCs (limited runs, checked against the need).":
             "Live per ESI: eigene BPOs (unbegrenzt) und BPCs (begrenzte Runs, gegen den Bedarf gepr\u00fcft).",
@@ -3943,6 +4279,20 @@ KATALOG = {
             "Reaktionen lassen sich nicht erforschen \u2013 kein ME/TE.",
         "your own blueprint per ESI \u2013 the worst of {n} (the plan assumes the worst one goes into the job)":
             "deine eigene Blaupause laut ESI \u2013 die schlechteste von {n} (der Plan nimmt an, dass die schlechteste in den Job geht)",
+        "calculated as fully researched (ME {m} / TE {e}) \u2013 switch in the card \u201eOther blueprints (ME/TE)\u201c":
+            "als voll ausgeforscht gerechnet (ME {m} / TE {e}) \u2013 Schalter in der Karte \u201eAndere Blaupausen (ME/TE)\u201c",
+        "Components, fuel blocks, tools:":
+            "Komponenten, Fuel Blocks, Tools:",
+        "Worst own blueprint (ESI)":
+            "Schlechteste eigene Blaupause (ESI)",
+        "Always fully researched (ME {m} / TE {e})":
+            "Immer voll ausgeforscht (ME {m} / TE {e})",
+        "Worst own blueprint: ME/TE come from your own blueprints (ESI) \u2013 per item the worst one found; without an own blueprint ME {m} / TE {e} applies.\nAlways fully researched: every component, fuel block and tool blueprint counts as ME {m} / TE {e} \u2013 if one of yours is researched less, the job needs more material in the game than the plan buys.\nHulls always use your own blueprints.":
+            "Schlechteste eigene Blaupause: ME/TE kommen aus deinen eigenen Blaupausen (ESI) \u2013 je Item die schlechteste gefundene; ohne eigene Blaupause gilt ME {m} / TE {e}.\nImmer voll ausgeforscht: jede Komponenten-, Fuel-Block- und Tool-Blaupause z\u00e4hlt als ME {m} / TE {e} \u2013 ist eine von deinen weniger geforscht, braucht der Job im Spiel mehr Material, als der Plan einkauft.\nH\u00fcllen nehmen immer deine eigenen Blaupausen.",
+        "Fixed: these numbers apply with \u201eAlways fully researched\u201c and wherever you own no blueprint. With \u201eWorst own blueprint (ESI)\u201c your own blueprints decide.":
+            "Fest: diese Zahlen gelten bei \u201eImmer voll ausgeforscht\u201c und \u00fcberall, wo du keine Blaupause besitzt. Bei \u201eSchlechteste eigene Blaupause (ESI)\u201c entscheiden deine eigenen Blaupausen.",
+        "Hulls always take ME/TE from your own blueprints (ESI, the worst one). These fields only apply to hulls you own no blueprint for.":
+            "H\u00fcllen nehmen ME/TE immer aus deinen eigenen Blaupausen (ESI, die schlechteste). Diese Felder gelten nur f\u00fcr H\u00fcllen, f\u00fcr die du keine Blaupause besitzt.",
         "no own blueprint found \u2013 value from the card \u201eOther blueprints (ME/TE)\u201c":
             "keine eigene Blaupause gefunden \u2013 Wert aus der Karte \u201eAndere Blaupausen (ME/TE)\u201c",
         "category set to manual \u2013 value from the card \u201eOther blueprints (ME/TE)\u201c":
@@ -4169,8 +4519,38 @@ KATALOG = {
             "Rohstoffe",
         "not resolved yet":
             "noch nicht aufgel\u00f6st",
-        "For building (manufacturing)":
-            "F\u00fcr Bauen (Fertigung)",
+        "For components and fuel (manufacturing)":
+            "F\u00fcr Komponenten und Fuel (Fertigung)",
+        "For the end product (manufacturing)":
+            "F\u00fcr das Endprodukt (Fertigung)",
+        "Comp":
+            "Komp",
+        "End":
+            "Ende",
+        "On your blacklist: the plan neither builds nor buys this item.":
+            "Auf deiner Blacklist: der Plan baut und kauft dieses Item nicht.",
+        "Every run of this item is built or running. Nothing left to do.":
+            "Alle Runs dieses Items sind gebaut oder laufen. Nichts mehr zu tun.",
+        "Your blueprints are not read from ESI yet. Until then this row is unknown, not missing.":
+            "Deine Blaupausen sind noch nicht aus ESI gelesen. Bis dahin ist diese Zeile unbekannt, nicht fehlend.",
+        "You do not own this T2 copy yet. The plan makes it by invention from the T1 original.":
+            "Diese T2-Kopie besitzt du noch nicht. Der Plan stellt sie per Invention aus dem T1-Original her.",
+        "You own the original: unlimited runs. Nothing to do.":
+            "Du besitzt das Original: unbegrenzte Runs. Nichts zu tun.",
+        "No original, but your copies carry enough runs for this plan.":
+            "Kein Original, aber deine Kopien haben genug Runs f\u00fcr diesen Plan.",
+        "Yours, but sitting in a job right now. Free again when the job is delivered.":
+            "Geh\u00f6rt dir, steckt aber gerade in einem Job. Wieder frei, sobald der Job abgeliefert ist.",
+        "Yours, but inside an open contract. It counts again once the contract is accepted or cancelled.":
+            "Geh\u00f6rt dir, liegt aber in einem offenen Vertrag. Z\u00e4hlt wieder, sobald der Vertrag angenommen oder abgebrochen ist.",
+        "Yours, but not at a linked build structure. Move it there or link that structure.":
+            "Geh\u00f6rt dir, liegt aber nicht an einer verkn\u00fcpften Baustruktur. Bring sie dorthin oder verkn\u00fcpfe die Struktur.",
+        "The blueprints of these characters could not be read. The row is unknown, not missing.":
+            "Die Blaupausen dieser Charaktere konnten nicht gelesen werden. Die Zeile ist unbekannt, nicht fehlend.",
+        "No original. Your copies carry {have} runs, the plan needs {need}. Get a copy with the missing runs or buy the original.":
+            "Kein Original. Deine Kopien haben {have} Runs, der Plan braucht {need}. Besorge eine Kopie mit den fehlenden Runs oder kaufe das Original.",
+        "You own neither an original nor a copy. Buy or copy {n} before you start.":
+            "Du besitzt weder Original noch Kopie. Kaufe oder kopiere {n}, bevor du startest.",
         "For reactions":
             "F\u00fcr Reaktionen",
         "For invention":
@@ -5021,8 +5401,12 @@ KATALOG = {
             "Struktur: ",
         "Planned certainty:":
             "Geplante Sicherheit:",
-        "\u2014 Best automatically \u2014":
-            "\u2014 Bester automatisch \u2014",
+        "\u2014 Automatic: weakest Inv character \u2014":
+            "\u2014 Automatisch: schw\u00e4chster Inv-Charakter \u2014",
+        "Automatic: the run planner spreads the invention jobs over ALL characters with the Inv tick, so the plan calculates with the weakest of them \u2013 otherwise you end up with too few T2 copies. Pick one character here if only that one invents, or untick Inv for badly skilled characters.":
+            "Automatisch: der Runplaner verteilt die Invention-Jobs auf ALLE Charaktere mit Inv-Haken, deshalb rechnet der Plan mit dem schw\u00e4chsten von ihnen \u2013 sonst hast du am Ende zu wenig T2-Kopien. W\u00e4hle hier einen Charakter, wenn nur der erfindet, oder nimm schlecht geskillten Charakteren den Inv-Haken weg.",
+        "The weakest character with the Inv tick decides: <b>{name}</b> has no usable invention skills for this blueprint (or they are not loaded). Untick Inv for this character or load the job slots.":
+            "Der schw\u00e4chste Charakter mit Inv-Haken entscheidet: <b>{name}</b> hat f\u00fcr diese Blaupause keine brauchbaren Invention-Skills (oder sie sind nicht geladen). Nimm diesem Charakter den Inv-Haken weg oder lade die Job-Slots.",
         "\u00d7{n} per attempt":
             "\u00d7{n} je Versuch",
         "{name} Blueprint":
@@ -5250,6 +5634,59 @@ KATALOG = {
             "Opt. Menge",
         "Location":
             "Standort",
+        "sell order":
+            "Sell-Order",
+        "{n} unit(s) at your purchase price, the other {m} at the build cost per unit from your build plan(s): {plaene}.":
+            "{n} St\u00fcck zu deinem Einkaufspreis, die \u00fcbrigen {m} zu den Baukosten je St\u00fcck aus deinem Bauplan / deinen Baupl\u00e4nen: {plaene}.",
+        "Source": "Herkunft",
+        "Built": "Gebaut",
+        "{m} built + {n} bought": "{m} gebaut + {n} gekauft",
+        "Built = the price is the build cost of your build plan(s). \u201e12 built + 6 bought\u201c = that many units count at the build cost and that many at their purchase price. Click the header to sort built items together.":
+            "Gebaut = der Preis sind die Baukosten aus deinem Bauplan / deinen Baupl\u00e4nen. \u201e12 gebaut + 6 gekauft\u201c = so viele St\u00fcck z\u00e4hlen zu den Baukosten und so viele zu ihrem Kaufpreis. Ein Klick auf den Spaltenkopf stellt Gebautes zusammen.",
+        "Build cost per unit from your build plan(s): {plaene}.":
+            "Baukosten je St\u00fcck aus deinem Bauplan / deinen Baupl\u00e4nen: {plaene}.",
+        "Estimate: at least one of these plans was closed without freezing.":
+            "Sch\u00e4tzung: mindestens einer dieser Pl\u00e4ne wurde ohne Einfrieren abgeschlossen.",
+        "Purchase price from your other characters \u2013 this character did not buy the item itself.":
+            "Einkaufspreis von deinen anderen Charakteren \u2013 dieser Charakter hat das Item nicht selbst gekauft.",
+        "Margin of YOUR sell order at {preis} (after sales tax and broker fee) \u2013 not at the hub price.":
+            "Marge DEINER Sell-Order zu {preis} (nach Sales Tax und Broker Fee) \u2013 nicht zum Hub-Preis.",
+        "Right-click: copy the price for your target margin, or the break-even price.":
+            "Rechtsklick: den Preis f\u00fcr deine Ziel-Marge oder den Break-even-Preis kopieren.",
+        "Copy price for {pct} % margin ({preis})":
+            "Preis f\u00fcr {pct} % Marge kopieren ({preis})",
+        "Margin after freight of {isk} per unit (units bought somewhere else than where this order stands). Without freight: {ohne}.":
+            "Marge nach Fracht von {isk} je St\u00fcck (St\u00fccke, die woanders gekauft wurden, als diese Order steht). Ohne Fracht: {ohne}.",
+        "Purchase matched by quantity: {n} \u00d7 {preis} bought by {name} on {tag}.":
+            "Einkauf \u00fcber die Menge zugeordnet: {n} \u00d7 {preis}, gekauft von {name} am {tag}.",
+        "Broker fee paid on that buy order: {isk} per unit (included).":
+            "Auf diese Kauf-Order gezahlte Broker Fee: {isk} je St\u00fcck (eingerechnet).",
+        "Purchase price known for only {n} of {m} units \u2013 the rest is assumed at the same price.":
+            "Einkaufspreis nur f\u00fcr {n} von {m} St\u00fcck bekannt \u2013 der Rest wird zum selben Preis angenommen.",
+        "Until then it does not count as a trade: no margin, and it is not part of your profit.":
+            "Bis dahin z\u00e4hlt es nicht als Handel: keine Marge, und es steht nicht in deinem Gewinn.",
+        "{pct} auto":
+            "{pct} auto",
+        "If the field shows \u201eauto\u201c, Eve MoMa has read the fee from your own wallet (broker fee bookings of orders you placed in this structure) \u2013 you only need to type a value if it is wrong.":
+            "Steht im Feld \u201eauto\u201c, hat Eve MoMa die Geb\u00fchr aus deinem eigenen Wallet gelesen (Broker-Buchungen von Orders, die du in dieser Struktur eingestellt hast) \u2013 einen Wert musst du nur eintippen, wenn er falsch ist.",
+        "Fees at the place of the order: sales tax {steuer} %, broker fee {broker} %.":
+            "Geb\u00fchren am Ort der Order: Sales Tax {steuer} %, Broker Fee {broker} %.",
+        "Copy break-even price ({preis})":
+            "Break-even-Preis kopieren ({preis})",
+        "{price} for {name} copied \u2013 at this price your sell order earns {pct} % after sales tax and broker fee.":
+            "{price} f\u00fcr {name} kopiert \u2013 zu diesem Preis bringt deine Sell-Order {pct} % nach Sales Tax und Broker Fee.",
+        "{price} for {name} copied \u2013 at this price your sell order breaks even after sales tax and broker fee.":
+            "{price} f\u00fcr {name} kopiert \u2013 zu diesem Preis geht deine Sell-Order nach Sales Tax und Broker Fee genau auf (kein Gewinn, kein Verlust).",
+        "In game: right-click the order, \u201emodify\u201c and paste. Changing the order costs a relist fee of about {fee} ({n} units) \u2013 it is already included in this price.":
+            "Im Spiel: Rechtsklick auf die Order, \u201emodify\u201c und einf\u00fcgen. Das \u00c4ndern der Order kostet eine Relist-Geb\u00fchr von etwa {fee} ({n} St\u00fcck) \u2013 sie ist in diesem Preis schon enthalten.",
+        "Against the hub price it would be {hub}.":
+            "Gegen den Hub-Preis w\u00e4ren es {hub}.",
+        "{hangar} in your hangar + {markt} in your sell orders.":
+            "{hangar} in deinem Hangar + {markt} in deinen Sell-Orders.",
+        "All {markt} are in your sell orders \u2013 none of it is in your hangar.":
+            "Alle {markt} stehen in deinen Sell-Orders \u2013 nichts davon liegt in deinem Hangar.",
+        "The key figures above count only the hangar part: what is in sell orders is already counted under \u201eIn sell orders\u201c.":
+            "Die Kennzahlen oben z\u00e4hlen nur den Hangar-Teil: was in Sell-Orders steht, ist dort schon unter \u201eIn Sell-Orders\u201c gez\u00e4hlt.",
         "Loading blueprints \u2026":
             "Lade Blueprints \u2026",
         "  \u26a0 Missing-blueprints search failed: ":
@@ -5457,7 +5894,7 @@ KATALOG = {
             "{a} / {b} gedeckt",
         "Also {n} too few: ":
             "Au\u00dferdem {n} zu wenig: ",
-        "{n} starts on {cap} slots \u00b7 waves":
+        "{n} starts on {cap} slots \u00b7 rounds":
             "{n} Starts auf {cap} Slots \u00b7 Wellen",
         "{n}/{cap} slots":
             "{n}/{cap} Slots",
@@ -5471,6 +5908,10 @@ KATALOG = {
             "Eigene BPC statt Invention",
         "Ignore cost \u2013 always build":
             "Kosten ignorieren \u2013 immer bauen",
+        "Stock counts as already paid":
+            "Bestand z\u00e4hlt als bezahlt",
+        "On: material taken from your stock costs 0 in this plan - an earlier plan already paid for it. Off: it is valued at what it would cost to replace (the cheaper of buying or building).\n\nChanges only the cost and profit shown. Quantities, the shopping list and build-or-buy stay the same. Saved with each build plan, new plans start with it off; frozen plans keep their numbers.":
+            "An: Material aus deinem Bestand kostet in diesem Plan 0 \u2013 ein fr\u00fcherer Plan hat es schon bezahlt. Aus: es wird mit dem bewertet, was der Ersatz kosten w\u00fcrde (kaufen oder bauen, das G\u00fcnstigere).\n\n\u00c4ndert nur die angezeigten Kosten und den Gewinn. Mengen, Einkaufsliste und Bauen/Kaufen bleiben gleich. Wird je Bauplan gespeichert, neue Pl\u00e4ne starten mit aus; eingefrorene Pl\u00e4ne behalten ihre Zahlen.",
         "Subtract assets":
             "Assets abziehen",
         "Load ESI ownership":
@@ -5568,8 +6009,6 @@ KATALOG = {
             "l\u00e4uft im Hintergrund \u2713",
         "Everything ready.":
             "Alles bereit.",
-        "Track via ESI":
-            "Aus ESI \u00fcbernehmen",
         "Meaningful in every mode":
             "Tr\u00e4gt in jedem Modus",
         "Only meaningful in: {modes}":
@@ -5638,8 +6077,6 @@ KATALOG = {
             "Erkennt automatisch, welche der eingesteckten Implantate ein Fertigungszeit-Bonus-Implantat sind (Zainou 'Beancounter' Industry BX-80X). Braucht den Implantat-Scope (Einstellungen \u2192 'Implantat-Fertigungsbonus' \u2192 An + neu verkn\u00fcpfen).",
         "Recalculates the run planner with the changed character selection.\nThe selection itself is already saved \u2013 the calculation only happens here, so the tool does not recalculate on every click while you change several ticks.":
             "Rechnet den Runplaner mit der ge\u00e4nderten Charakter-Auswahl neu.\nDie Auswahl selbst ist schon gespeichert \u2013 gerechnet wird erst hier, damit das Tool beim Umstellen mehrerer Kreuze nicht bei jedem Klick neu rechnet.",
-        "Checks via ESI whether you have meanwhile built exactly the planned quantity (completed manufacturing jobs of all linked characters since the plan was saved). Runs once automatically when this page opens - button for a manual re-check.":
-            "Pr\u00fcft \u00fcber ESI, ob du die geplante St\u00fcckzahl inzwischen exakt fertig gebaut hast (abgeschlossene Fertigungs-Jobs aller verkn\u00fcpften Charaktere seit dem Speichern des Plans). L\u00e4uft einmalig automatisch beim \u00d6ffnen dieser Seite - Knopf f\u00fcr einen manuellen Neu-Check.",
         "Filter by blueprint name - suggestions appear while typing.":
             "Nach Blueprint-Namen filtern - Vorschl\u00e4ge erscheinen beim Tippen.",
         "Additionally shows (violet) T2 blueprints you CAN build from your T1 blueprints via invention - with cost/profit including the expected invention cost. T2 you already own are not listed twice.":
@@ -5715,8 +6152,6 @@ KATALOG = {
             "Kopiert \u201eItemname Verkaufspreis\u201c je Zeile im Format, das EVEs Verkaufsfenster erwartet. Dort dann \u201eImport prices from clipboard (Decimal Point)\u201c w\u00e4hlen \u2013 alle Preise werden auf einmal gesetzt.",
         "Clears the display and resets the ticks. \u201eRefresh\u201c fills it again from the portfolio.":
             "Leert die Anzeige und setzt die Haken zur\u00fcck. \u201eAktualisieren\u201c f\u00fcllt sie wieder aus dem Portfolio.",
-        "ON: shows ALL bought items (without an open buy order - so the stack is complete) at the price that achieves your set target margin on the average buy price. Where the market is HIGHER than that target price, the row uses the market price instead (one tick below the cheapest sell) and is marked in cyan - at the target price you would have given that difference away. Set once, wait. OFF: normal list (status \u201e\u25cf SELL\u201c, price = undercut of the current market).":
-            "AN: zeigt ALLE gekauften Items (ohne offene Kauf-Order - der Stack ist also komplett) zu dem Preis, der deine eingestellte Ziel-Marge auf den \u00d8-Einkaufspreis erzielt. Wo der Markt H\u00d6HER liegt als dieser Ziel-Preis, nimmt die Zeile stattdessen den Marktpreis (einen Tick unter dem billigsten Sell) und ist cyan markiert - zum Ziel-Preis h\u00e4ttest du die Differenz verschenkt. Einmal einstellen, abwarten. AUS: normale Liste (Status \u201e\u25cf VERKAUFEN\u201c, Preis = Undercut des aktuellen Marktes).",
         "Rebuilds the list from the portfolio: all positions marked SELL there that no longer have an open buy order.\nNeeds no network \u2013 purely from the existing data.":
             "Baut die Liste neu aus dem Portfolio auf: alle Positionen, die dort als VERKAUFEN markiert sind und keine offene Kauf-Order mehr haben.\nBraucht kein Netz \u2013 rein aus den vorhandenen Daten.",
         "Fetches the cheapest sell price at the ACTIVE hub (selectable at the top, player structures included) for every pasted line and puts \u201eitem name price\u201c on the clipboard \u2013 one tick below, so you are at the very top.\nThen in EVE's sell window choose \u201eImport prices from clipboard (Decimal Point)\u201c.":
@@ -6207,6 +6642,181 @@ KATALOG = {
             "Job-Kosten",
         "Facility tax (owner)":
             "Facility-Tax (Besitzer)",
+        "Removed from the sell list":
+            "Aus der Verkaufsliste genommen",
+        "Remove from the sell list":
+            "Aus der Verkaufsliste nehmen",
+        "No build cost yet \u2013 wait for the estimate on the card.":
+            "Noch keine Baukosten \u2013 warte auf die Sch\u00e4tzung auf der Karte.",
+        "{n} end product(s) \u2192 sell list \u2713":
+            "{n} Endprodukt(e) \u2192 Verkaufsliste \u2713",
+        "Not in your assets yet \u2013 the quantity is the quantity of the build plan.":
+            "Noch nicht in deinem Bestand \u2013 die Menge ist die Menge des Bauplans.",
+        "Puts every end product of this plan on the sell list, with its build cost per unit as the purchase price. There you copy the prices for all of them at once \u2013 one tick under the market, or your target margin on the build cost. Right-click: forget the build cost of this plan.":
+            "Stellt jedes Endprodukt dieses Plans in die Verkaufsliste, mit seinen Baukosten je St\u00fcck als Einkaufspreis. Dort kopierst du die Preise f\u00fcr alle auf einmal \u2013 einen Tick unter dem Markt oder mit deiner Ziel-Marge auf die Baukosten. Rechtsklick: die Baukosten dieses Plans vergessen.",
+        "Exclude from trading":
+            "Vom Handel ausschlie\u00dfen",
+        "Purchases and sales of this character are not counted in Profits and Funfact. For a character that does not trade, such as a PVP character. Click again to count them.":
+            "K\u00e4ufe und Verk\u00e4ufe dieses Charakters z\u00e4hlen nicht in Profits und Funfact. F\u00fcr einen Charakter, der nicht handelt, etwa einen PVP-Charakter. Nochmal klicken z\u00e4hlt sie wieder.",
+        "{n} character(s) excluded from trading":
+            "{n} Charakter(e) vom Handel ausgeschlossen",
+        "only what is stored at the selected hub":
+            "nur was am gew\u00e4hlten Hub liegt",
+        "Do not count this plan in Profits and Order update":
+            "Diesen Plan in Profits und Order update nicht z\u00e4hlen",
+        "Count this plan in Profits and Order update again":
+            "Diesen Plan in Profits und Order update wieder z\u00e4hlen",
+        "This plan counts in Profits and Order update again.":
+            "Dieser Plan z\u00e4hlt wieder in Profits und Order update.",
+        "No build cost stored for this plan":
+            "F\u00fcr diesen Plan sind keine Baukosten gespeichert",
+        "This plan no longer counts in Profits and Order update.":
+            "Dieser Plan z\u00e4hlt nicht mehr in Profits und Order update.",
+        "Sent from the build plan: {n} unit(s) at {cost} per unit \u2013 all costs of the plan (build, extra cost, own trips). The target price and the profit use this as the purchase price.":
+            "Aus dem Bauplan geschickt: {n} St\u00fcck zu {cost} je St\u00fcck \u2013 alle Kosten des Plans (Bau, Zusatzkosten, eigene Fahrten). Ziel-Preis und Gewinn rechnen damit als Einkaufspreis.",
+        "{n} end product(s) are on the sell list now.\n\nGo to the sell list?":
+            "{n} Endprodukt(e) stehen jetzt in der Verkaufsliste.\n\nZur Verkaufsliste wechseln?",
+        "Fees used on this list: sales tax {tax} %, broker fee {brk} % ({wer}).":
+            "Geb\u00fchren dieser Liste: Sales Tax {tax} %, Broker Fee {brk} % ({wer}).",
+        "from the settings":
+            "aus den Einstellungen",
+        "The cost per unit includes the plan's extra cost and own trips.":
+            "Die Kosten je St\u00fcck enthalten die Zusatzkosten und die eigenen Fahrten des Plans.",
+        "Profit after all fees: {pct} % of the cost ({isk} per unit).":
+            "Gewinn nach allen Geb\u00fchren: {pct} % der Kosten ({isk} je St\u00fcck).",
+        "ON: every price is set so that {pct} % profit stays in your wallet after all fees \u2013 your target margin from the settings. Every item with a known cost is listed.":
+            "AN: jeder Preis ist so gesetzt, dass nach allen Geb\u00fchren {pct} % Gewinn in deiner Wallet bleiben \u2013 deine Ziel-Marge aus den Einstellungen. Gelistet wird jedes Item mit bekannten Kosten.",
+        "Where the market is HIGHER than that target price, the row takes the market price instead and is marked in cyan.":
+            "Wo der Markt H\u00d6HER liegt als dieser Ziel-Preis, nimmt die Zeile stattdessen den Marktpreis und ist cyan markiert.",
+        "OFF: every price is one tick below the cheapest sell order at the hub.":
+            "AUS: jeder Preis liegt einen Tick unter der g\u00fcnstigsten Sell-Order am Hub.",
+        "Note: this plan is not frozen. The build cost per unit is today's estimate and can still change until you freeze the plan.":
+            "Hinweis: dieser Plan ist nicht eingefroren. Die Baukosten je St\u00fcck sind die heutige Sch\u00e4tzung und k\u00f6nnen sich noch \u00e4ndern, bis du den Plan einfrierst.",
+        "\u2192 Shopping list (buy orders)":
+            "\u2192 Einkaufswagen (Buy-Orders)",
+        "Puts all missing materials on the shopping list in the left sidebar \u2013 ticked rows only, quantities including the buffer. They are added as buy orders: the Buy button there copies the price that outbids the best buy order by one tick. Only works while the shopping list is empty, so nothing is bought twice.":
+            "Legt alles fehlende Material in den Einkaufswagen in der linken Leiste \u2013 nur angehakte Zeilen, Mengen inklusive Puffer. Die Zeilen kommen als Buy-Orders: der Knopf \u201eBuy\u201c kopiert dort den Preis, der die beste Buy-Order um einen Tick \u00fcberbietet. Geht nur, solange der Einkaufswagen leer ist \u2013 so wird nichts doppelt gekauft.",
+        "Nothing to put on the shopping list \u2013 the plan has nothing missing.":
+            "Nichts f\u00fcr den Einkaufswagen \u2013 dem Plan fehlt nichts.",
+        "{n} item(s) put on the shopping list as buy orders \u2713":
+            "{n} Item(s) als Buy-Orders in den Einkaufswagen gelegt \u2713",
+        "{n} item(s) are on the shopping list now.\n\nGo to the shopping list?":
+            "{n} Item(s) liegen jetzt im Einkaufswagen.\n\nZum Einkaufswagen wechseln?",
+        "Material prices for Build cost, Total profit and Margin.\nSell: you buy the missing materials right away from the sell orders (as always).\nBuy: you buy them with your own buy orders \u2013 one tick above the best buy order, plus the broker fee.\nOnly this view changes: shopping list, build-or-buy, saving, freezing and the sell list keep the sell prices.":
+            "Materialpreise f\u00fcr Build cost, Total profit und Margin.\nSell: du kaufst das fehlende Material sofort aus den Sell-Orders (wie immer).\nBuy: du kaufst es \u00fcber eigene Buy-Orders \u2013 ein Tick \u00fcber der besten Buy-Order, plus Broker Fee.\nNur diese Ansicht \u00e4ndert sich: Einkaufsliste, Bauen-oder-Kaufen, Speichern, Einfrieren und die Verkaufsliste bleiben bei den Sell-Preisen.",
+        "Frozen plan: the purchase is fixed, so there is nothing to switch.":
+            "Eingefrorener Plan: der Einkauf steht fest, es gibt nichts umzuschalten.",
+        "Now: {mit} of {n} items priced with a buy order, {sell} at the sell price (no buy order at the hub, or it would cost more), {ohne} without any price.\nBroker fee {pct} % ({quelle}). Build cost at sell prices: {alt}; with buy orders: {neu}.":
+            "Jetzt: {mit} von {n} Posten mit Buy-Order bewertet, {sell} zum Sell-Preis (keine Buy-Order am Hub, oder sie w\u00e4re teurer), {ohne} ohne jeden Preis.\nBroker Fee {pct} % ({quelle}). Baukosten zu Sell-Preisen: {alt}; mit Buy-Orders: {neu}.",
+        "Saved: fees are calculated from your skills. MoMa reads them from EVE now.":
+            "Gespeichert: die Geb\u00fchren werden aus deinen Skills berechnet. MoMa liest sie jetzt aus EVE.",
+        "ESI: this job is delivered \u2013 run by another character than planned.":
+            "ESI: dieser Job ist abgeliefert \u2013 gefahren von einem anderen Charakter als geplant.",
+        "{n} of the {m} sold units were built: their cost is the build cost per unit from your build plan, not a purchase.":
+            "{n} der {m} verkauften St\u00fcck wurden gebaut: ihr Einstand sind die Baukosten je St\u00fcck aus deinem Bauplan, kein Einkauf.",
+        "For this item there is a build plan that was archived without being frozen: its build cost is an estimate.":
+            "Zu diesem Item gibt es einen Bauplan, der ohne Einfrieren archiviert wurde: seine Baukosten sind eine Sch\u00e4tzung.",
+        "With the roles ticked here, this character may build only {n} of {m} items of this plan. Missing skills: {skills}. (Tools \u2192 Skills shows the details.)":
+            "Mit den hier angehakten Rollen darf dieser Charakter nur {n} von {m} Items dieses Plans bauen. Fehlende Skills: {skills}. (Tools \u2192 Skills zeigt die Einzelheiten.)",
+        "Own use \u2013 hide from Portfolio":
+            "Eigenbedarf \u2013 im Portfolio ausblenden",
+        "{name} is hidden from the Portfolio (own use). Bring it back in Settings \u2192 Storage & cleanup.":
+            "{name} ist im Portfolio ausgeblendet (Eigenbedarf). Zur\u00fcckholen unter Einstellungen \u2192 Speicher & Aufr\u00e4umen.",
+        "Where this item is stored (needs the inventory import). With several places: the one with the most units, \u201e+n\u201c for the others \u2013 the tooltip of the cell lists them all.":
+            "Wo dieses Item liegt (braucht den Inventar-Import). Bei mehreren Orten: der mit den meisten St\u00fcck, \u201e+n\u201c f\u00fcr die weiteren \u2013 der Tooltip der Zelle nennt alle.",
+        "Own use \u2013 hide from Portfolio ({n})":
+            "Eigenbedarf \u2013 im Portfolio ausblenden ({n})",
+        "{n} items are hidden from the Portfolio (own use). Bring them back in Settings \u2192 Storage & cleanup.":
+            "{n} Items sind im Portfolio ausgeblendet (Eigenbedarf). Zur\u00fcckholen unter Einstellungen \u2192 Speicher & Aufr\u00e4umen.",
+        "hidden from the Portfolio \u2713":
+            "im Portfolio ausgeblendet \u2713",
+        "{n} item(s) are shown in the Portfolio again.":
+            "{n} Item(s) stehen wieder im Portfolio.",
+        "Own-use items":
+            "Eigenbedarf-Items",
+        "Own-use items \u2026":
+            "Eigenbedarf-Items \u2026",
+        "These items are hidden from the Portfolio and the Sell list. Select rows to bring them back. An item that has not been in your inventory for {n} days leaves this list by itself.":
+            "Diese Items sind im Portfolio und in der Verkaufsliste ausgeblendet. Zeilen ausw\u00e4hlen, um sie zur\u00fcckzuholen. Ein Item, das {n} Tage lang nicht in deinem Inventar war, verl\u00e4sst diese Liste von selbst.",
+        "Hidden since":
+            "Ausgeblendet seit",
+        "Last seen in inventory":
+            "Zuletzt im Inventar",
+        "No own-use items. Right-click an item in the Portfolio to hide it.":
+            "Keine Eigenbedarf-Items. Rechtsklick auf ein Item im Portfolio blendet es aus.",
+        "Show in Portfolio again":
+            "Wieder im Portfolio zeigen",
+        "Select the items first.":
+            "Erst die Items ausw\u00e4hlen.",
+        "Items you hid from the Portfolio with \u201eOwn use\u201c. Here you can bring them back. An item that has not been in your inventory for 3 months leaves the list by itself.":
+            "Items, die du im Portfolio mit \u201eEigenbedarf\u201c ausgeblendet hast. Hier holst du sie zur\u00fcck. Ein Item, das 3 Monate lang nicht in deinem Inventar war, verl\u00e4sst die Liste von selbst.",
+        "Second build of \u201e{name}\u201c is complete (ESI) \u2013 it now counts in Profits.":
+            "Zweiter Bau von \u201e{name}\u201c ist fertig (ESI) \u2013 er z\u00e4hlt jetzt in Profits.",
+        "Build cost per unit from your build plan ({plan}) \u2013 not a purchase.":
+            "Baukosten je St\u00fcck aus deinem Bauplan ({plan}) \u2013 kein Einkauf.",
+        "own use":
+            "Eigenbedarf",
+        "Own use \u2013 not a trade ({n})":
+            "Eigenbedarf \u2013 kein Handel ({n})",
+        "Count as a trade again ({n})":
+            "Wieder als Handel z\u00e4hlen ({n})",
+        "Own use \u2013 not counted as a trade: no profit, no portfolio row, no average purchase price. Right-click to count it as a trade again.":
+            "Eigenbedarf \u2013 z\u00e4hlt nicht als Handel: kein Gewinn, keine Portfolio-Zeile, kein Durchschnitts-Einkauf. Rechtsklick, um es wieder als Handel zu z\u00e4hlen.",
+        "{n} transaction(s) marked as own use \u2013 they no longer count as trades.":
+            "{n} Transaktion(en) als Eigenbedarf gekennzeichnet \u2013 sie z\u00e4hlen nicht mehr als Handel.",
+        "{n} transaction(s) count as trades again.":
+            "{n} Transaktion(en) z\u00e4hlen wieder als Handel.",
+        " \u00b7 {n} own use, not counted":
+            " \u00b7 {n} Eigenbedarf, nicht gez\u00e4hlt",
+        "The seller's own fees are used for the profit: sales tax from the skills, broker fee from the skills and standings at the destination. Without a seller the fees from the settings apply.":
+            "F\u00fcr den Gewinn gelten die eigenen Geb\u00fchren des Verk\u00e4ufers: Sales Tax aus den Skills, Broker Fee aus Skills und Standings am Ziel. Ohne Verk\u00e4ufer gelten die Geb\u00fchren aus den Einstellungen.",
+        "Fees of {name} applied: sales tax {tax} %, broker fee {broker} %.":
+            "Geb\u00fchren von {name} \u00fcbernommen: Sales Tax {tax} %, Broker Fee {broker} %.",
+        "Saved: fees are the values you enter by hand.":
+            "Gespeichert: es gelten die Geb\u00fchren, die du von Hand eintr\u00e4gst.",
+        "Fees updated from EVE ({name}): sales tax {tax} %, broker fee {broker} %.":
+            "Geb\u00fchren aus EVE aktualisiert ({name}): Sales Tax {tax} %, Broker Fee {broker} %.",
+        "Nothing added \u2013 the shopping list is not empty.":
+            "Nichts hinzugef\u00fcgt \u2013 der Einkaufswagen ist nicht leer.",
+        "There are already {n} item(s) on the shopping list. Please clear it first \u2013 nothing was added, so you do not buy anything twice.\n\nGo to the shopping list?":
+            "Im Einkaufswagen liegen schon {n} Item(s). Bitte leere ihn zuerst \u2013 es wurde nichts hinzugef\u00fcgt, damit du nichts doppelt kaufst.\n\nZum Einkaufswagen wechseln?",
+        "The cost comes from the frozen plan \u2013 your purchase is fixed.":
+            "Die Kosten stammen aus dem eingefrorenen Plan \u2013 dein Einkauf steht fest.",
+        "The plan was not frozen: the cost is the estimate at the market prices of the moment you sent it, not what you paid for the material.":
+            "Der Plan war nicht eingefroren: die Kosten sind die Sch\u00e4tzung zu den Marktpreisen im Moment des Schickens, nicht das, was du f\u00fcr das Material bezahlt hast.",
+        "You hold {k} more unit(s) of this item that are not part of this row (bought on the market or built elsewhere). They come back as their own row once this row is removed.":
+            "Du h\u00e4ltst {k} weitere St\u00fcck dieses Items, die nicht zu dieser Zeile geh\u00f6ren (am Markt gekauft oder woanders gebaut). Sie kommen als eigene Zeile zur\u00fcck, sobald diese Zeile entfernt ist.",
+        "{n} build plan row(s) removed \u2013 send them again from the plan card if needed.":
+            "{n} Bauplan-Zeile(n) entfernt \u2013 bei Bedarf von der Plan-Karte neu schicken.",
+        "Rows sent from a build plan leave the list too; their build cost stays remembered.":
+            "Zeilen aus einem Bauplan gehen ebenfalls aus der Liste; ihre Baukosten bleiben gemerkt.",
+        "No item name starts with \u201e{text}\u201c \u2013 showing names that contain it.":
+            "Kein Item-Name beginnt mit \u201e{text}\u201c \u2013 gezeigt werden Namen, die es enthalten.",
+        "Fixed at {port} for the built-in login. You only choose a port with your own ESI app.":
+            "Fest auf {port} f\u00fcr den eingebauten Login. Einen Port w\u00e4hlst du nur mit deiner eigenen ESI-App.",
+        "of which facility tax (owner)":
+            "davon Facility-Tax (Besitzer)",
+        "other structures":
+            "weitere Strukturen",
+        "no structure assigned":
+            "keine Struktur zugewiesen",
+        "Tax that the owner of {name} charges on your jobs "
+        "there. Part of the job cost and invention rows, not "
+        "deducted again.":
+            "Steuer, die der Besitzer von {name} auf deine Jobs dort "
+            "verlangt. Teil der Zeilen Job-Kosten und Invention, wird "
+            "nicht noch einmal abgezogen.",
+        "Tax that the owners of the structures charge on "
+        "your jobs (job value x their tax rate), summed "
+        "over all manufacturing, reaction, copying and "
+        "invention jobs of this plan. It is PART of the "
+        "job cost and invention rows - shown here, not "
+        "deducted again.":
+            "Steuer, die die Besitzer der Strukturen auf deine Jobs "
+            "verlangen (Job-Wert x ihr Steuersatz), summiert \u00fcber alle "
+            "Fertigungs-, Reaktions-, Kopier- und Invention-Jobs dieses "
+            "Plans. Sie ist TEIL der Zeilen Job-Kosten und Invention - "
+            "hier gezeigt, nicht noch einmal abgezogen.",
         "SCC surcharge":
             "SCC-Abgabe",
         "= Job costs":
@@ -6570,9 +7180,9 @@ KATALOG = {
             "An (Corp-Hangar beim Bauen mitzählen)",
         "Corp-Hangar {n}":
             "Corp-Hangar {n}",
-        "wave {n}":
+        "round {n}":
             "Welle {n}",
-        "Second listing of this character: start these copies once the first wave has freed the slots (e.g. the next day).":
+        "Second listing of this character: start these copies once the first round has freed the slots (e.g. the next day).":
             "Zweite Auflistung dieses Charakters: diese Kopien starten, sobald die erste Welle die Slots freigegeben hat (z. B. am nächsten Tag).",
         "Load names":
             "Namen laden",
@@ -6723,6 +7333,10 @@ KATALOG = {
             " \u00b7 davon Invention {v}",
         "(none)":
             "(keine)",
+        "Station \u201e{name}\u201c saved.":
+            "Station \u201e{name}\u201c gespeichert.",
+        "Station \u201e{name}\u201c set as build location \u2713":
+            "Station \u201e{name}\u201c als Bauort gesetzt \u2713",
         "Structure \u201e{name}\u201c set as build location \u2713":
             "Struktur \u201e{name}\u201c als Bau-Ort gesetzt \u2713",
         "Daily volume \u2248 {v} units/day":
@@ -6897,8 +7511,8 @@ KATALOG = {
             "Zusatzkosten",
         "Cargo hold:":
             "Frachtraum:",
-        "Freight service:":
-            "Frachtdienst:",
+        "Raw materials:":
+            "Rohmaterial:",
         "Facility tax":
             "Facility-Tax",
         "Blueprint ME":
@@ -6937,8 +7551,8 @@ KATALOG = {
             "Trades",
         "Blacklist":
             "Blacklist",
-        "Rough, all jobs one after another \u2013 with several science slots it is faster.":
-            "Grob, alle Jobs nacheinander \u2013 mit mehreren Science-Slots geht es schneller.",
+        "With the science slots of your ticked characters: a job starts as soon as a slot is free. Two copy jobs from the same original run one after the other.":
+            "Mit den Science-Slots deiner angekreuzten Charaktere: ein Job startet, sobald ein Slot frei ist. Zwei Kopierjobs vom selben Original laufen nacheinander.",
         "{name} {q} per attempt \u00b7 {n} total":
             "{name} {q} je Versuch \u00b7 {n} gesamt",
         "FINE FILTERS":
@@ -7238,6 +7852,55 @@ KATALOG = {
         "paused": "pausiert",
         "ESI error: {e}": "ESI-Fehler: {e}",
         "no running jobs": "keine laufenden Jobs",
+        "nothing ready to deliver": "nichts zum Abliefern",
+        "Click on the name copies it.": "Klick auf den Namen kopiert ihn.",
+        "Click on the name copies the blueprint name:":
+            "Klick auf den Namen kopiert den Blaupausen-Namen:",
+        "Click to show or hide the list of these jobs":
+            "Klicken zeigt oder verbirgt die Liste dieser Jobs",
+        "All done in {dauer} \u00b7 {wann}":
+            "Alles fertig in {dauer} \u00b7 {wann}",
+        "All done \u2713 \u2013 ready to deliver":
+            "Alles fertig \u2713 \u2013 abliefern",
+        "done in {dauer} \u00b7 {wann}":
+            "fertig in {dauer} \u00b7 {wann}",
+        "{n} job(s) without build plan":
+            "{n} Job(s) ohne Bauplan",
+        "Build plan: {name}":
+            "Bauplan: {name}",
+        "Account {n}":
+            "Account {n}",
+        "Linked":
+            "Verlinkt",
+        "Ready":
+            "Bereit",
+        "Building {zeit}":
+            "Im Bau {zeit}",
+        "first: {d}":
+            "zuerst: {d}",
+        "Last linked or re-linked: {d}":
+            "Zuletzt verlinkt oder neu verlinkt: {d}",
+        "First linked: {d}. Whether it was re-linked after that was not recorded before this version \u2013 the date updates the next time you re-link.":
+            "Zuerst verlinkt: {d}. Ob danach neu verlinkt wurde, hat Eve MoMa vor dieser Fassung nicht gemerkt \u2013 das Datum stimmt ab dem n\u00e4chsten Neu-Verlinken.",
+        "{id} \u2013 not linked":
+            "{id} \u2013 nicht verlinkt",
+        "No account":
+            "Kein Account",
+        "{n} character(s)":
+            "{n} Charakter(e)",
+        "Which EVE account {name} belongs to. Characters of one account are listed together. CCP does not publish this, so you choose it once here.":
+            "Zu welchem EVE-Account {name} geh\u00f6rt. Charaktere eines Accounts stehen zusammen. CCP ver\u00f6ffentlicht das nicht, deshalb w\u00e4hlst du es hier einmal.",
+        "{n} of {m} runs of this line are DONE per ESI at {name} ({who}) - deliver them in game. The rest of the line is still open.":
+            "{n} von {m} Runs dieser Zeile sind laut ESI bei {name} FERTIG ({who}) - im Spiel abliefern. Der Rest der Zeile ist noch offen.",
+        "({n}/{m} runs ready to deliver)":
+            "({n}/{m} Runs abholbereit)",
+        "Mon": "Mo",
+        "Tue": "Di",
+        "Wed": "Mi",
+        "Thu": "Do",
+        "Fri": "Fr",
+        "Sat": "Sa",
+        "Sun": "So",
         "Mfg.": "Fert.",
         "React.": "Reakt.",
         "Science": "Science",
@@ -7262,8 +7925,38 @@ KATALOG = {
             "einen Hub waehlen, um an EINEM anderen Hub einzukaufen, "
             "oder auf \u201escanned hub only\u201c lassen fuer das "
             "alte Verhalten. Die gewaehlten Hubs bleiben gespeichert.",
-        "Scan both hubs now": "Beide Hubs jetzt scannen",
+        "Scan all hubs": "Alle Hubs scannen",
         "Scanning buy hubs \u2026": "Scanne Einkaufs-Hubs \u2026",
+        # emm1226: Lade-Anzeige beim Umschalten von Multi-Hub
+        "Recalculating with the new hub selection \u2026":
+            "Rechne mit der neuen Hub-Auswahl \u2026",
+        # emm1228: Charakter-Verteilung speichern / laden
+        "Save characters": "Charaktere speichern",
+        "Saves which character has which role (End, Comp, React, Inv, "
+        "Copy) under a name of your choice. An existing name is "
+        "overwritten.":
+            "Speichert, welcher Charakter welche Rolle hat (End, Comp, "
+            "React, Inv, Copy), unter einem Namen deiner Wahl. Ein "
+            "vorhandener Name wird ueberschrieben.",
+        "Loads a saved role distribution: the ticks are set and the run "
+        "planner recalculates. Characters that are no longer linked are "
+        "skipped.":
+            "Laedt eine gespeicherte Rollen-Verteilung: die Haken werden "
+            "gesetzt und der Run planner rechnet neu. Charaktere, die "
+            "nicht mehr verknuepft sind, werden uebersprungen.",
+        "Load characters \u2026": "Charaktere laden \u2026",
+        "Deletes a saved character set (you choose which one).":
+            "Loescht einen gespeicherten Charakter-Satz (du waehlst, "
+            "welchen).",
+        "Name of this character set:": "Name dieses Charakter-Satzes:",
+        "Character set \u201e{name}\u201c saved.":
+            "Charakter-Satz \u201e{name}\u201c gespeichert.",
+        "Character set \u201e{name}\u201c loaded.":
+            "Charakter-Satz \u201e{name}\u201c geladen.",
+        "Delete character set": "Charakter-Satz loeschen",
+        "Which character set?": "Welchen Charakter-Satz?",
+        "Character set \u201e{name}\u201c deleted.":
+            "Charakter-Satz \u201e{name}\u201c geloescht.",
         "Buy this plan's materials from up to three hubs: scan "
         "both order books, then each material comes "
         "depth-aware from the cheaper source (including that "
@@ -7297,10 +7990,10 @@ KATALOG = {
             "bisher am gescannten Hub gekauft.",
         "Buy hubs chosen but not scanned yet \u2013 the plan "
         "still calculates with the scanned hub. Press \u201e"
-        "Scan both hubs now\u201c.":
+        "Scan all hubs\u201c.":
             "Kauf-Hubs gewaehlt, aber noch nicht gescannt \u2013 der "
             "Plan rechnet noch mit dem gescannten Hub. Druecke "
-            "\u201eBeide Hubs jetzt scannen\u201c.",
+            "\u201eAlle Hubs scannen\u201c.",
         "prices from {hhmm}": "Preise von {hhmm}",
         "{n} item(s) only at the scanned hub":
             "{n} Position(en) nur am gescannten Hub",
@@ -7314,12 +8007,85 @@ KATALOG = {
         "Copy: {hub}": "Kopieren: {hub}",
         "Copy ALL missing materials": "ALLE fehlenden Materialien kopieren",
         "scanned hub": "gescannter Hub",
+        "Calculated with the current prices and your stock as the build plan window last saw it ({when}). Open the plan to refresh the stock.":
+            "Gerechnet mit den aktuellen Preisen und deinem Bestand, wie das Bauplan-Fenster ihn zuletzt sah ({when}). \u00d6ffne den Plan, um den Bestand zu erneuern.",
+        " m\u00b3/trip":
+            " m\u00b3/Fuhre",
+        "ESI: this exact job (same job runs and runs per copy) is with {name}, not with the character of this row.":
+            "ESI: genau dieser Job (gleiche Job-Runs und Runs je Kopie) liegt bei {name}, nicht beim Charakter dieser Zeile.",
+        "Where it lies (Stock locations, last load):":
+            "Wo es liegt (Lagerorte, letzter Abruf):",
+        "\u2026 and {n} more location(s)":
+            "\u2026 und {n} weitere(r) Ort(e)",
+        "Plan is frozen \u2013 unfreeze it to change the invention.":
+            "Plan ist eingefroren \u2013 zum \u00c4ndern der Invention erst auftauen.",
+        # emm1232: Frist fuer Copying + Invention zusammen (ersetzt die drei
+        # Texte der Regel je Blaupause aus emm1193)
+        "As few jobs as possible: copying + invention together take {ci} "
+        "and are done at least 12 h before the end products can start "
+        "(in {d}).":
+            "So wenige Jobs wie moeglich: Copying + Invention dauern "
+            "zusammen {ci} und sind mindestens 12 h fertig, bevor die "
+            "Endprodukte starten koennen (in {d}).",
+        "Not enough science slots: copying + invention together take {ci}, "
+        "the end products could start in {d} \u2013 spread as close to that "
+        "as your slots allow.":
+            "Zu wenige Science-Slots: Copying + Invention dauern zusammen "
+            "{ci}, die Endprodukte koennten in {d} starten \u2013 so nah "
+            "daran verteilt, wie deine Slots es zulassen.",
+        "Auto build plan is calculating \u2026":
+            "Auto build plan rechnet \u2026",
+        "This can take a minute. The window does not respond until it is done.":
+            "Das kann eine Minute dauern. Das Fenster reagiert erst wieder, wenn es fertig ist.",
+        "Step 1 of 5: reprocessing":
+            "Schritt 1 von 5: Reprocessing",
+        "Step 2 of 5: production depth":
+            "Schritt 2 von 5: Fertigungstiefe",
+        "Step 3 of 5: decryptors":
+            "Schritt 3 von 5: Decryptoren",
+        "Step 4 of 5: invention jobs":
+            "Schritt 4 von 5: Invention-Jobs",
+        "Step 5 of 5: extra T1 copies":
+            "Schritt 5 von 5: Zusatzkopien T1",
+        "Finishing up \u2026":
+            "Abschluss \u2026",
+        "fast":
+            "schnell",
+        "long jobs":
+            "lange Jobs",
+        "Left = as fast as possible (many jobs at once).\nRight = long jobs: the same runs on fewer slots and fewer characters, the fastest characters first \u2013 fewer starts and fewer logins.\nThe end of the slider is reached when one job holds all runs of an item or the blueprint copies allow no more.":
+            "Links = so schnell wie m\xf6glich (viele Jobs gleichzeitig).\nRechts = lange Jobs: dieselben Runs auf weniger Slots und weniger Charakteren, die schnellsten Charaktere zuerst \u2013 weniger Starts und weniger Umloggen.\nDas Ende des Reglers ist erreicht, wenn ein Job alle Runs eines Items h\xe4lt oder die Blaupausen-Kopien nicht mehr hergeben.",
+        "No room here: this stage cannot run longer \u2013 one job already holds all runs, or the blueprint copies fix the number of jobs.":
+            "Hier ist kein Spielraum: diese Stufe kann nicht l\xe4nger laufen \u2013 ein Job h\xe4lt schon alle Runs, oder die Blaupausen-Kopien legen die Zahl der Jobs fest.",
+        "This plan is distributed with \u201eBuild in parallel\u201c \u2013 its distribution is fixed, the slider does not apply.":
+            "Dieser Plan ist mit \u201eBuild in parallel\u201c verteilt \u2013 seine Verteilung steht fest, der Regler gilt nicht.",
+        "Remove from this list":
+            "Aus dieser Liste entfernen",
+        "{name} removed. To bring it back, unlink its structure under Structures and link it again.":
+            "{name} entfernt. Zum Zur\u00fcckholen die Struktur unter Strukturen l\u00f6sen und neu verkn\u00fcpfen.",
+        "{name} removed. Link it as a structure under Structures to bring it back.":
+            "{name} entfernt. Zum Zur\u00fcckholen unter Strukturen als Struktur verkn\u00fcpfen.",
+        "{n} removed location(s) are back in Stock locations (linked again).":
+            "{n} entfernte(r) Ort(e) wieder in den Lagerorten (neu verkn\u00fcpft).",
+        "Cargo per trip in m\u00b3 for the way BACK with the end products \u2013 it can differ from the way there (another ship or another freight service).\nEmpty (0) = same as the cargo hold of the way there.":
+            "Frachtraum je Fuhre in m\u00b3 f\u00fcr den R\u00dcCKWEG mit den Endprodukten \u2013 er kann anders sein als auf dem Hinweg (anderes Schiff oder anderer Frachtdienst).\nLeer (0) = wie der Frachtraum des Hinwegs.",
+        "End products:":
+            "Endprodukte:",
+        "\u2212 Freight end products":
+            "\u2212 Fracht Endprodukte",
+        "Freight end products":
+            "Fracht Endprodukte",
+        "ISK per m\u00b3 for hauling the BUILT end products back to your trade hub.\nMultiplied by their packaged volume. The load is split into trips of at most your cargo hold; a trip below the freight minimum costs the flat fee.\n0 = no return freight.":
+            "ISK je m\u00b3 f\u00fcr den R\u00fccktransport der GEBAUTEN Endprodukte zu deinem Handelsplatz.\nMal ihrem gepackten Volumen. Die Ladung wird in Fuhren zu h\u00f6chstens deinem Frachtraum geteilt; eine Fuhre unter dem Fracht-Minimum kostet die Pauschale.\n0 = keine R\u00fcckfracht.",
+        "ISK/m\u00b3 \u00d7 packaged volume of the built end products: {v} m\u00b3 in {n} trip(s). A trip below the freight minimum costs the flat fee. Bought end products do not count.":
+            "ISK/m\u00b3 \u00d7 gepacktes Volumen der gebauten Endprodukte: {v} m\u00b3 in {n} Fuhre(n). Eine Fuhre unter dem Fracht-Minimum kostet die Pauschale. Gekaufte Endprodukte z\u00e4hlen nicht.",
         "Multi-Hub freight per hub:": "Multi-Hub-Fracht je Hub:",
         "{n} position(s) for {hub} copied \u2713":
             "{n} Position(en) fuer {hub} kopiert \u2713",
         "Nothing to buy at {hub}.": "Nichts bei {hub} zu kaufen.",
-        " \u2013 {n} only at the scanned hub":
-            " \u2013 {n} nur am gescannten Hub",
+        " \u2013 no order at any buy hub, NOT in any hub list: {what}":
+            " \u2013 an keinem Kauf-Hub im Angebot, steht in KEINER "
+            "Hub-Liste: {what}",
         " \u2013 market too thin, NOT in any list: {what}":
             " \u2013 Markt zu duenn, steht in KEINER Liste: {what}",
         "This hub's share of the shopping list \u2013 from the "
@@ -7329,21 +8095,21 @@ KATALOG = {
             "gescannten Orderleitern, mengenbewusst, inkl. hub-eigener "
             "Fracht.",
         "Buy hubs not scanned yet \u2013 press \u201eScan "
-        "both hubs now\u201c in the Multi-Hub card first.":
+        "all hubs\u201c in the Multi-Hub card first.":
             "Kauf-Hubs noch nicht gescannt \u2013 druecke zuerst "
-            "\u201eBeide Hubs jetzt scannen\u201c in der "
+            "\u201eAlle Hubs scannen\u201c in der "
             "Multi-Hub-Karte.",
         # emm725: Hub-Wechsel nach dem Scan / Items ohne ESI-Antwort
         "{hub} has no scanned prices yet \u2013 press "
-        "\u201eScan both hubs now\u201c in the Multi-Hub "
+        "\u201eScan all hubs\u201c in the Multi-Hub "
         "card first (nothing copied).":
             "{hub} hat noch keine gescannten Preise \u2013 druecke "
-            "zuerst \u201eBeide Hubs jetzt scannen\u201c in der "
+            "zuerst \u201eAlle Hubs scannen\u201c in der "
             "Multi-Hub-Karte (nichts kopiert).",
         "{hub}: not scanned yet \u2013 press \u201eScan "
-        "both hubs now\u201c":
+        "all hubs\u201c":
             "{hub}: noch nicht gescannt \u2013 druecke "
-            "\u201eBeide Hubs jetzt scannen\u201c",
+            "\u201eAlle Hubs scannen\u201c",
         "{hub}: {n} item(s) without answer \u2013 scan "
         "again":
             "{hub}: {n} Position(en) ohne Antwort \u2013 erneut "
@@ -7476,17 +8242,17 @@ KATALOG = {
         "Save and continue": "Speichern und weiter",
         "Discard changes": "Änderungen verwerfen",
         "Back to settings": "Zurück zu den Einstellungen",
-        "Sorts the cards by progress again: started plans on top, the "
-        "furthest along first, finished ones at the bottom. Your own "
+        "Sorts the cards by progress again: frozen plans on top, the "
+        "furthest along first, then plans still in the making, finished "
+        "ones at the bottom. Your own "
         "order stays saved – drag a card again and it applies once more.":
-            "Sortiert die Karten wieder nach Fortschritt: angefangene "
-            "Pläne oben, der am weitesten fortgeschrittene zuerst, fertige "
+            "Sortiert die Karten wieder nach Fortschritt: eingefrorene "
+            "Pläne oben, der am weitesten gebaute zuerst, dann Pläne in "
+            "Arbeit, fertige "
             "unten. Deine eigene Reihenfolge bleibt gespeichert – zieh "
             "eine Karte, dann gilt sie wieder.",
-        "No progress known yet – click „Check finished status (ESI)“ "
-        "first.":
-            "Noch kein Fortschritt bekannt – drück zuerst „Fertig-Status "
-            "prüfen (ESI)“.",
+        "No progress known yet \u2013 it is read from EVE when this page opens. Try again in a moment.":
+            "Noch kein Fortschritt bekannt \u2013 er wird aus EVE gelesen, wenn die Seite aufgeht. Versuch es gleich noch einmal.",
         # Der sichtbare Contract-Knopf im Bauplan (Nutzer-Wunsch 15.09.2026).
         "Load contract prices": "Contract-Preise laden",
         "There is no market price for this item \u2013 capitals are hardly "
@@ -7771,11 +8537,298 @@ KATALOG = {
             "Lohnende Endprodukte derselben Tech-Stufe aus deinen Blaupausen, deren "
             "Marge mindestens so hoch ist wie die dieses Plans \u2013 sortiert nach "
             "gemeinsamen Materialien. Rechtsklick f\u00fcgt sie diesem Plan hinzu.",
+        "OK": "OK",
+        "Skills":
+            "Skills",
+        "Skills for this build plan":
+            "Skills f\u00fcr diesen Bauplan",
+        "Needed":
+            "N\u00f6tig",
+        "Used for":
+            "Gebraucht f\u00fcr",
+        "All skills a character needs to start the jobs of this build plan, with the level of every character \u2013 red where a character is still at level 0.":
+            "Alle Skills, die ein Charakter braucht, um die Jobs dieses Bauplans zu starten, mit der Stufe jedes Charakters \u2013 rot, wo ein Charakter noch auf Stufe 0 steht.",
+        "No skill requirements in the recipe data yet \u2013 press \u201eLoad recipes\u201c once, then open this window again.":
+            "Die Rezeptdaten enthalten noch keine Skill-Anforderungen \u2013 einmal \u201eBaurezepte laden\u201c dr\u00fccken, dann dieses Fenster neu \u00f6ffnen.",
+        "This plan needs no skills beyond the basics.":
+            "Dieser Plan braucht keine Skills \u00fcber die Grundlagen hinaus.",
+        "Minimum skills to START the jobs of this plan. Red = level 0, yellow = below the minimum, green = enough, \u201e\u2013\u201c = no skills loaded for this character. Click a column header to sort.":
+            "Mindest-Skills, um die Jobs dieses Plans zu STARTEN. Rot = Stufe 0, Gelb = unter dem Minimum, Gr\u00fcn = reicht, \u201e\u2013\u201c = f\u00fcr diesen Charakter sind keine Skills geladen. Klick auf einen Spaltenkopf sortiert.",
+        "{n} item(s): no ticked character has the required skills (Tools \u2192 Skills)":
+            "{n} Item(s): kein angekreuzter Charakter hat die n\u00f6tigen Skills (Tools \u2192 Skills)",
+        "New in this version: press \u201eLoad recipes\u201c once (~140 MB). After that the Run planner gives jobs only to characters with the required skills, and Tools \u2192 Skills in the build plan works.":
+            "Neu in dieser Version: einmal \u201eBaurezepte laden\u201c dr\u00fccken (~140 MB). Danach gibt der Runplaner Jobs nur noch Charakteren mit den n\u00f6tigen Skills, und Tools \u2192 Skills im Bauplan funktioniert.",
+        "ESI is not answering \u2013 working with the stored data. Next try in {n} s.":
+            "ESI antwortet nicht \u2013 es wird mit den gespeicherten Daten gearbeitet. N\u00e4chster Versuch in {n} s.",
+        "Skills could not be loaded for: {names} \u2013 their previous values stay. Try again later; if it keeps failing, re-link the character.":
+            "Skills konnten nicht geladen werden f\u00fcr: {names} \u2013 ihre bisherigen Werte bleiben. Sp\u00e4ter erneut versuchen; scheitert es weiter, den Charakter neu verkn\u00fcpfen.",
+        "Corp hangar {name} (no Director role \u2013 ignored: you keep no blueprints there)":
+            "Corp-Hangar {name} (keine Director-Rolle \u2013 abgew\u00e4hlt: dort liegen keine Blaupausen von dir)",
+        "I keep no blueprints there":
+            "Dort habe ich keine Blaupausen",
+        "EVE only shows a corporation hangar to Directors, so MoMa cannot look into {names}. Click if none of your blueprints are kept there: the list then shows what is really missing and \u201eBuy Missing Blueprints\u201c works. Click again to take it back.":
+            "EVE zeigt einen Corp-Hangar nur Directors, MoMa kann in {names} also nicht nachsehen. Klick, wenn dort keine deiner Blaupausen liegen: die Liste zeigt dann, was wirklich fehlt, und \u201eBuy Missing Blueprints\u201c funktioniert. Erneuter Klick nimmt es zur\u00fcck.",
+        "Count that corp hangar again":
+            "Diesen Corp-Hangar wieder mitz\u00e4hlen",
+        "You said you keep no blueprints in {names}. Click to treat that hangar as unknown again.":
+            "Du hast gesagt, in {names} liegen keine Blaupausen von dir. Klick, um diesen Hangar wieder als unbekannt zu behandeln.",
+        " take {w} longer than everything before the end products \u2013 the end products wait for the T2 copies (included in the total)":
+            " dauern {w} l\u00e4nger als alles vor den Endprodukten \u2013 die Endprodukte warten auf die T2-Kopien (in der Gesamtzeit enthalten)",
+        " run alongside \u2013 done before the end products start, so they add no time":
+            " laufen nebenher \u2013 fertig, bevor die Endprodukte starten, kosten also keine Zeit",
+        " \u2013 incl. {w} waiting for copying + invention":
+            " \u2013 inkl. {w} Warten auf Kopieren + Invention",
+        "Auto build plan":
+            "Auto-Bauplan",
+        "Auto build plan \u2026":
+            "Auto-Bauplan \u2026",
+        "Auto build plan: most profit":
+            "Auto-Bauplan: meister Gewinn",
+        "Auto build plan: fastest that still pays":
+            "Auto-Bauplan: am schnellsten, das sich noch lohnt",
+        "Sets the whole plan for the highest profit: compressed ore on, unrefined reactions off, the production depth with the most profit (every depth is calculated once), the most profitable decryptor for every blueprint, invention jobs spread over your science slots. Your characters, quantities, structures and freight are not touched.":
+            "Stellt den ganzen Plan auf den h\u00f6chsten Gewinn: Compressed Ore an, Unrefined Reactions aus, die Fertigungstiefe mit dem meisten Gewinn (jede Stufe wird einmal gerechnet), der gewinnst\u00e4rkste Decryptor je Blaupause, Invention-Jobs auf deine Science-Slots verteilt. Deine Charaktere, Mengen, Strukturen und die Fracht werden nicht angefasst.",
+        "Sets the whole plan for the shortest build time that still reaches your target margin (Settings): compressed ore on, unrefined reactions off, the fastest production depth above that margin, the decryptors that really build fastest, jobs spread over your science slots. If no depth reaches the margin, the most profitable one is taken. Your characters, quantities, structures and freight are not touched.":
+            "Stellt den ganzen Plan auf die k\u00fcrzeste Bauzeit, die deine Ziel-Marge (Einstellungen) noch erreicht: Compressed Ore an, Unrefined Reactions aus, die schnellste Fertigungstiefe \u00fcber dieser Marge, die Decryptoren, mit denen du wirklich am schnellsten baust, Jobs auf deine Science-Slots verteilt. Erreicht keine Stufe die Marge, wird die gewinnst\u00e4rkste genommen. Deine Charaktere, Mengen, Strukturen und die Fracht werden nicht angefasst.",
+        "Sets up the whole build plan in one go \u2013 production depth, reprocessing, decryptors and invention jobs. Pick the goal. Your characters are never changed.":
+            "Stellt den ganzen Bauplan in einem Zug ein \u2013 Fertigungstiefe, Reprocessing, Decryptoren und Invention-Jobs. W\u00e4hle das Ziel. Deine Charaktere werden nie ver\u00e4ndert.",
+        "Plan frozen \u2013 unfreeze it first, then Auto build plan can set it up.":
+            "Plan eingefroren \u2013 erst auftauen, dann kann der Auto-Bauplan ihn einstellen.",
+        "{name}: no sell price \u2013 not rated":
+            "{name}: kein Verkaufspreis \u2013 nicht bewertet",
+        "{name}: profit {p} \u00b7 margin {m} % \u00b7 build time {z}":
+            "{name}: Gewinn {p} \u00b7 Marge {m} % \u00b7 Bauzeit {z}",
+        "Fastest way that still pays (margin at least {g} %)":
+            "Schnellster Weg, der sich noch lohnt (Marge mindestens {g} %)",
+        "Most profit":
+            "Meister Gewinn",
+        "No sell price \u2013 the production depth was not changed.":
+            "Kein Verkaufspreis \u2013 die Fertigungstiefe wurde nicht ge\u00e4ndert.",
+        "Production depth set to: {name}":
+            "Fertigungstiefe gestellt auf: {name}",
+        "No depth reaches your target margin of {g} % \u2013 the most profitable one was taken.":
+            "Keine Stufe erreicht deine Ziel-Marge von {g} % \u2013 die gewinnst\u00e4rkste wurde genommen.",
+        "Compressed ore: on \u00b7 Unrefined reactions: off":
+            "Compressed Ore: an \u00b7 Unrefined Reactions: aus",
+        "Decryptors: most profit (the faster ones were not faster or dropped the margin below your target)":
+            "Decryptoren: meister Gewinn (die schnelleren waren nicht schneller oder dr\u00fcckten die Marge unter dein Ziel)",
+        "Decryptors: fewest build slots (about as fast, far fewer rounds to restart)":
+            "Decryptoren: wenigste Bauslots (etwa gleich schnell, viel weniger Runden neu zu starten)",
+        "Decryptors: fastest build":
+            "Decryptoren: schnellster Bau",
+        "Decryptors: most profit":
+            "Decryptoren: meister Gewinn",
+        "Invention jobs: spread over your science slots":
+            "Invention-Jobs: auf deine Science-Slots verteilt",
+        "Now: profit {p} \u00b7 margin {m} % \u00b7 build time {z}":
+            "Jetzt: Gewinn {p} \u00b7 Marge {m} % \u00b7 Bauzeit {z}",
+        "stock {pct} %":
+            "Bestand {pct} %",
+        "Stock of the whole doctrine: its weakest ship decides - a doctrine with one ship missing cannot be flown.":
+            "Bestand der ganzen Doctrine: ihr schwächstes Schiff entscheidet - eine Doctrine, der ein Schiff fehlt, kann nicht geflogen werden.",
+        "The percentage and the thin bar show how much of the target quantity of this item is buyable here.":
+            "Prozentzahl und dünner Balken zeigen, wie viel von der Zielmenge dieses Items hier kaufbar ist.",
+        "The same total time the Run planner shows - for the characters and slots ticked there. Change them in the Run planner and this card follows.":
+            "Dieselbe Gesamtzeit wie im Run planner - für die dort angehakten Charaktere und Slots. Ändere sie im Run planner, und diese Karte folgt.",
+        "Includes {w} waiting for copying + invention.":
+            "Enthält {w} Warten auf Copying + Invention.",
+        "Set up freight cost":
+            "Frachtkosten einstellen",
+        "Opens Details and shows the Freight cost card: cargo hold, freight service and flat rate per own trip.":
+            "Öffnet Details und zeigt die Karte Frachtkosten: Frachtraum, Frachtdienst und Pauschale je eigener Fahrt.",
+        "Margin {v} %":
+            "Marge {v} %",
+        "Profit divided by all costs of the plan (build, own trips, extra cost) - the same margin as in the build plan window.":
+            "Gewinn geteilt durch alle Kosten des Plans (Bau, eigene Fahrten, Extrakosten) - dieselbe Marge wie im Bauplan-Fenster.",
+        "Build time {z}":
+            "Bauzeit {z}",
+        "Total build time from the Run planner, as it stood when this plan was last saved.":
+            "Gesamte Bauzeit aus dem Run planner, Stand beim letzten Speichern dieses Plans.",
+        "Not stored yet – open the plan and save it once.":
+            "Noch nicht gespeichert – Plan öffnen und einmal speichern.",
+        "Build in parallel":
+            "Gleichzeitig bauen",
+        "Extra T1 copies for building: on ({n} item(s))":
+            "Zusatzkopien (T1) für den Bau: an ({n} Item(s))",
+        "Extra T1 copies for building: off (would not shorten the plan)":
+            "Zusatzkopien (T1) für den Bau: aus (würden den Plan nicht verkürzen)",
+        "Extra T1 copies for building":
+            "Zusatzkopien (T1) für den Bau",
+        "Makes extra copies of the T1 blueprint, so the T1 hull is built on several slots at once. Only when it shortens the plan.":
+            "Macht Zusatzkopien der T1-Blaupause, damit die T1-Hülle auf mehreren Slots gleichzeitig gebaut wird. Nur wenn der Plan dadurch kürzer wird.",
+        "No extra copies: they would not shorten this plan.":
+            "Keine Zusatzkopien: sie würden diesen Plan nicht verkürzen.",
+        "{n} item(s) get extra copies \u2013 plan {vor} \u2192 {nach}. See \u201eCopying\u201c in the Run planner.":
+            "{n} Item(s) bekommen Zusatzkopien \u2013 Plan {vor} \u2192 {nach}. Siehe \u201eCopying\u201c im Run planner.",
+        "extra copies for building":
+            "Zusatzkopien für den Bau",
+        "Extra copies so that the T1 item is built on several slots at once. Start this copy job AFTER the copies for the invention. The original builds one share itself.":
+            "Zusatzkopien, damit das T1-Item auf mehreren Slots gleichzeitig gebaut wird. Diesen Kopierjob NACH den Kopien für die Invention starten. Das Original baut einen Teil selbst.",
+        "Job slots: manufacturing":
+            "Job-Slots: Fertigung",
+        "Job slots: science":
+            "Job-Slots: Science",
+        "Job slots: reactions":
+            "Job-Slots: Reaktionen",
+        "Merge build plans":
+            "Baupläne verschmelzen",
+        "Merges several build plans into ONE multi build plan with one shopping list and one Run planner. \u201eUnmerge\u201c on the merged plan brings the old plans back.":
+            "Verschmilzt mehrere Baupläne zu EINEM Multi-Bauplan mit einer Einkaufsliste und einem Run planner. \u201eUnmerge\u201c am verschmolzenen Plan holt die alten Pläne zurück.",
+        "Merged: {names}":
+            "Verschmolzen: {names}",
+        "Unmerge build plan?":
+            "Verschmelzung auflösen?",
+        "Bring back the {n} original build plans exactly as they were and delete the merged plan \u201e{name}\u201c? Its ticks and job progress are lost.":
+            "Die {n} ursprünglichen Baupläne genau so zurückholen, wie sie waren, und den verschmolzenen Plan \u201e{name}\u201c löschen? Seine Haken und sein Job-Fortschritt gehen verloren.",
+        "{n} build plans are back as they were.":
+            "{n} Baupläne sind wieder da, wie sie waren.",
+        "You need at least two open build plans to merge (found: {n}).":
+            "Zum Verschmelzen braucht es mindestens zwei offene Baupläne (gefunden: {n}).",
+        "The ticked plans become ONE multi build plan; the old plans leave the list. Frozen plans stay frozen: purchase, runs, ticks and jobs are taken over, only the Run planner spreads the runs anew. Plans that are all not frozen yet are calculated anew as one plan. Frozen and not frozen cannot be mixed. \u201eUnmerge\u201c brings the old plans back exactly as they were.":
+            "Die angehakten Pläne werden EIN Multi-Bauplan; die alten Pläne verschwinden aus der Liste. Eingefrorene Pläne bleiben eingefroren: Einkauf, Runs, Haken und Jobs werden übernommen, nur der Run planner verteilt die Runs neu. Sind alle noch nicht eingefroren, werden sie als ein Plan neu gerechnet. Eingefroren und nicht eingefroren lässt sich nicht mischen. \u201eUnmerge\u201c holt die alten Pläne genau so zurück, wie sie waren.",
+        "Frozen and not frozen build plans cannot be merged together.\n\nNot frozen: {names}\n\nFreeze them first (after buying the materials) \u2013 or merge only plans that are all not frozen yet.":
+            "Eingefrorene und nicht eingefrorene Baupläne lassen sich nicht zusammen verschmelzen.\n\nNicht eingefroren: {names}\n\nFriere sie zuerst ein (nach dem Einkauf) \u2013 oder verschmilz nur Pläne, die alle noch nicht eingefroren sind.",
+        "(automatic)":
+            "(automatisch)",
+        "Name:":
+            "Name:",
+        "Merge":
+            "Verschmelzen",
+        "{n} build plans merged into one. \u201eUnmerge\u201c on its card brings them back.":
+            "{n} Baupläne zu einem verschmolzen. \u201eUnmerge\u201c auf seiner Karte holt sie zurück.",
+        "Unmerge":
+            "Unmerge",
+        "Brings back the {n} build plans this plan was merged from, exactly as they were, and deletes the merged plan.":
+            "Holt die {n} Baupläne zurück, aus denen dieser Plan verschmolzen wurde - genau wie sie waren - und löscht den verschmolzenen Plan.",
+        "It is a merged plan: the {n} original build plans stored in it are deleted too. Use \u201eUnmerge\u201c first to keep them.":
+            "Das ist ein verschmolzener Plan: die {n} darin gespeicherten ursprünglichen Baupläne werden mitgelöscht. Zuerst \u201eUnmerge\u201c drücken, um sie zu behalten.",
+        "Close the open build plan first – its character roles would otherwise be overwritten.":
+            "Schließe zuerst den offenen Bauplan – seine Charakter-Rollen würden sonst überschrieben.",
+        "<b>What this does:</b> MoMa takes several of your frozen build plans together and works out one split of your characters, slots and blueprints for all of them – so that you can build several plans at the same time with your characters, and they take about equally long.<br><br><b>After „Distribute“ nothing shifts any more:</b> each plan keeps its characters, roles and blueprints, its run planner stays as it is. A role given to one plan (e.g. „Build“ of a character) is greyed out in every other plan. Plans already running keep what they have; a plan you add later gets what is still free.":
+            "<b>Was das macht:</b> MoMa nimmt mehrere deiner eingefrorenen Baupläne zusammen und rechnet EINE Aufteilung deiner Charaktere, Slots und Blaupausen für alle aus – so kannst du mit deinen Charakteren mehrere Baupläne gleichzeitig bauen, und sie brauchen etwa gleich lange.<br><br><b>Nach „Distribute“ verschiebt sich nichts mehr:</b> jeder Plan behält seine Charaktere, Rollen und Blaupausen, sein Run planner bleibt, wie er ist. Eine Rolle, die ein Plan bekommen hat (z. B. „Build“ eines Charakters), ist in jedem anderen Plan ausgegraut. Schon laufende Pläne behalten, was sie haben; ein später dazugenommener Plan bekommt, was noch frei ist.",
+        "Open this plan and save it once – then MoMa knows its jobs.":
+            "Diesen Plan einmal öffnen und speichern – dann kennt MoMa seine Jobs.",
+        "open and save once":
+            "einmal öffnen und speichern",
+        "Distribute":
+            "Verteilen",
+        "Tick two or more build plans.":
+            "Hake mindestens zwei Baupläne an.",
+        "Calculating …":
+            "Rechne …",
+        "<b>{name}</b>: no character left for one of its stages – tick fewer plans.":
+            "<b>{name}</b>: für eine seiner Stufen ist kein Charakter mehr übrig – weniger Pläne anhaken.",
+        "<b>{name}</b>: {z} in parallel (alone {a}) · {b} build / {r} reaction character(s)":
+            "<b>{name}</b>: {z} gleichzeitig (allein {a}) · {b} Bau- / {r} Reaktions-Charakter(e)",
+        "Too few blueprints to give every plan one: {liste} – these jobs have to take turns in the game.":
+            "Zu wenige Blaupausen, um jedem Plan eine zu geben: {liste} – diese Jobs müssen sich im Spiel abwechseln.",
+        "Times are the build stages only, without waiting for copying + invention.":
+            "Die Zeiten sind nur die Baustufen, ohne Warten auf Copying + Invention.",
+        "Build stages {z} (parallel)":
+            "Baustufen {z} (gleichzeitig)",
+        "Build time {z} (parallel)":
+            "Bauzeit {z} (gleichzeitig)",
+        "Untick all":
+            "Alle abwählen",
+        "These plans are already distributed. Distribute them again from scratch – with the characters ticked now? Runs already delivered or running stay as they are.":
+            "Diese Pläne sind schon verteilt. Neu verteilen – mit den jetzt angehakten Charakteren? Schon gelieferte oder laufende Runs bleiben, wie sie sind.",
+        "Right-click: use only this character.":
+            "Rechtsklick: nur diesen Charakter verwenden.",
+        "Loading your blueprints from ESI …":
+            "Lade deine Blaupausen aus ESI …",
+        "Distributing characters and blueprints …":
+            "Verteile Charaktere und Blaupausen …",
+        "Refreshing the plan list …":
+            "Aktualisiere die Planliste …",
+        "Dissolving …":
+            "Löse auf …",
+        "Opening …":
+            "Öffne …",
+        "<b>Characters to use:</b> untick what a character must not do for these plans – e.g. a trading character that is not at your build structures.":
+            "<b>Charaktere:</b> nimm den Haken weg, wo ein Charakter für diese Pläne nichts tun soll – z. B. ein Handels-Charakter, der nicht an deinen Baustrukturen ist.",
+        "{n} elsewhere":
+            "{n} woanders",
+        "not at a linked build structure – yours, but it only counts once it lies (or runs in a job) there":
+            "nicht an einer verknüpften Baustruktur – gehört dir, zählt aber erst, wenn sie dort liegt (oder dort in einem Job läuft)",
+        "PARALLEL BUILD PLANS":
+            "GLEICHZEITIGE BAUPLÄNE",
+        "{n} plans":
+            "{n} Pläne",
+        "all finished after {z}":
+            "alle fertig nach {z}",
+        "profit together {p}":
+            "Gewinn zusammen {p}",
+        "margin {m} %":
+            "Marge {m} %",
+        "+ {w} waiting for copying + invention":
+            "+ {w} Warten auf Kopieren + Invention",
+        "{name}: shared by {plans}":
+            "{name}: geteilt von {plans}",
+        "Open and save every plan once – then copying + invention are included.":
+            "Öffne und speichere jeden Plan einmal – dann zählen Kopieren + Invention mit.",
+        "Calculated with the runs still open in each plan (as of the last time its Run planner was open).":
+            "Gerechnet mit den noch offenen Runs jedes Plans (Stand: als sein Run planner zuletzt offen war).",
+        "Blueprints: ESI did not answer completely – calculated with the blueprints known at the last save.":
+            "Blaupausen: ESI hat nicht vollständig geantwortet – gerechnet mit den Blaupausen vom letzten Speichern.",
+        "Blueprints loaded fresh from ESI.":
+            "Blaupausen frisch aus ESI geladen.",
+        "Redistribute the rest":
+            "Rest neu verteilen",
+        "For plans already being built in parallel: what is delivered, ticked or running in the game stays as it is – only the runs not started yet are spread over all characters again. Each plan knows its open runs from the last time its Run planner was open.":
+            "Für Pläne, die schon gleichzeitig gebaut werden: was geliefert, abgehakt oder im Spiel am Laufen ist, bleibt wie es ist – nur die noch nicht gestarteten Runs werden neu auf alle Charaktere verteilt. Jeder Plan kennt seine offenen Runs von dem Moment, als sein Run planner zuletzt offen war.",
+        "Used by build plan „{name}“ (Build in parallel).":
+            "Belegt von Bauplan „{name}“ (Gleichzeitig bauen).",
+        "Buy the materials and freeze this plan first („Freeze plan – purchase done“).":
+            "Kaufe zuerst das Material und friere diesen Plan ein („Freeze plan – purchase done“).",
+        "not frozen yet":
+            "noch nicht eingefroren",
+        "All plans finished after <b>{z}</b>":
+            "Alle Pläne fertig nach <b>{z}</b>",
+        "profit together <b style='color:{f}'>{p}</b>":
+            "Gewinn zusammen <b style='color:{f}'>{p}</b>",
+        "margin <b style='color:{f}'>{m} %</b>":
+            "Marge <b style='color:{f}'>{m} %</b>",
+        "{n} plan(s) have no profit estimate yet – they are missing in the profit and margin.":
+            "{n} Plan/Pläne haben noch keine Gewinnschätzung – sie fehlen in Gewinn und Marge.",
+        "Dissolve parallel build":
+            "Gleichzeitiges Bauen auflösen",
+        "Ends building in parallel: no role and no blueprint is reserved any more, every plan calculates on its own again. You are asked whether the material reservation of these plans should be released as well.":
+            "Beendet das gleichzeitige Bauen: keine Rolle und keine Blaupause ist mehr reserviert, jeder Plan rechnet wieder für sich. Du wirst gefragt, ob auch die Material-Reservierung dieser Pläne freigegeben werden soll.",
+        "{n} of these plans hold a material reservation. Release it as well? Then other plans may use that material again.":
+            "{n} dieser Pläne halten eine Material-Reservierung. Auch sie freigeben? Dann dürfen andere Pläne dieses Material wieder benutzen.",
+        "Dissolved – no role and no blueprint is reserved any more.":
+            "Aufgelöst – keine Rolle und keine Blaupause ist mehr reserviert.",
+        "Material reservation of {n} plan(s) released.":
+            "Material-Reservierung von {n} Plan/Plänen freigegeben.",
+        "Saved into this build plan.":
+            "In diesem Bauplan gespeichert.",
+        "Not touched: characters and their ticks, quantities, structures, freight.":
+            "Nicht angefasst: Charaktere und ihre Haken, Mengen, Strukturen, Fracht.",
+        "Auto-Decryptor \u2026": "Auto-Decryptor \u2026",
+        "Pick a goal \u2013 the decryptor of every blueprint in this tab is set at once. Cards with \u201eOwn BPC\u201c are left out.":
+            "W\u00e4hle ein Ziel \u2013 der Decryptor jeder Blaupause in diesem Reiter wird auf einmal gesetzt. Karten mit \u201eEigene BPC\u201c bleiben aussen vor.",
+        "Skill": "Skill",
+        "Show my skills": "Meine Skills zeigen",
+        "My skills": "Meine Skills",
+        "Opens a table with the manufacturing, reaction, science, invention and reprocessing skills of all your characters \u2013 coloured green / yellow / red. Uses the skills last loaded with \u201eLoad skills\u201c.":
+            "\u00d6ffnet eine Tabelle mit den Bau-, Reaktions-, Science-, Invention- und Reprocessing-Skills all deiner Charaktere \u2013 gr\u00fcn / gelb / rot gef\u00e4rbt. Nutzt die zuletzt mit \u201eSkills laden\u201c geholten Skills.",
+        "Skill levels as last loaded with \u201eLoad skills\u201c. Green = 4\u20135, yellow = 2\u20133, red = 0\u20131. \u201e\u2013\u201c = no skills loaded for this character.":
+            "Skill-Stufen, wie zuletzt mit \u201eSkills laden\u201c geholt. Gr\u00fcn = 4\u20135, Gelb = 2\u20133, Rot = 0\u20131. \u201e\u2013\u201c = f\u00fcr diesen Charakter sind keine Skills geladen.",
+        "Average of all skills below": "Durchschnitt aller Skills darunter",
+        "Invention: encryption": "Invention: Encryption",
+        "Invention: datacore skills": "Invention: Datacore-Skills",
+        "Auto-distribute invention jobs": "Auto-Verteilen: Invention-Jobs",
+        "Sets the slider \u201eInvention jobs at once\u201c of every blueprint: the science slots of your characters are shared out, the longest invention gets the most parallel jobs, so everything is done as early as possible. Only characters with the Inv tick in the Run planner count \u2013 tick Inv and Copy there first. Changes no quantities and no costs.":
+            "Stellt den Regler \u201eInvention-Jobs gleichzeitig\u201c jeder Blaupause: die Science-Slots deiner Charaktere werden aufgeteilt, die l\u00e4ngste Invention bekommt die meisten Jobs gleichzeitig, damit alles so fr\u00fch wie m\u00f6glich fertig ist. Es z\u00e4hlen nur Charaktere mit Inv-Haken im Runplaner \u2013 setze dort zuerst Inv und Copy. \u00c4ndert keine Mengen und keine Kosten.",
+        "{j} invention job(s) spread over {s} science slots of {c} character(s). Only characters with the Inv tick in the Run planner count \u2013 have you ticked Inv and Copy for all of them there?":
+            "{j} Invention-Job(s) auf {s} Science-Slots von {c} Charakter(en) verteilt. Es z\u00e4hlen nur Charaktere mit Inv-Haken im Runplaner \u2013 hast du dort f\u00fcr alle Inv und Copy angehakt?",
+        "No character has the Inv tick in the Run planner \u2013 spread over the {s} free science slots from the field above. Tick Inv and Copy for your characters in the Run planner, then press again.":
+            "Kein Charakter hat den Inv-Haken im Runplaner \u2013 verteilt auf die {s} freien Science-Slots aus dem Feld oben. Setze im Runplaner Inv und Copy f\u00fcr deine Charaktere und dr\u00fccke dann nochmal.",
         "Suggestions for this plan": "Vorschl\u00e4ge f\u00fcr diesen Plan",
         "Shared": "Gemeinsam",
         "Shared ISK": "Gemeinsam ISK",
-        "Part of this item that runs through reactions your plan builds itself (at its production depth) \u2013 only there do batches overflow. Shared ISK = that value per unit; the list is sorted by it.":
-            "Anteil dieses Items, der \u00fcber Reaktionen l\u00e4uft, die dein Plan selbst baut (bei seiner Production depth) \u2013 nur dort entsteht Batch-\u00dcberschuss. Gemeinsam ISK = dieser Wert je St\u00fcck; danach ist die Liste sortiert.",
+        "Part of this item made from components and reactions your plan builds itself (at its production depth) \u2013 the more is shared, the smaller the material list stays. Shared ISK = that value per unit; the list is sorted by it.":
+            "Anteil dieses Items aus Komponenten und Reaktionen, die dein Plan selbst baut (bei seiner Production depth) \u2013 je mehr gemeinsam ist, desto kleiner bleibt die Materialliste. Gemeinsam ISK = dieser Wert je St\u00fcck; danach ist die Liste sortiert.",
         "Load your blueprints in \u201eMy Blueprints\u201c first \u2013 the suggestions "
         "come from their profit calculation.":
             "Lade zuerst deine Blaupausen in \u201eMy Blueprints\u201c \u2013 die "
@@ -8300,6 +9353,8 @@ KATALOG = {
         # "Where is it?" (emm459)
         'Where is it? (Stock locations)':
             'Wo liegt es? (Lagerorte)',
+        'Where is the blueprint? (Stock locations)':
+            'Wo liegt die Blaupause? (Lagerorte)',
         # ---- Market Stocks (emm824) ----------------------------------
         'Where your doctrines are SOLD and stock is measured. Usually a player structure (e.g. a Keepstar) - NPC hubs work too. Kept separate from the global trading place on purpose.':
             'Wo deine Doctrinen VERKAUFT werden und der Bestand gemessen wird. Meist eine Spielerstruktur (z. B. eine Keepstar) - NPC-Hubs gehen auch. Bewusst getrennt vom globalen Handelsplatz.',

@@ -334,7 +334,8 @@ def trades_einteilen(events):
 
 
 def trades_auswerten(txs, orders, abdeckung, tax=0.0, broker=0.0, paar=None,
-                     fracht_satz=0.0, volumen=None, ohne=()):
+                     fracht_satz=0.0, volumen=None, ohne=(),
+                     hub_fuer_alle=None):
     """EIN Weg von den gespeicherten Daten zur Trades-Kachel - dieselbe
     FIFO-Rechnung wie der Profits-Tab (`market.realized_trades`), nur mit
     der Kauf-Herkunft dazu. Rueckgabe wie `trades_einteilen` plus `seit`
@@ -344,9 +345,11 @@ def trades_auswerten(txs, orders, abdeckung, tax=0.0, broker=0.0, paar=None,
     herk = kauf_herkunft(txs, orders, abdeckung)
     # Fracht wie im Profits-Tab (emm575) - sonst zeigt die Kachel mehr
     # Gewinn als der Tab bei "All characters".
+    # (emm1276) `hub_fuer_alle`: dieselben drei Stufen wie Profits.
     events = market.realized_trades(txs, tax, broker, paar=paar,
                                     fracht_satz=fracht_satz, volumen=volumen,
-                                    ohne=ohne, herkunft=herk)
+                                    ohne=ohne, herkunft=herk,
+                                    hub_fuer_alle=hub_fuer_alle)
     if not events:
         return None
     out = trades_einteilen(events)

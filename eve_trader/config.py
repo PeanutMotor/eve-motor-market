@@ -289,6 +289,18 @@ _NEUTRALE_STANDINGS = {"corp": 0.0, "faction": 0.0}
 # de_scan4: aus  (gespeicherter Wert, Anzeige laeuft ueber dec_anzeige)
 # de_scan5: aus
 KEIN_DECRYPTOR = "Kein Decryptor"
+
+# EIN SCHALTER FUER KOMPONENTEN, FUEL BLOCKS UND TOOLS (emm1101, Nutzer
+# 28.11.2026: "ich haette gerne einen schalter der das umschaltet, rechne
+# mit schlechtest gefundene Blaupausen / rechne immer mit ME 10 / TE ...
+# huellen sollen immer ESI sein"). Stellung "voll ausgeforscht" rechnet
+# mit diesen zwei Zahlen; sie gelten auch als Rueckfall, wenn es in der
+# Stellung "ESI" zu einem Bauteil keine eigene Blaupause gibt. Die
+# Drehfelder dieser drei Karten sind deshalb fest (Regel 7a). ERSETZT
+# emm1098 ("Komponenten immer ME 10") - das ist jetzt eine Stellung.
+KOMPONENTEN_ME_FEST = 10
+BP_TE_VOLL = 20
+KATEGORIEN_MIT_SCHALTER = ("components", "fuel_blocks", "tools")
 # de_scan5: an
 # de_scan4: an
 
@@ -303,6 +315,35 @@ KEIN_DECRYPTOR = "Kein Decryptor"
 # "SCC surcharge (0.5%)  -340'550" auf 68'110'000 ISK = exakt 0.5 %, daneben
 # "Broker's fee (1.0%)" des Besitzers. Gilt NUR fuer Spielerstrukturen.
 SCC_ZUSCHLAG_STRUKTUR_PCT = 0.5
+
+
+def struktur_broker_prozent(settings, structure_id):
+    """(Broker Fee in % MIT SCC-Zuschlag, Quelle) einer Spielerstruktur -
+    EINE Stelle (emm1324): Quelle "eingetragen" = der Nutzer hat die Gebuehr
+    der Struktur selbst eingetragen (`struct_fees`, emm1006); "wallet" = aus
+    seinen eigenen Wallet-Buchungen abgeleitet (`struct_fees_auto`,
+    `market.broker_fee_je_struktur`); "vorgabe" = die Struktur-Gebuehr der
+    Einstellungen (`structure_broker_pct`, dort ist der SCC-Zuschlag schon
+    enthalten). Der eigene Eintrag gewinnt immer - wer ihn leert, bekommt
+    die abgeleitete Zahl. Rein."""
+    s = settings or {}
+    try:
+        _sid = str(int(structure_id))
+    except (TypeError, ValueError):
+        _sid = None
+    for _feld, _quelle in (("struct_fees", "eingetragen"),
+                           ("struct_fees_auto", "wallet")):
+        try:
+            _e = (s.get(_feld) or {}).get(_sid) or {}
+            if _sid and _e.get("broker") is not None:
+                return (float(_e["broker"]) + SCC_ZUSCHLAG_STRUKTUR_PCT,
+                        _quelle)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    try:
+        return float(s.get("structure_broker_pct", 1.0)), "vorgabe"
+    except (TypeError, ValueError):
+        return 1.0, "vorgabe"
 
 DEFAULT_SETTINGS = {
     "client_id": EMBEDDED_CLIENT_ID,   # baked-in id for distribution (optional)
@@ -504,9 +545,16 @@ DEFAULT_SETTINGS = {
     # emm998: Verkaufs-Hub fuer My Blueprints / Build from stock / Bau-Scanner.
     # None = wie der Hub oben; sonst "jita"/... oder ["struct", id].
     "ind_sell_hub": None,
+    # ZUSATZKOPIEN EINES T1-ORIGINALS FUER DEN BAU (emm1123) - nur wenn es
+    # den Plan nachweislich verkuerzt; Haken im Invention-Reiter.
+    "bau_t1_zusatzkopien": False,
     # emm1006: vom Nutzer abgelesene Verkaufsgebuehren je Spielerstruktur:
     # {str(structure_id): {"broker": %, "scc": %}}.
     "struct_fees": {},
+    # emm1324: dieselbe Angabe, von Eve MoMa aus den eigenen Wallet-Buchungen
+    # abgeleitet ({str(structure_id): {"broker": %, "n": Faelle}}); wird bei
+    # jedem Neuberechnen frisch gesetzt. Ein Eintrag in `struct_fees` gewinnt.
+    "struct_fees_auto": {},
     # Zugeklappte Karten im Invention-Reiter (Blaupausen-IDs), Standard
     # offen (Nutzer 26.09.2026: "kompakter, verbraucht zu viel Platz").
     "bau_inv_zu": [],
@@ -528,6 +576,8 @@ DEFAULT_SETTINGS = {
     "bau_transport_m3": 350000,   # cargo capacity per trip for the buy-list (m3, ~1 jump freighter)
     "bau_transport_mode": "per_m3",  # "per_m3" (ISK/m3) or "per_trip" (flat/fuel per trip)
     "bau_transport_rate": 0.0,    # ISK per m3 (mode "per_m3")
+    "bau_transport_m3_end": 0,       # emm1147: Frachtraum RUECKFAHRT (m3); 0 = wie bau_transport_m3
+    "bau_transport_rate_end": 0.0,   # emm1146: ISK je m3, RUECKFRACHT der Endprodukte
     "bau_transport_trip_cost": 0.0,  # ISK flat cost per trip, e.g. fuel (mode "per_trip")
     # MINDESTVOLUMEN DES FRACHTDIENSTES (emm961): bis zu diesem Volumen kostet
     # die Strecke die Pauschale statt ISK/m3. Beide 0 = aus (Vorgabe) - dann
@@ -541,10 +591,14 @@ DEFAULT_SETTINGS = {
     "bau_structures": [],      # player structures with rigs (Struktur-Fitting)
     "bau_activity_struct": {}, # activity -> structure id mapping
     "bau_scc": 0.04,           # SCC surcharge (CCP policy value, editable)
-    "bau_build_chars": [],     # chars for manufacturing (components + end)
+    "bau_build_chars": [],     # chars for manufacturing: components + fuel
+    # ENDPRODUKT IST EINE EIGENE ROLLE (emm1128, Nutzer 29.11.2026: "Mache
+    # aus Build 2 = Endproduct und Components (da zaehlt auch fuel mit)").
+    "bau_end_chars": [],       # chars for manufacturing: the end product
     "bau_reaction_chars": [],  # chars for reactions
     "bau_invention_chars": [], # chars for invention
     "bau_copy_chars": [],      # chars for blueprint copying
+    "bau_char_sets": {},       # saved role distributions {name: {role: [ids]}} (emm1228)
     "bau_component_bp": 1,     # copies of each component blueprint you own (split cap)
     "bau_reaction_bp": 1,      # copies of each reaction blueprint you own (split cap)
     "bau_char_roles": {},      # {char_id: [role keys]} for multi-char build scheduling
@@ -1002,7 +1056,101 @@ def plaene_aus_archiv(data, ids, speichern=None) -> int:
     return len(holen)
 
 
+# Was "Build in parallel" (emm1094-1110) an einem Plan hinterlaesst.
+PARALLEL_FELDER = ("planer_fest", "bp_res", "parallel_s", "parallel_warte_s",
+                   "parallel_mit_forschung", "planer_rest")
+
+
+def parallel_ausbauen(data) -> bool:
+    """"Build in parallel" gibt es nicht mehr (emm1115, Nutzer 28.11.2026:
+    "pararell will ich nicht mehr" - ersetzt durch "Merge build plans").
+    Alte Verteilungen werden beim Laden GELOEST, genau wie "Release all"
+    es tat: keine feste Planer-Eingabe, keine reservierten Blaupausen,
+    keine Gruppe - jeder Plan rechnet wieder fuer sich, die Charaktere
+    sind im Run planner wieder frei waehlbar. Die MATERIAL-Reservierung
+    und alles andere am Plan bleiben unberuehrt. Ohne das hielte ein Plan
+    seine alte Zuteilung fuer immer fest (Regel 7a: ein Wert ohne
+    Bedienelement darf nichts mehr rechnen). Auch die in einem
+    verschmolzenen Plan abgelegten alten Plaene (`merge_von`) werden
+    bereinigt. Wiederholbar. -> True, wenn etwas geaendert wurde."""
+    geaendert = False
+
+    def _plan(p):
+        nonlocal geaendert
+        if not isinstance(p, dict):
+            return
+        for k in PARALLEL_FELDER:
+            if k in p:
+                p.pop(k, None)
+                geaendert = True
+        for a in (p.get("merge_von") or []):
+            _plan(a)
+
+    for p in ((data or {}).get("bau_saved_plans") or []):
+        _plan(p)
+    if (data or {}).get("bau_parallel"):
+        data["bau_parallel"] = []
+        geaendert = True
+    return geaendert
+
+
+def own_trip_in_extra(p) -> bool:
+    """"OWN TRIP" IST AUSGEBAUT (emm1136, Nutzer 29.11.2026: "Theoretisch
+    koennte man own trip auch entfernen weil unten haetten wir ja Extra Cost
+    wo man einen einmaligen pauschalbetrag eingeben kann" -> "Ja, entfernen").
+    Ein Plan, der noch einen Betrag traegt, verliert ihn nicht: er wandert
+    EINMAL in `extra_cost` (dieselbe Wirkung auf den Gewinn, seit emm1135
+    zaehlte er ohnehin einmal). -> True, wenn etwas umgezogen ist."""
+    if not isinstance(p, dict):
+        return False
+    try:
+        alt = float(p.get("transport_trip_cost") or 0)
+    except (TypeError, ValueError):
+        alt = 0.0
+    if alt <= 0:
+        return False
+    try:
+        extra = float(p.get("extra_cost") or 0)
+    except (TypeError, ValueError):
+        extra = 0.0
+    p["extra_cost"] = extra + alt
+    p["transport_trip_cost"] = 0.0
+    return True
+
+
+def own_trip_ausbauen(data: dict) -> bool:
+    """Alle gespeicherten Plaene umziehen und den globalen Wert leeren -
+    ein Feld ohne Bedienelement darf nichts mehr rechnen (Regel 7a).
+    Wiederholbar."""
+    n = sum(1 for p in (data.get("bau_saved_plans") or [])
+            if own_trip_in_extra(p))
+    if data.get("bau_transport_trip_cost"):
+        data["bau_transport_trip_cost"] = 0.0
+        n += 1
+    return bool(n)
+
+
+def end_rolle_nachziehen(data: dict) -> bool:
+    """Einmalig (emm1128): die neue Rolle "End product" bekommt genau die
+    Charaktere, die bisher "Build" hatten - global UND in den Rollen jedes
+    gespeicherten Plans. Damit plant jeder Plan nach dem Update wie vorher
+    (Regel 7c). -> True, wenn etwas geaendert wurde."""
+    if data.get("bau_end_rolle_da"):
+        return False
+    data["bau_end_chars"] = list(data.get("bau_build_chars") or [])
+    for p in (data.get("bau_saved_plans") or []):
+        r = p.get("rollen") if isinstance(p, dict) else None
+        if isinstance(r, dict) and "bau_end_chars" not in r \
+                and "bau_build_chars" in r:
+            r["bau_end_chars"] = list(r.get("bau_build_chars") or [])
+    data["bau_end_rolle_da"] = True
+    return True
+
+
 def _nach_migrationen(data: dict) -> dict:
+    parallel_ausbauen(data)                    # emm1115
+    end_rolle_nachziehen(data)                 # emm1128
+    own_trip_ausbauen(data)                    # emm1136
     # Migration (emm563, 1.1.4): die Runplaner-Zielzeit war global und ist
     # jetzt Sache des Plans. Die alten Werte RECHNEN NICHTS MEHR (Regel 7a) -
     # sie liegen sonst unsichtbar in der Datei und wuerden beim naechsten
@@ -1063,7 +1211,7 @@ def _nach_migrationen(data: dict) -> dict:
     # NUR wenn NICHTS gesetzt ist. Wer bewusst einzelne Charaktere abgewaehlt
     # hat, hat mindestens einen drin - dem wird hier nichts umgestellt.
     if not data.get("bau_rollen_vorbelegt"):
-        _rollen = ("bau_build_chars", "bau_reaction_chars",
+        _rollen = ("bau_build_chars", "bau_end_chars", "bau_reaction_chars",
                    "bau_invention_chars", "bau_copy_chars")
         if not any(data.get(_k) for _k in _rollen):
             try:
@@ -1081,7 +1229,7 @@ def _nach_migrationen(data: dict) -> dict:
     # tragen, ihr Bestand soll aber fuer jeden Plan weiter zaehlen.
     if "bau_rollen_pool" not in data:
         _pool = set()
-        for _k in ("bau_build_chars", "bau_reaction_chars",
+        for _k in ("bau_build_chars", "bau_end_chars", "bau_reaction_chars",
                    "bau_invention_chars", "bau_copy_chars"):
             for _c in (data.get(_k) or []):
                 try:
@@ -1325,6 +1473,33 @@ def flush_settings(timeout: float = 10.0) -> None:
     faden = _schreib_faden
     if faden is not None and faden.is_alive():
         faden.join(timeout)
+
+
+def wirksamer_callback_port(settings) -> int:
+    """Der Port, mit dem der Login WIRKLICH laeuft (emm1252).
+
+    Discord (Spaceballs 2, 04.12.2026): "there seems to be a problem when
+    one wants to add a new char or re-link an existing char - occured after
+    I had made a change in settings ... The redirect URL does not match any
+    of the configured values for this client."
+    NACHGESTELLT: das Feld "Callback port" der Einstellungen nahm das
+    MAUSRAD an - wer ueber die Seite rollte, stellte 8635 still auf 8632,
+    "Save" schrieb es, und die Login-Adresse passte nicht mehr zur
+    eingebauten EVE-App. Die kennt genau EINE Adresse: den Vorgabe-Port.
+    Deshalb: mit der EINGEBAUTEN Client-ID gilt IMMER der Vorgabe-Port,
+    egal was gespeichert ist - ein verstellter Wert heilt sich damit von
+    selbst. Nur wer seine EIGENE ESI-App eingetragen hat, bestimmt den
+    Port selbst."""
+    s = settings or {}
+    vorgabe = int(DEFAULT_SETTINGS["callback_port"])
+    cid = str(s.get("client_id") or "").strip()
+    if cid in ("", EMBEDDED_CLIENT_ID):
+        return vorgabe
+    try:
+        port = int(s.get("callback_port") or vorgabe)
+    except (TypeError, ValueError):
+        return vorgabe
+    return port if 1024 <= port <= 65535 else vorgabe
 
 
 def callback_url(port: int) -> str:

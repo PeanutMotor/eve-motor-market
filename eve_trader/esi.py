@@ -212,6 +212,58 @@ def _budget_merken(r, url):
         pass
 
 
+# ---------------------------------------------------------------------------
+# ESI ANTWORTET NICHT (emm1073, Nutzer 27.11.2026: "Mein Amarr Plan haengt
+# beim oeffnen fest, geht nie auf ... hat nur ewig gedauert weil ESI nicht da
+# war" - auf das Angebot "abfangen?": "5 ja abfangen"). GERECHNET: ein Abruf
+# wartet bis zu 3 x 30 s Zeitlimit + 4,5 s Pausen = rund 95 s, und ein Plan
+# stellt beim Oeffnen viele davon nacheinander. Deshalb ein Schutzschalter:
+# scheitern PAUSE_NACH Abrufe HINTEREINANDER endgueltig (alle Versuche
+# verbraucht, 5xx oder keine Verbindung) und dazwischen antwortet keiner,
+# gilt ESI PAUSE_SEK lang als weg - jeder Abruf scheitert dann SOFORT mit
+# `EsiPausiert`. Die Aufrufer fangen das wie jeden Netzfehler (alter Stand
+# bleibt). Danach wird wieder echt probiert; EINE Antwort (auch 4xx - ESI
+# lebt) hebt alles auf. Ein einzelner kaputter Endpunkt loest nichts aus,
+# solange andere Abrufe dazwischen durchgehen.
+PAUSE_NACH = 3
+PAUSE_SEK = 90.0
+_pause_lock = threading.Lock()
+_PAUSE = {"folge": 0, "bis": 0.0}
+
+
+class EsiPausiert(requests.exceptions.ConnectionError):
+    """ESI gilt gerade als nicht erreichbar - der Abruf wurde gar nicht erst
+    versucht (ein Netzfehler wie jeder andere, nur ohne Wartezeit)."""
+
+
+def pausiert() -> float:
+    """Sekunden, die ESI noch als "antwortet nicht" gilt (0 = normal)."""
+    with _pause_lock:
+        return max(0.0, _PAUSE["bis"] - time.time())
+
+
+def pause_zuruecksetzen():
+    """Schutzschalter loeschen (Tests; "jetzt nochmal versuchen")."""
+    with _pause_lock:
+        _PAUSE["folge"] = 0
+        _PAUSE["bis"] = 0.0
+
+
+def _pause_melden(geantwortet):
+    """Nach JEDEM abgeschlossenen Abruf: hat ESI geantwortet?"""
+    with _pause_lock:
+        if geantwortet:
+            _PAUSE["folge"] = 0
+            _PAUSE["bis"] = 0.0
+            return
+        _PAUSE["folge"] += 1
+        if _PAUSE["folge"] >= PAUSE_NACH:
+            _PAUSE["bis"] = time.time() + PAUSE_SEK
+            _log.warning("ESI not answering (%s requests failed in a row) - "
+                         "pausing requests for %ss", _PAUSE["folge"],
+                         int(PAUSE_SEK))
+
+
 def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
     """GET mit kurzem Retry bei transienten ESI-Fehlern (5xx/Timeout) -
     CCPs Tranquility-Gateway hat gelegentlich kurze Aussetzer (z.B. 502/503/504),
@@ -223,6 +275,8 @@ def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
     abzufangen (die wäre für 4xx UND 5xx gleich, und hätte 403/404 unnötig
     wiederholt)."""
     last_exc = None
+    if pausiert() > 0:                                   # emm1073
+        raise EsiPausiert("ESI not answering - request skipped")
     for attempt in range(retries + 1):
         try:
             # gepoolte Session (Keep-Alive) statt nacktem requests.get - sonst
@@ -234,6 +288,7 @@ def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
             if attempt < retries:
                 time.sleep(1.5 * (attempt + 1))
                 continue
+            _pause_melden(False)                         # emm1073
             raise
         # Budget-Header JEDER Antwort mitlesen - VOR raise_for_status, sonst
         # geht ausgerechnet der 420 verloren (emm480).
@@ -241,6 +296,7 @@ def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
         if r.status_code >= 500 and attempt < retries:
             time.sleep(1.5 * (attempt + 1))
             continue
+        _pause_melden(r.status_code < 500)               # emm1073
         r.raise_for_status()   # 4xx (oder erschöpfte 5xx-Retries) -> sofort raus
         return r
     raise last_exc
@@ -529,6 +585,79 @@ def container_type_ids_safe() -> set:
         return set()
 
 
+def frachter_type_ids_safe() -> set:
+    """Die Frachter-/Hauler-Typen aus der SDE - darf nie etwas kosten (wie
+    `container_type_ids_safe`). Leeres Set = kein Laderaum zaehlt."""
+    try:
+        from . import industry
+        return industry.frachter_type_ids()
+    except Exception:
+        return set()
+
+
+def ist_laderaum(flag) -> bool:
+    """Ist das ein LADERAUM-Platz eines Schiffs (emm1243)? Gezaehlt wird der
+    Frachtraum, der Flottenhangar und jeder Spezial-Laderaum - NIE ein
+    Modulplatz, eine Drohnen-/Jaegerbucht oder ein Rig. Die Namen sind die
+    `location_flag`-Werte von ESI; alles Unbekannte zaehlt NICHT (Regel 3:
+    ein zu hoher Bestand ist die gefaehrliche Richtung).
+
+    DIE TREIBSTOFF-BUCHT ZAEHLT NICHT (emm1319, Fund der Durchsicht vor
+    1.1.8, Nutzer 09.12.2026 auf die Frage, ob sie nicht mehr als
+    Baumaterial zaehlen soll: "Ja, nicht zaehlen"): die Isotope dort sind
+    der Sprung-Treibstoff des Jump Freighters, kein Baumaterial - ein Plan
+    mit Fuel Blocks hielt sie fuer Bestand und kaufte zu wenig. Der Name
+    `SpecializedFuelBay` steht so in der ESI-Beschreibung (nachgeschlagen
+    am 09.12.2026, esi.evetech.net/meta/openapi.json)."""
+    f = str(flag or "")
+    if f == "SpecializedFuelBay":
+        return False
+    return (f in ("Cargo", "FleetHangar") or f.startswith("Specialized")
+            or f.endswith("Hold"))
+
+
+def laderaum_an_orten(assets, location_ids, frachter_typen,
+                      container_typen=None):
+    """({type_id: Menge}, Anzahl Schiffe) im LADERAUM der Frachtschiffe, die
+    an diesen Orten im Hangar stehen. PURE Funktion.
+
+    NUTZER 04.12.2026: "vielleicht sollten wir Material/Blueprints Module
+    usw die im Schiffshangar selbst sind mitzaehlen. Aber nur von
+    Frachtschiffen in den verlinken Produktionssystemen" -> "frachter jump
+    freigher und alle Hauler genau". DAS ERSETZT fuer diese Schiffsklassen
+    seinen Entscheid vom 16.09.2026 ("Schiffe und deren Fittings und Inhalt
+    sollten niemals zaehlen"): der LADERAUM zaehlt jetzt, Fittings und
+    Drohnen weiter nie, und andere Schiffe bleiben ganz draussen.
+    In einen Behaelter IM Laderaum wird hinabgestiegen."""
+    ft = set(frachter_typen or ())
+    if not ft:
+        return {}, 0
+    by_parent = {}
+    for a in assets or []:
+        by_parent.setdefault(a.get("location_id"), []).append(a)
+    ist_beh = _behaelter_pruefer(by_parent, container_typen)
+    out, seen = {}, set()
+
+    def rein(loc, nur_laderaum):
+        for c in by_parent.get(loc, []):
+            if nur_laderaum and not ist_laderaum(c.get("location_flag")):
+                continue
+            iid = c.get("item_id")
+            if iid in seen:
+                continue
+            seen.add(iid)
+            out[c["type_id"]] = out.get(c["type_id"], 0) + c.get("quantity", 1)
+            if ist_beh(c):
+                rein(iid, False)
+    schiffe = 0
+    for loc in sorted({int(o) for o in location_ids or ()}):
+        for a in by_parent.get(loc, []):
+            if a.get("type_id") in ft:
+                schiffe += 1
+                rein(a.get("item_id"), True)
+    return out, schiffe
+
+
 def _behaelter_pruefer(by_parent, container_typen=None):
     """Liefert die Frage "ist das ein Behaelter?" - EINE Regel fuer alle.
 
@@ -617,6 +746,35 @@ def hangar_und_container(assets, container_typen=None):
     return hangar, containers
 
 
+def hangar_je_ort(assets, container_typen=None) -> dict:
+    """Der Hangar-Bestand GETRENNT NACH ORT (emm1277) ->
+    {ort: {"hangar": {type_id: Menge}, "containers": [...]}} - je Station
+    oder Struktur genau das, was `hangar_und_container` fuer alles
+    zusammen liefert (dieselbe Regel, je Ort einmal angewandt; die
+    Kette Item -> Behaelter -> Station loest `container_wurzeln` auf).
+
+    Nutzer 05.12.2026 (Sell list voller Blueprints und Baumaterial, das in
+    KQK bei Peanut Motor liegt): "es geht darum dass das keine
+    Handelsitems sein koennen fuer Lezaar, weil-er-sie-nicht-besitzt".
+    Das Portfolio zaehlte bisher nur, DASS ein Item irgendwo im Inventar
+    liegt - nicht WO. Verkaufen laesst es sich nur dort, wo es liegt."""
+    wurzeln = container_wurzeln(assets)
+    je = {}
+    for a in (assets or []):
+        try:
+            ort = wurzeln.get(int(a["item_id"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ort:
+            je.setdefault(int(ort), []).append(a)
+    aus = {}
+    for ort, teil in je.items():
+        hangar, containers = hangar_und_container(teil, container_typen)
+        if hangar or containers:
+            aus[ort] = {"hangar": hangar, "containers": containers}
+    return aus
+
+
 def container_wurzeln(assets) -> dict:
     """{item_id: Wurzel-location_id} fuer JEDES Item einer rohen Assets-Liste
     (emm807, Nutzer 01.11.2026: "blueprints in Bauplan steht bei allen
@@ -671,7 +829,8 @@ def hangar_summe(assets, container_typen=None) -> dict:
     return summe
 
 
-def bestand_an_orten(assets, location_ids, container_typen=None):
+def bestand_an_orten(assets, location_ids, container_typen=None,
+                     frachter_typen=None, laderaum_out=None):
     """Alles, was an diesen Orten haengt - PURE Funktion, ohne Netz pruefbar.
 
     Gibt ({type_id: Menge}, gesehene item_ids, {location_id: Anzahl Zeilen})
@@ -720,7 +879,35 @@ def bestand_an_orten(assets, location_ids, container_typen=None):
         _vorher = len(seen)
         collect(loc)
         per_loc[loc] = len(seen) - _vorher
+    # LADERAUM DER FRACHTSCHIFFE AN DIESEN ORTEN (emm1243) - nur wenn der
+    # Aufrufer die Schiffstypen mitgibt; ohne sie gilt weiter "in Schiffe
+    # nicht". `collect` steigt nie in ein Schiff, doppelt zaehlt also nichts.
+    if frachter_typen:
+        _lad, _n = laderaum_an_orten(assets, location_ids, frachter_typen,
+                                     container_typen)
+        for _t, _q in _lad.items():
+            out[_t] = out.get(_t, 0) + _q
+        if laderaum_out is not None:
+            laderaum_out.update({"schiffe": _n, "typen": len(_lad),
+                                 "stueck": sum(_lad.values())})
     return out, seen, per_loc
+
+
+def bp_kopien_aus_assets(assets):
+    """{type_id: Stueck} der Blaupausen-KOPIEN in einer rohen Assets-Liste
+    (ESI-Feld `is_blueprint_copy`). Rein. Wozu: der Bestand kennt
+    Blaupausen nur als Typ + Menge; zieht man die Kopien ab, bleiben die
+    ORIGINALE - und nur die duerfen eine lueckenhafte Blaupausenliste
+    ergaenzen (emm1241), weil Kopien verbraucht werden."""
+    out = {}
+    for a in assets or []:
+        if a.get("is_blueprint_copy"):
+            try:
+                q = int(a.get("quantity", 1) or 1)
+            except (TypeError, ValueError):
+                q = 1
+            out[a.get("type_id")] = out.get(a.get("type_id"), 0) + max(1, q)
+    return out
 
 
 def fetch_assets_structured(client_id: str, character_id: int) -> dict:
@@ -746,7 +933,11 @@ def fetch_assets_structured(client_id: str, character_id: int) -> dict:
                 c["name"] = names.get(c["item_id"])
         except requests.HTTPError:
             pass
-    return {"hangar": hangar, "containers": containers}
+    return {"hangar": hangar, "containers": containers,
+            # emm1241: Kopien getrennt, damit sich Originale zaehlen lassen.
+            "bp_kopien": bp_kopien_aus_assets(assets),
+            # emm1277: derselbe Bestand, getrennt nach Station/Struktur.
+            "je_ort": hangar_je_ort(assets, _ctypes)}
 
 
 def fetch_assets_raw(client_id: str, character_id: int) -> list:
@@ -759,7 +950,7 @@ def fetch_assets_raw(client_id: str, character_id: int) -> list:
 
 
 def fetch_assets(client_id: str, character_id: int, only_hangar: bool = True,
-                 orte_out=None) -> dict:
+                 orte_out=None, frachter_orte=None) -> dict:
     """Return {type_id: total_quantity} for the character's assets.
 
     With only_hangar=True (default) counts items in a station hangar AND the
@@ -794,6 +985,17 @@ def fetch_assets(client_id: str, character_id: int, only_hangar: bool = True,
     # BEHAELTER an seinem Typ und ist damit ein OBERBEGRIFF der alten (die
     # bleibt als Rueckfall in `hangar_und_container` stehen) - es kann
     # also nichts wegfallen, was frueher gezaehlt wurde.
+    if frachter_orte:
+        # BEREICH "UEBERALL" (emm1243): der Laderaum der Frachtschiffe an
+        # den VERLINKTEN Bau-Orten kommt dazu - sonst zaehlte "Ueberall"
+        # weniger als "Nur Bau-Strukturen".
+        _summe = hangar_summe(assets, container_type_ids_safe())
+        _lad, _n = laderaum_an_orten(assets, frachter_orte,
+                                     frachter_type_ids_safe(),
+                                     container_type_ids_safe())
+        for _t, _q in _lad.items():
+            _summe[_t] = _summe.get(_t, 0) + _q
+        return _summe
     return hangar_summe(assets, container_type_ids_safe())
 
 
@@ -1053,7 +1255,17 @@ def fetch_active_jobs(client_id: str, character_id: int,
             # DIE BLAUPAUSE IM JOB (item_id, 26.09.2026): damit
             # `blaupausen_in_jobs` sie aus dem Vorrat streichen kann.
             "blueprint_id": j.get("blueprint_id"),
+            # WO DER JOB LAEUFT (emm1104): ohne diese Felder kannte
+            # `blaupausen_in_jobs` den Ort nie - GEMESSEN an 71 echten
+            # Jobs, alle ohne Ort. Charakter-Jobs: station_id; Corp-
+            # Jobs: location_id; facility_id als Rueckfall.
+            "station_id": j.get("station_id"),
+            "location_id": j.get("location_id"),
+            "facility_id": j.get("facility_id"),
             "runs": j.get("runs"),
+            # RUNS JE KOPIE (emm1168): damit ein Kopier-Job exakt
+            # wiedererkannt werden kann.
+            "licensed_runs": j.get("licensed_runs"),
             "start_date": j.get("start_date"),
             "end_date": j.get("end_date"),
             "completed_date": j.get("completed_date"),
@@ -1104,6 +1316,9 @@ def fetch_delivered_jobs(client_id: str, character_id: int) -> list:
             "product_type_id": j.get("product_type_id"),
             "blueprint_type_id": j.get("blueprint_type_id"),
             "runs": j.get("runs"),
+            # RUNS JE KOPIE (emm1168): damit ein Kopier-Job exakt
+            # wiedererkannt werden kann.
+            "licensed_runs": j.get("licensed_runs"),
             "end_date": j.get("end_date"),
         })
     return out
@@ -1127,6 +1342,31 @@ JOB_SPERRT_BLAUPAUSE = ("active", "paused")
 # als laufend, und solange fehlte die Blaupause im Runplaner. Nur
 # Forschung, Kopie, Invention (und Reaktion) sperren.
 JOB_SPERRT_NICHT_AKTIVITAET = (1,)     # 1 = Manufacturing
+# ERSATZ-EINTRAG FUER BLAUPAUSEN, DIE ESI WEGEN EINES JOBS NICHT AUFLISTET
+# (emm1240, Nutzer 03.12.2026: "blaupausen die in Bauschleifen sind fuer
+# andere Bauplaene sollen als Bestand gezaehlt werden damit ich mit der
+# Vollen Blaupause menge rechnen kann"). Bis dahin gab es ihn NUR fuer
+# Fertigung (emm623). GEMESSEN an seinem Stand: zwei Charaktere mit je 10
+# laufenden Science-Jobs, fuer die /blueprints/ KEINE einzige Blaupause
+# lieferte - Kopier- und Forschungs-Jobs nehmen das Original genauso aus der
+# Liste. Der Runplaner sah dann 0 statt z. B. 11 Fusion-Thruster-Originale
+# und plante 42 statt 27 Tage.
+# Invention (8) bleibt draussen: ihre T1-KOPIE wird verbraucht.
+GEIST_AKTIVITAETEN = (1, 3, 4, 5, 9, 11)
+# Forschen (3, 4), Kopieren (5) und Reagieren (9, 11) gehen nur mit einem
+# ORIGINAL - der Ersatz-Eintrag weiss das, ohne die Blaupause zu sehen.
+GEIST_ORIGINAL_AKTIVITAETEN = (3, 4, 5, 9, 11)
+
+
+def job_ort(job):
+    """Die Station/Struktur, an der ein Industrie-Job laeuft (emm1104).
+    ESI nennt sie bei Charakter-Jobs `station_id`, bei Corp-Jobs
+    `location_id`; `facility_id` ist der Rueckfall. None = unbekannt."""
+    for feld in ("station_id", "location_id", "facility_id"):
+        wert = (job or {}).get(feld)
+        if wert:
+            return wert
+    return None
 
 
 def blaupausen_in_jobs(blueprints, jobs, now=None):
@@ -1164,8 +1404,36 @@ def blaupausen_in_jobs(blueprints, jobs, now=None):
     _vorhandene_items = {b.get("item_id") for b in (blueprints or [])
                          if b.get("item_id") is not None}
     geister = []
+
+    def _geist1240(j):
+        # Platzhalter NUR fuers Zaehlen und Anzeigen: type_id aus dem Job,
+        # ME/TE nicht gelesen (duerfen nie in eine Rechnung, emm1102).
+        return {
+            "item_id": j.get("blueprint_id"),
+            "type_id": j.get("blueprint_type_id"),
+            "quantity": 1, "material_efficiency": 0,
+            "time_efficiency": 0, "runs": -1,
+            "is_bpo": (True if j.get("activity_id")
+                       in GEIST_ORIGINAL_AKTIVITAETEN else None),
+            "location_id": None, "geist": True,
+            "in_job": {"job_id": j.get("job_id"),
+                       "activity_id": j.get("activity_id"),
+                       "end_date": j.get("end_date"),
+                       "ort": job_ort(j)}}
+
+    def _fehlt1240(j):
+        _b = j.get("blueprint_id")
+        return (_b is not None and int(_b) not in _vorhandene_items
+                and bool(j.get("blueprint_type_id")))
+
     for j in jobs or []:
         bid = j.get("blueprint_id")
+        # FERTIG, ABER NICHT ABGEHOLT (emm1240): eine gelistete Blaupause
+        # bleibt frei (unten, wie bisher); eine NICHT gelistete steckt noch
+        # im Job - sie gehoert ihm weiter und zaehlt als "im Job".
+        if (job_is_finished(j, now) and _fehlt1240(j)
+                and j.get("activity_id") in GEIST_AKTIVITAETEN):
+            geister.append(_geist1240(j))
         if bid is None or j.get("status") not in JOB_SPERRT_BLAUPAUSE:
             continue
         # ABHOLBEREIT ZAEHLT (Nutzer 30.09.2026: "wie schnell erkennt der
@@ -1182,11 +1450,21 @@ def blaupausen_in_jobs(blueprints, jobs, now=None):
                     "quantity": 1, "material_efficiency": 0,
                     "time_efficiency": 0, "runs": -1, "is_bpo": None,
                     "location_id": None,
+                    # (emm1102) NUR fuers Anzeigen: seine ME/TE 0 sind
+                    # nicht gelesen, sondern Platzhalter - sie duerfen
+                    # nie in eine Rechnung.
+                    "geist": True,
                     "in_job": {"job_id": j.get("job_id"),
                                "activity_id": j.get("activity_id"),
-                               "end_date": j.get("end_date")}})
+                               "end_date": j.get("end_date"),
+                               "ort": job_ort(j)}})
             continue
         belegt_von[int(bid)] = j
+        # LAUFENDER KOPIER-/FORSCHUNGS-/REAKTIONS-JOB, dessen Blaupause ESI
+        # nicht mehr auflistet (emm1240): derselbe Ersatz-Eintrag wie bei
+        # der Fertigung - sonst kennt sie weder `frei` noch `belegt`.
+        if _fehlt1240(j) and j.get("activity_id") in GEIST_ORIGINAL_AKTIVITAETEN:
+            geister.append(_geist1240(j))
     frei, belegt = [], []
     for b in blueprints or []:
         j = belegt_von.get(b.get("item_id")) if b.get("item_id") is not None else None
@@ -1196,7 +1474,9 @@ def blaupausen_in_jobs(blueprints, jobs, now=None):
         b = dict(b)
         b["in_job"] = {"job_id": j.get("job_id"),
                        "activity_id": j.get("activity_id"),
-                       "end_date": j.get("end_date")}
+                       "end_date": j.get("end_date"),
+                       # (emm1102) WO der Job laeuft - Station/Struktur.
+                       "ort": job_ort(j)}
         belegt.append(b)
     belegt.extend(geister)
     return frei, belegt
@@ -1464,7 +1744,17 @@ def fetch_corporation_jobs(client_id: str, character_id: int,
             "product_type_id": j.get("product_type_id"),
             "blueprint_type_id": j.get("blueprint_type_id"),
             "runs": j.get("runs"),
+            # RUNS JE KOPIE (emm1168): damit ein Kopier-Job exakt
+            # wiedererkannt werden kann.
+            "licensed_runs": j.get("licensed_runs"),
             "blueprint_id": j.get("blueprint_id"),
+            # WO DER JOB LAEUFT (emm1104): ohne diese Felder kannte
+            # `blaupausen_in_jobs` den Ort nie - GEMESSEN an 71 echten
+            # Jobs, alle ohne Ort. Charakter-Jobs: station_id; Corp-
+            # Jobs: location_id; facility_id als Rueckfall.
+            "station_id": j.get("station_id"),
+            "location_id": j.get("location_id"),
+            "facility_id": j.get("facility_id"),
             "start_date": j.get("start_date"),
             "end_date": j.get("end_date"),
             "completed_date": j.get("completed_date"),
@@ -1928,10 +2218,18 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
     keine Sprungkarte - lieber einen Konkurrenten zu viel sehen als einen
     echten uebersehen, Regel 3). "station"/"solarsystem" an fremden Orten
     erreichen die Station (fast) nie und bleiben draussen. SELL-Orders
-    haben im Spiel keine Reichweite - sie bleiben immer stationsgebunden."""
+    haben im Spiel keine Reichweite - sie bleiben immer stationsgebunden.
+
+    OHNE das Flag (emm1120, Nutzer 29.11.2026 "bau"): die BUY-Seite zaehlt
+    trotzdem die Orders mit, deren Reichweite die Station NACHWEISLICH
+    erreicht - GENAU (Sprungzahl aus ESI, `hubs.reichweite_erreicht`),
+    dieselbe Regel wie der Markt-Scan (emm1119). Vorher nahm die
+    Einkaufsliste fuer ihren Ueberbiet-Preis nur die Orders IN der Station
+    und lag damit unter einer Perimeter-Order, die bis Jita reicht."""
     url = f"{config.ESI_BASE}/markets/{region}/orders/"
     sell, buy = [], []
     ids = {}
+    draussen1120, hubsys1120 = [], None
     page = 1
     while True:
         r = _get_with_retry(url, params={"type_id": type_id, "order_type": "all",
@@ -1939,9 +2237,14 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
         r.raise_for_status()
         data = r.json()
         for o in data:
+            if o["location_id"] == station and hubsys1120 is None:
+                hubsys1120 = o.get("system_id")
             if o["location_id"] != station:
                 if not (buy_reichweite and o.get("is_buy_order")
                         and str(o.get("range")) not in ("station", "solarsystem")):
+                    if (not buy_reichweite and o.get("is_buy_order")
+                            and str(o.get("range")) != "station"):
+                        draussen1120.append(o)
                     continue
             (buy if o["is_buy_order"] else sell).append((o["price"], o["volume_remain"]))
             if o.get("order_id") is not None:
@@ -1950,6 +2253,26 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
         if page >= pages:
             break
         page += 1
+    if draussen1120:
+        try:
+            from . import hubs as _hubs1120
+            if hubsys1120 is None and any(
+                    str(o.get("range")) != "region" for o in draussen1120):
+                hubsys1120 = _hubs1120.station_system(station)
+            _sys1120 = {int(o["system_id"]) for o in draussen1120
+                        if o.get("system_id") is not None
+                        and str(o.get("range")) not in ("region", "solarsystem")}
+            _spr1120 = (_hubs1120.spruenge_viele(_sys1120, hubsys1120)
+                        if (_sys1120 and hubsys1120 is not None) else {})
+            for o in draussen1120:
+                if _hubs1120.reichweite_erreicht(
+                        o.get("range"), o.get("system_id"), hubsys1120,
+                        _spr1120):
+                    buy.append((o["price"], o["volume_remain"]))
+                    if o.get("order_id") is not None:
+                        ids[int(o["order_id"])] = float(o["price"])
+        except Exception:
+            pass      # dann bleibt es beim Stand der Station
     sell.sort(key=lambda x: x[0])
     buy.sort(key=lambda x: x[0], reverse=True)
     return {"sell": sell, "buy": buy, "ids": ids}
@@ -2083,8 +2406,10 @@ def assets_at_locations(client_id: str, character_id: int,
         r = _get_with_retry(base, params={"page": p}, headers=headers, timeout=30)
         r.raise_for_status()
         assets.extend(r.json())
+    _lad1243 = {}
     out, seen, _per_loc = bestand_an_orten(assets, location_ids,
-                                           container_type_ids_safe())
+                                           container_type_ids_safe(),
+                                           frachter_type_ids_safe(), _lad1243)
     if orte_out is not None:
         # CONTAINER-WURZELN MITNEHMEN (emm807): dieselbe Rohliste, die hier
         # ohnehin durchlaeuft - der Blueprints-Reiter loest damit die
@@ -2099,6 +2424,7 @@ def assets_at_locations(client_id: str, character_id: int,
         diag_out["rows_total"] = len(assets)
         diag_out["rows_at_loc"] = len(seen)
         diag_out["per_loc"] = _per_loc
+        diag_out["laderaum"] = _lad1243      # emm1243: Messung
     return out
 
 

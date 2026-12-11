@@ -71,6 +71,13 @@ class AssetsTab:
         self.as_search.setClearButtonEnabled(True)
         self.as_search.setMinimumHeight(32)
         v.addWidget(self.as_search)
+        # NUR WENN KEIN NAME MIT DEM SUCHTEXT BEGINNT (emm1252): dann zeigt
+        # die Liste Namen, die ihn bloss ENTHALTEN - und sagt es hier.
+        self._as_such_hinweis = QLabel("")
+        self._as_such_hinweis.setObjectName("Muted")
+        self._as_such_hinweis.setWordWrap(True)
+        self._as_such_hinweis.hide()
+        v.addWidget(self._as_such_hinweis)
         # Tipp-Debounce (Muster emm855): erst wenn die Finger kurz ruhen
         # wird neu gezeichnet - sonst baut jeder Buchstabe alle Karten.
         self._as_such_timer = QTimer(page)
@@ -328,6 +335,23 @@ class AssetsTab:
         suche = self.as_search.text() if hasattr(self, "as_search") else ""
         sucht = bool(str(suche).strip())
         aus = self._assets_aus()
+        # SUCHE UEBER ALLE KARTEN ZUSAMMEN (emm1252, Nutzer 04.12.2026: "ich
+        # gebe Rhea ein und es werden Hammerhead II gefunden"): erst
+        # Wortanfaenge; nur wenn KEIN Charakter so etwas besitzt, Namen, die
+        # den Text enthalten - mit Hinweis.
+        _gef1252, _modus1252 = char_assets.suche_ueber_alle(
+            {c: (e.get("orte") or {}) for c, e in chars.items()
+             if str(c) not in aus}, namen, suche)
+        _hw1252 = getattr(self, "_as_such_hinweis", None)
+        if _hw1252 is not None:
+            if _modus1252 == "teilwort" and any(_gef1252.values()):
+                _hw1252.setText(t(
+                    "No item name starts with \u201e{text}\u201c \u2013 "
+                    "showing names that contain it.").format(
+                        text=str(suche).strip()))
+                _hw1252.show()
+            else:
+                _hw1252.hide()
         karten = []
         self._as_karten = {}
         for cid, e in sorted(chars.items(),
@@ -335,8 +359,7 @@ class AssetsTab:
                              str(kv[1].get("name") or "").lower()):
             if str(cid) in aus:
                 continue
-            orte = char_assets.suche_filter(e.get("orte") or {}, namen,
-                                            suche)
+            orte = _gef1252.get(cid) or {}
             # DIE KARTE VERSCHWINDET, WENN NICHTS PASST ("dann sehe ich
             # nur noch die charakter karten die Retributions besitzen").
             # Ohne Suche bleibt jede Karte stehen, auch eine leere oder

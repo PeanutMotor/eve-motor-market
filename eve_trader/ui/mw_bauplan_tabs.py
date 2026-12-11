@@ -29,8 +29,11 @@ from .. import config, esi, hubs, industry, reprocess, store
 from ..workers import Worker
 from . import icons, theme
 from ..sprache import t
-from .mw_basis import (KEIN_DECRYPTOR, ROLLE_KOPIERNAME, NumericItem,
+from .mw_basis import (tippen_ohne_stern, KEIN_DECRYPTOR, ROLLE_KOPIERNAME, NumericItem,
                        dec_anzeige, isk, kopier_menue, ohne_mausrad)
+from .mw_basis import ROLLE_NAMENSKNOPF
+from .mw_basis import ROLLE_REST, rest_von_jobs as _rest_jobs1313
+from .mw_basis import rest_fuer_zeile as _rest_zeile1317
 
 
 from .mw_helpers import run_zustand as _mwh_run_zustand
@@ -157,7 +160,8 @@ class JobZeile(QFrame):
     Fortschritt fuellt den Hintergrund der Zeile in der Farbe der Art - keine
     eigene Balken-Zeile mehr. value()/setValue() 0..1000 wie ein Balken."""
 
-    def __init__(self, kuerzel, text, rest, farbe, parent=None, corp=False):
+    def __init__(self, kuerzel, text, rest, farbe, parent=None, corp=False,
+                 wer=None, plan=None):
         super().__init__(parent)
         self._farbe = QColor(farbe)
         self._wert = 0
@@ -188,6 +192,26 @@ class JobZeile(QFrame):
         self.name = KurzLabel(text)
         self.name.setStyleSheet("font-weight:700; background:transparent;")
         h.addWidget(self.name, 1)
+        # ZU WELCHEM BAUPLAN DER JOB GEHOERT (emm1306): nur in der Jobliste
+        # hinter einer Kachel und nur, wenn die Job-Zuordnung es weiss.
+        # Gedaempft und gekuerzt - der volle Name steht im Tooltip.
+        self.plan = None
+        if plan:
+            self.plan = QLabel()
+            self.plan.setText(self.plan.fontMetrics().elidedText(
+                str(plan), Qt.ElideRight, 240))
+            self.plan.setToolTip(str(plan))
+            self.plan.setStyleSheet(f"color:{theme.MUTED}; "
+                                    f"background:transparent;")
+            h.addWidget(self.plan)
+        # WER DEN JOB FAEHRT (emm1299): nur in der Jobliste hinter einer
+        # Kachel - auf der Charakter-Karte steht der Name schon im Kopf.
+        self.wer = None
+        if wer:
+            self.wer = QLabel(str(wer))
+            self.wer.setStyleSheet(f"color:{theme.AMBER}; font-weight:700; "
+                                   f"background:transparent;")
+            h.addWidget(self.wer)
         self.rest = QLabel(rest)
         self.rest.setStyleSheet(f"font-family:{theme.MONO}; background:transparent;")
         h.addWidget(self.rest)
@@ -215,6 +239,23 @@ class JobZeile(QFrame):
             p.drawRoundedRect(_r, 4, 4)
         p.end()
         super().paintEvent(ev)
+
+
+from PySide6.QtCore import Signal as _Signal1299            # noqa: E402
+
+
+class KlickKachel(QFrame):
+    """Kachel, die man anklicken kann (emm1299): meldet `geklickt`, wenn die
+    linke Maustaste AUF der Kachel losgelassen wird. Die Labels darin
+    nehmen keine Mausklicks an - der Klick kommt also immer hier an."""
+
+    geklickt = _Signal1299()
+
+    def mouseReleaseEvent(self, ev):
+        if (ev.button() == Qt.LeftButton
+                and self.rect().contains(ev.position().toPoint())):
+            self.geklickt.emit()
+        super().mouseReleaseEvent(ev)
 
 
 class KartenRaster(QWidget):
@@ -370,6 +411,1214 @@ class BauplanTabs:
         "3. Green dot = ESI confirms the job is finished.")
     # de_scan3: an
 
+    def _skills_fenster(self):
+        """Fenster "My skills" (emm1059): alle Bau-, Reaktions-, Science-,
+        Invention- und Reprocessing-Skills je Charakter als normale Tabelle,
+        Stufen gefaerbt (4-5 gruen, 2-3 gelb, 0-1 rot), oben der Durchschnitt
+        je Charakter. Quelle: `bau_char_skills` (Knopf "Load skills") - KEIN
+        Netz. Ein Charakter ohne geladene Skills zeigt "-", nicht 0."""
+        from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel,
+                                       QTableWidget, QTableWidgetItem,
+                                       QHeaderView)
+        from .mw_helpers import SKILL_GRUPPEN, skill_tabelle, skill_note
+        gruppen = [(t(_g), list(_ids)) for _g, _ids in SKILL_GRUPPEN]
+        try:
+            _im = industry.bp_invention_skills_map() or {}
+        except Exception as _ie:
+            self._log_exception("Skill-Fenster: Invention-Skills", str(_ie))
+            _im = {}
+        _enc = sorted({int(v["encryption"]) for v in _im.values()
+                       if isinstance(v, dict) and v.get("encryption")})
+        _sci = sorted({int(x) for v in _im.values() if isinstance(v, dict)
+                       for x in (v.get("science") or [])} - set(_enc))
+        if _enc:
+            gruppen.append((t("Invention: encryption"), _enc))
+        if _sci:
+            gruppen.append((t("Invention: datacore skills"), _sci))
+        try:
+            _chars = [(int(c["character_id"]),
+                       str(c.get("character_name") or c["character_id"]))
+                      for c in (store.list_characters() or [])]
+        except Exception as _ce:
+            self._log_exception("Skill-Fenster: Charaktere", str(_ce))
+            _chars = []
+        zeilen, schnitt = skill_tabelle(
+            [c for c, _n in _chars], self.settings.get("bau_char_skills") or {},
+            gruppen)
+        _ids = [z[1] for z in zeilen if z[0] == "skill"]
+        try:
+            namen = store.cached_names(_ids) or {}
+        except Exception:
+            namen = {}
+        # de_scan4: aus - interne Schluessel aus skill_note, nie sichtbar
+        farbe = {"gut": theme.GREEN, "mittel": theme.AMBER, "schlecht": theme.RED}
+        # de_scan4: an
+        dlg = QDialog(self._tool_parent())
+        dlg.setWindowTitle(t("My skills"))
+        dlg.resize(1180, 760)
+        lay = QVBoxLayout(dlg)
+        info = QLabel(t("Skill levels as last loaded with \u201eLoad skills\u201c. "
+                        "Green = 4\u20135, yellow = 2\u20133, red = 0\u20131. "
+                        "\u201e\u2013\u201c = no skills loaded for this character."))
+        info.setWordWrap(True)
+        info.setObjectName("Muted")
+        lay.addWidget(info)
+        # ZWEI KARTEN (emm1070, Nutzer 27.11.2026: "charaktere scrollen ohne
+        # das die Skills verschwinden, also skills und charaktere in 2 karten
+        # legen"): links die Skill-Namen, rechts die Charaktere.
+        from .mw_basis import ZweiTabellen
+
+        def _zelle(text, note=None, fett=False):
+            return {"t": text, "mitte": True, "fett": fett,
+                    "farbe": (farbe.get(note) if note in farbe
+                              else (theme.MUTED if text == "\u2013" else None))}
+        # Zeile 0: Durchschnitt je Charakter - DAS faerbt den Charakter ein.
+        _reihen = [([{"t": t("Average of all skills below"), "fett": True}],
+                    [_zelle("\u2013" if _s is None else f"{_s:.1f}",
+                            skill_note(_s), fett=True) for _s in schnitt])]
+        for z in zeilen:
+            if z[0] == "gruppe":
+                _reihen.append(([{"t": str(z[1]), "fett": True,
+                                  "farbe": theme.CYAN}],
+                                [{"t": ""} for _c in _chars]))
+                continue
+            _sid, _werte = z[1], z[2]
+            _reihen.append((
+                [{"t": str(namen.get(_sid) or f"#{_sid}"), "rolle": int(_sid)}],
+                [_zelle("\u2013" if _lv is None else str(_lv), skill_note(_lv))
+                 for _lv in _werte]))
+        zt = ZweiTabellen([t("Skill")], [n for _c, n in _chars], _reihen,
+                          sortierbar=False, parent=dlg)
+        lay.addWidget(zt.widget, 1)
+        self._skills_dlg = dlg                  # fuer die b-Suite
+        self._skills_zt = zt
+        self._skills_tbl_links = zt.links
+        self._skills_tbl = zt.rechts
+        dlg.show()
+        return dlg
+
+    def _inv_slots_gesamt(self):
+        """(Science-Slots, Anzahl Charaktere) aller Charaktere mit Inv-Haken
+        im Runplaner - dieselbe Quelle wie `_science_block` (`_chars`).
+        Ohne Haken: (freie Slots aus dem Feld oben, 0)."""
+        _max = self.settings.get("bau_char_slots") or {}
+        s = n = 0
+        for c in (self.settings.get("bau_invention_chars") or []):
+            try:
+                _m = (_max.get(str(c)) or [0, 0, 0])
+                _k = int(_m[2]) if len(_m) > 2 else 0
+            except (TypeError, ValueError):
+                continue
+            if _k > 0:
+                s += _k
+                n += 1
+        if n:
+            return s, n
+        return max(1, int(getattr(self, "_bd_inv_slots", 10) or 10)), 0
+
+    def _zusatz_aktiv(self):
+        """{tid: Vorschlag} - die Zusatzkopien, mit denen der OFFENE Plan
+        gerade rechnet (leer ohne Haken)."""
+        if not self.settings.get("bau_t1_zusatzkopien"):
+            return {}
+        return dict(getattr(self, "_bd_zusatz", None) or {})
+
+    def _zusatz_schalten(self, an):
+        """Haken "Extra T1 copies for building" (emm1123)."""
+        if self._inv_gesperrt():                         # emm1181
+            return
+        self.settings["bau_t1_zusatzkopien"] = bool(an)
+        config.save_settings_async(self.settings)
+        self._bd_zusatz = {}
+        self._bd_zusatz_laeufe = 0
+        _rb = getattr(self, "_bd_full_rebuild", None)
+        if _rb:
+            _rb()
+
+    def _auto_zusatz(self):
+        """"Auto build plan: fastest that still pays" darf den Haken "Extra
+        T1 copies for building" SETZEN, wenn es Sinn macht (emm1124, Nutzer
+        29.11.2026: "wenn wir autobuildplan fastest that stills pays
+        auswaehlen und es sinn macht soll dieser button extra t1 for
+        building anhacken duerfen"). Der Haken wird probeweise gesetzt und
+        der Plan neu gerechnet; gibt es keinen Vorschlag, geht er wieder
+        AUS. -> Anzahl Items mit Zusatzkopien."""
+        _rb = getattr(self, "_bd_full_rebuild", None)
+        if _rb is None:
+            return 0
+        self.settings["bau_t1_zusatzkopien"] = True
+        self._bd_zusatz, self._bd_zusatz_laeufe = {}, 0
+        _rb()                       # -> _zusatz_pruefen rechnet den Vorschlag
+        n = len(getattr(self, "_bd_zusatz", None) or {})
+        if n:
+            _rb()                   # ... und der Run planner wendet ihn an
+        else:
+            self.settings["bau_t1_zusatzkopien"] = False
+            self._zusatz_text({})
+        cb = getattr(self, "_bd_zusatz_cb", None)
+        try:
+            if cb is not None:
+                cb.blockSignals(True)
+                cb.setChecked(bool(n))
+                cb.blockSignals(False)
+        except RuntimeError:
+            pass
+        config.save_settings_async(self.settings)
+        return n
+
+    def _zusatz_kandidaten(self):
+        """[(tid, t1, Kopier-Sekunden je Run)]: T1-Bauteile des Plans (keine
+        Endprodukte), deren Original der Plan fuer die Invention kopiert."""
+        needs = getattr(self, "_bd_invention_needs", None) or {}
+        cps = {}
+        for info in needs.values():
+            try:
+                _t1 = int((info or {}).get("t1") or 0)
+                _c = float((info or {}).get("cpr") or 0)
+            except (TypeError, ValueError):
+                continue
+            if _t1 > 0 and _c > 0:
+                cps.setdefault(_t1, _c)
+        p2b = getattr(getattr(self, "_bd_recipes", None), "product_to_bp", None) or {}
+        aus = []
+        for j in ((getattr(self, "_bd_planer_eingabe", None) or {}).get("jobs") or []):
+            if j.get("is_end"):
+                continue
+            bp = p2b.get(int(j["tid"]))
+            if bp and int(bp[0]) in cps:
+                aus.append((int(j["tid"]), int(bp[0]), cps[int(bp[0])]))
+        return aus
+
+    def _zusatz_pruefen(self):
+        """Nach Run planner UND Science-Block: den Vorschlag neu rechnen. Hat
+        er sich geaendert, wird EINMAL neu aufgebaut (hoechstens zweimal
+        hintereinander - sonst bleibt der letzte Stand)."""
+        from .mw_helpers import zusatzkopien_vorschlag
+        neu = {}
+        if self.settings.get("bau_t1_zusatzkopien"):
+            try:
+                neu = zusatzkopien_vorschlag(
+                    getattr(self, "_bd_planer_eingabe", None),
+                    getattr(self, "_bd_forschung_eingabe", None),
+                    self._zusatz_kandidaten())
+            except Exception as _zk_e:
+                self._log_exception("Extra T1 copies", str(_zk_e))
+                neu = {}
+        alt = getattr(self, "_bd_zusatz", None) or {}
+        kurz = lambda d: {int(a): (int(b["k"]), int(b["runs"])) for a, b in d.items()}
+        self._zusatz_text(neu)
+        if kurz(neu) == kurz(alt):
+            self._bd_zusatz_laeufe = 0
+            return False
+        if int(getattr(self, "_bd_zusatz_laeufe", 0) or 0) >= 2:
+            return False
+        self._bd_zusatz_laeufe = int(getattr(self, "_bd_zusatz_laeufe", 0) or 0) + 1
+        self._bd_zusatz = neu
+        _rb = getattr(self, "_bd_full_rebuild", None)
+        if _rb:
+            QTimer.singleShot(0, lambda: _rb())
+        return True
+
+    def _zusatz_text(self, zus):
+        """Zeile unter dem Haken: was geplant ist - oder dass nichts lohnt."""
+        lbl = getattr(self, "_bd_zusatz_lbl", None)
+        if lbl is None:
+            return
+        try:
+            if not self.settings.get("bau_t1_zusatzkopien"):
+                lbl.hide()
+                return
+            if not zus:
+                lbl.setText(t("No extra copies: they would not shorten this "
+                              "plan."))
+            else:
+                _v = max(float(z["vorher"]) for z in zus.values())
+                _n = min(float(z["nachher"]) for z in zus.values())
+                lbl.setText(t("{n} item(s) get extra copies \u2013 plan "
+                              "{vor} \u2192 {nach}. See \u201eCopying\u201c in "
+                              "the Run planner.").format(
+                                  n=len(zus), vor=self._fmt_dur(_v),
+                                  nach=self._fmt_dur(_n)))
+            lbl.show()
+        except RuntimeError:
+            pass
+
+    def _inv_feld_auf(self, slots):
+        """Das Feld "Free science slots" auf die Science-Slots der
+        Charaktere ANHEBEN (emm1122, Nutzer 29.11.2026: "macht der Bauplan
+        bitte so dass ich im invention moeglichst schnell und moeglichst
+        gleichzeitig mit allen fertig bin, also maximale Slot ausbeute").
+        Das Feld (Vorgabe 10) ist das rechte Ende JEDES Reglers - es
+        deckelte "Auto-distribute" bei 10 Jobs je Blaupause, auch wenn
+        die Charaktere mit Inv-Haken zusammen 60 Slots haben. Gesenkt wird
+        es nie. -> True, wenn angehoben."""
+        try:
+            slots = int(slots or 0)
+        except (TypeError, ValueError):
+            return False
+        if slots <= int(getattr(self, "_bd_inv_slots", 10) or 10):
+            return False
+        self._bd_inv_slots = slots
+        sp = getattr(self, "_inv_slots", None)
+        try:
+            if sp is not None:
+                if sp.maximum() < slots:
+                    sp.setMaximum(slots)
+                sp.setValue(slots)             # -> _slots_neu (Regler-Enden)
+        except RuntimeError:                   # Feld eines alten Fensters
+            pass
+        return True
+
+    def _inv_auto_verteilen(self):
+        """Knopf "Auto-distribute invention jobs" (emm1055): stellt die
+        Regler ALLER Invention-Karten so, dass die Science-Slots der
+        Charaktere mit Inv-Haken sinnvoll verteilt sind
+        (`mw_helpers.inv_jobs_verteilen`). Aendert NUR die Regler (wie
+        kopiert/erfunden wird) - keine Mengen, keine Kosten.
+        -> {bp: Jobs gleichzeitig}."""
+        # (emm1191) im eingefrorenen Plan wieder erlaubt: verteilt nur Jobs.
+        from .mw_helpers import inv_jobs_verteilen
+        needs = getattr(self, "_bd_invention_needs", None) or {}
+        sw = getattr(self, "_bd_inv_split_w", None) or {}
+        # ERST DIE SLOTS, DANN DIE REGLER-ENDEN (emm1122): die Slots der
+        # Charaktere mit Inv-Haken duerfen nicht am Feld oben haengen
+        # bleiben - jeder Regler reicht bis min(Slots, Versuche).
+        slots, n_chars = self._inv_slots_gesamt()
+        if n_chars:
+            self._inv_feld_auf(slots)
+        auftr = []
+        for bp, w in sw.items():
+            info = needs.get(int(bp)) or {}
+            att = int(info.get("attempts") or 0)
+            if att <= 0 or not w.get("slider"):
+                continue
+            _ende1122 = max(1, min(int(slots or 1), att))
+            if w["slider"].maximum() < _ende1122:
+                w["slider"].blockSignals(True)
+                w["slider"].setMaximum(_ende1122)
+                w["slider"].blockSignals(False)
+            auftr.append((int(bp), att, float(info.get("ipa") or 0),
+                          int(w["slider"].maximum())))
+        # NACH FRIST FUER COPYING + INVENTION ZUSAMMEN (emm1232, ersetzt die
+        # Regel je Blaupause aus emm1193): beide Stufen teilen sich die
+        # Science-Slots - zusammen muessen sie 12 h fertig sein, bevor die
+        # Endprodukte starten koennen. So wenige Jobs wie moeglich, nie mehr
+        # als es Slots gibt; reicht es nicht, so nah wie moeglich. Die Dauer
+        # rechnet der RUN PLANNER selbst (sein Science-Block mit der
+        # jeweiligen Verteilung) - keine zweite Rechnung. Ohne Frist (Run
+        # planner noch nicht gerechnet): wie bisher so schnell wie moeglich.
+        from .mw_helpers import (inv_jobs_frist_gesamt as _ijg1232,
+                                 SCIENCE_VORLAUF_S as _vor1232)
+
+        def _dauer1232(_p):
+            _alt = dict(getattr(self, "_bd_inv_split", None) or {})
+            _neu1232 = dict(_alt)
+            _neu1232.update({int(_b): int(_k) for _b, _k in _p.items()})
+            self._bd_inv_split = _neu1232
+            try:
+                self._bd_science_dauer = {}
+                self._science_block_auffrischen()
+                _d = getattr(self, "_bd_science_dauer", None) or {}
+                if not _d.get("inv"):
+                    return None          # kein Science-Block (Run planner zu)
+                return float(_d.get("copy") or 0) + float(_d.get("inv") or 0)
+            finally:
+                self._bd_inv_split = _alt
+        _frist1193 = float(getattr(self, "_bd_vor_enden_s", 0) or 0)
+        _ziel1232 = _frist1193 - float(_vor1232)
+        _erreicht1232, _sek1232 = False, None
+        plan = None
+        if _frist1193 > 0 and _ziel1232 > 0:
+            try:
+                plan, _erreicht1232, _sek1232 = _ijg1232(
+                    auftr, slots, _ziel1232, _dauer1232)
+            except Exception as _e1232:
+                self._log_exception("Invention: distribute by deadline",
+                                    str(_e1232))
+                plan = None
+        _nach_frist1193 = plan is not None
+        if plan is None:
+            plan = inv_jobs_verteilen(auftr, slots)
+        self._bd_inv_frist_stand = {"frist": _frist1193, "ziel": _ziel1232,
+                                    "nach_frist": _nach_frist1193,
+                                    "erreicht": bool(_erreicht1232),
+                                    "sek": _sek1232}                # b-Suite
+        for bp, k in plan.items():
+            _s = sw[bp]["slider"]
+            if _s.value() != int(k):
+                _s.setValue(int(k))            # -> _regler_zieht (merkt, fuellt)
+        if _nach_frist1193:
+            # Die Suche hat den Science-Block mit Probe-Verteilungen
+            # gezeichnet - jetzt mit der gewaehlten (emm1232).
+            try:
+                for bp, k in plan.items():
+                    self._bd_inv_split[int(bp)] = int(k)
+                self._science_block_auffrischen()
+            except Exception as _e1232b:
+                self._log_exception("Invention: science block after "
+                                    "distribute", str(_e1232b))
+        lbl = getattr(self, "_bd_inv_alle_lbl", None)
+        if lbl is not None:
+            try:
+                # NUTZER (27.11.2026): "vielleicht sollte erwaehnt werden: hast
+                # du alle Copy chars eingestellt im Runplaner?"
+                if n_chars:
+                    lbl.setText(t(
+                        "{j} invention job(s) spread over {s} science slots of "
+                        "{c} character(s). Only characters with the Inv tick in "
+                        "the Run planner count \u2013 have you ticked Inv and "
+                        "Copy for all of them there?").format(
+                            j=sum((sw[b]["slider"].value() for b in plan)),
+                            s=slots, c=n_chars))
+                else:
+                    lbl.setText(t(
+                        "No character has the Inv tick in the Run planner \u2013 "
+                        "spread over the {s} free science slots from the field "
+                        "above. Tick Inv and Copy for your characters in the "
+                        "Run planner, then press again.").format(s=slots))
+                # (emm1232) WONACH VERTEILT WURDE - eine Zeile dazu.
+                if _nach_frist1193 and _erreicht1232:
+                    lbl.setText(lbl.text() + "\n" + t(
+                        "As few jobs as possible: copying + invention "
+                        "together take {ci} and are done at least 12 h "
+                        "before the end products can start (in {d}).").format(
+                            ci=self._fmt_dur(int(_sek1232 or 0)),
+                            d=self._fmt_dur(int(_frist1193))))
+                elif _nach_frist1193:
+                    lbl.setText(lbl.text() + "\n" + t(
+                        "Not enough science slots: copying + invention "
+                        "together take {ci}, the end products could start "
+                        "in {d} \u2013 spread as close to that as your slots "
+                        "allow.").format(
+                            ci=self._fmt_dur(int(_sek1232 or 0)),
+                            d=self._fmt_dur(int(_frist1193))))
+                lbl.show()
+            except RuntimeError:
+                pass
+        return plan
+
+    def _auto_bauplan_waehlen(self, index):
+        """Auswahl im Dropdown "Auto build plan" (emm1061): das Ziel des
+        Eintrags ausfuehren und das Dropdown zuruecksetzen - es zeigt keinen
+        Zustand, es loest aus (wie das Auto-Decryptor-Dropdown)."""
+        wahl = getattr(self, "_bd_auto_plan_cb", None)
+        ziel = None
+        try:
+            ziel = wahl.itemData(int(index)) if wahl is not None else None
+        except (RuntimeError, TypeError, ValueError):
+            ziel = None
+        if not ziel:
+            return None
+        # DIE AUSWAHL BLEIBT STEHEN (emm1065, Nutzer 27.11.2026: "lass dann
+        # im auto build dropdown anzeigen welches man gewaehlt hat, ebenso im
+        # auto decryptor dropdown") - ERSETZT das Zurueckspringen aus
+        # emm1060/1061. Gemerkt am Plan (`auto_wahl`), wie die Checkliste.
+        # Eingefroren (None) aendert nichts -> die alte Anzeige kommt zurueck.
+        # LADEFENSTER (emm1196, Nutzer 02.12.2026: "ich wuensche mir ein
+        # kleines popup ladefenster wenn ich Auto-Buildplan druecke"). Der
+        # Lauf rechnet den Plan viele Male durch und blockiert das Fenster -
+        # ohne Hinweis stand im Titel nur "Keine Rueckmeldung".
+        self._auto_lade_auf()
+        try:
+            erg = self._auto_bauplan(str(ziel))
+        finally:
+            self._auto_lade_zu()
+        if erg is not None:
+            self._auto_wahl_merken("plan", str(ziel))
+            self._auto_wahl_merken("dec", str(erg.get("dec_ziel") or "profit"))
+        self._auto_wahl_zeigen()
+        return erg
+
+    # ------------------------------------------------------------------
+    # LADEFENSTER FUER "AUTO BUILD PLAN" (emm1196). Der Lauf bleibt im
+    # Hauptfaden (er schaltet echte Haken um) - deshalb wird das Fenster
+    # EINMAL gezeichnet und danach je Schritt nur neu GEMALT (`repaint`),
+    # ohne die Ereignisschleife laufen zu lassen: ein dazwischenfunkender
+    # ESI-Takt wuerde den Plan mitten im Umschalten neu aufbauen.
+    def _auto_lade_auf(self):
+        from PySide6.QtCore import QEventLoop
+        from PySide6.QtWidgets import QApplication, QDialog
+        self._auto_lade_zu()
+        try:
+            dlg = QDialog(getattr(self, "_bd_dialog", None) or self)
+            dlg.setWindowTitle(t("Auto build plan"))
+            dlg.setWindowFlags(Qt.Dialog | Qt.CustomizeWindowHint
+                               | Qt.WindowTitleHint)
+            dlg.setModal(True)
+            lay = QVBoxLayout(dlg)
+            lay.setContentsMargins(22, 18, 22, 18)
+            lay.setSpacing(8)
+            kopf = QLabel(t("Auto build plan is calculating \u2026"))
+            kopf.setStyleSheet(f"color:{theme.AMBER}; font-weight:700; "
+                               f"font-size:{theme.FS_BASE}px;")
+            lbl = QLabel(t("This can take a minute. The window does not "
+                           "respond until it is done."))
+            lbl.setWordWrap(True)
+            schritt = QLabel("")
+            schritt.setStyleSheet(f"color:{theme.MUTED};")
+            for _w in (kopf, lbl, schritt):
+                lay.addWidget(_w)
+            dlg.setMinimumWidth(380)
+            self._bd_auto_lade = {"dlg": dlg, "schritt": schritt, "texte": []}
+            dlg.show()
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            dlg.repaint()
+        except Exception as _e1196:
+            self._bd_auto_lade = None
+            self._log_exception("Auto build plan: loading window", str(_e1196))
+
+    def _auto_lade_schritt(self, text):
+        """Schritt-Zeile setzen und SOFORT malen (keine Ereignisschleife)."""
+        st = getattr(self, "_bd_auto_lade", None)
+        if not st:
+            return
+        try:
+            st["texte"].append(str(text))
+            st["schritt"].setText(str(text))
+            st["schritt"].repaint()
+            st["dlg"].repaint()
+        except RuntimeError:
+            pass
+
+    def _auto_lade_ausklang(self):
+        """AUFGESTAUTE ARBEIT LAEUFT UNTER DEM LADEFENSTER, NICHT IM
+        ERGEBNISFENSTER (emm1206, Nutzer 03.12.2026, Bildschirmfoto: das
+        Ergebnisfenster stand WEISS da, das Hauptfenster zeigte noch die
+        Zahlen von vor dem Lauf).
+
+        GEMESSEN an seinem Schrittprotokoll ("All 4 Mainfaction Ships",
+        most profit): der Lauf blockiert die Ereignisschleife
+        gut 2 Minuten; danach liefen noch sieben Neuberechnungen (je 7-14 s)
+        und ein ESI-Abruf. Ein frisch gezeigtes Fenster wird erst gemalt,
+        wenn die Schleife bei seinem ersten Malauftrag ankommt - alles, was
+        sich waehrenddessen angestaut hat (abgelaufene Zeitgeber, der
+        5-Minuten-Takt), ist vorher dran. So lange war es weiss.
+        NICHT NACHGESTELLT: im Testplan staut sich nichts an (0
+        Neuberechnungen in 3 s offener Schleife) - WER bei ihm die sieben
+        Laeufe ausloest, sagt ab jetzt die Protokollzeile "plan rebuild
+        #n ... by <Ausloeser>".
+
+        Deshalb: letzte Zeile ins (schon gemalte) Ladefenster, die Schleife
+        EINMAL leerlaufen lassen (ohne Eingaben), Ladefenster zu - erst dann
+        oeffnet das Ergebnis. Die Schalter des Laufs sind hier alle gesetzt
+        und der Plan gespeichert; ein dazwischenfunkender ESI-Takt kann
+        nichts mehr mitten im Umschalten treffen (der Grund, warum der Lauf
+        selbst die Schleife nicht dreht, emm1196). -> True, wenn geleert."""
+        if not getattr(self, "_bd_auto_lade", None):
+            return False                  # ohne Ladefenster (direkter Aufruf)
+        from PySide6.QtCore import QEventLoop
+        from PySide6.QtWidgets import QApplication
+        self._auto_lade_schritt(t("Finishing up \u2026"))
+        self._log_step("auto build plan: switches done, draining queued work")
+        try:
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+        except Exception as _e1206:
+            self._log_exception("Auto build plan: finishing up", str(_e1206))
+        self._log_step("auto build plan: opening the result window")
+        self._auto_lade_zu()
+        return True
+
+    def _auto_lade_zu(self):
+        st = getattr(self, "_bd_auto_lade", None)
+        self._bd_auto_lade = None
+        if not st:
+            return
+        self._bd_auto_lade_zuletzt = list(st.get("texte") or [])     # b-Suite
+        try:
+            st["dlg"].close()
+            st["dlg"].deleteLater()
+        except RuntimeError:
+            pass
+
+    def _auto_wahl_merken(self, art, ziel):
+        """Welches Ziel zuletzt gewaehlt wurde ("plan" = Auto build plan,
+        "dec" = Auto-Decryptor) - NUR am offenen Fenster.
+
+        (emm1085, Nutzer 27.11.2026: "nach Wiederoeffnen des Plans ist die
+        Warnung wieder da"). Bis dahin schrieb diese Stelle die Auswahl
+        SOFORT in den gespeicherten Plan - die Decryptoren und die
+        Fertigungstiefe, die dazu gehoeren, aber erst "Save build plan".
+        Nachgestellt: ohne Speichern stand nach dem Wiederoeffnen "fastest
+        that still pays" im Dropdown, waehrend der Plan wieder der alte
+        war. Jetzt geht die Auswahl nur noch MIT dem Plan auf die Platte
+        (`_save_plan` schreibt `auto_wahl`), und Auto build plan speichert
+        einen schon gespeicherten Plan selbst (`_auto_plan_sichern`)."""
+        w = dict(getattr(self, "_bd_auto_wahl", None) or {})
+        if w.get(art) == ziel:
+            return
+        w[art] = ziel
+        self._bd_auto_wahl = w
+
+    def _auto_plan_sichern(self):
+        """Nach Auto build plan: ein SCHON gespeicherter, nicht
+        eingefrorener Plan wird ohne Rueckfrage in sich selbst
+        zurueckgeschrieben (Nutzer-Entscheid 27.11.2026: "Ja, selbst
+        speichern"). Ein neuer, nie gespeicherter Plan bleibt ungespeichert
+        - dort gibt es nichts, das beim Wiederoeffnen zurueckspringen
+        koennte. -> True, wenn gespeichert wurde."""
+        if getattr(self, "_bd_open_plan_id", None) is None:
+            return False
+        if getattr(self, "_bd_frozen", None):
+            return False
+        fn = getattr(self, "_bd_plan_still_speichern", None)
+        if fn is None:
+            return False
+        try:
+            return bool(fn())
+        except Exception as e:
+            self._log_exception("Auto build plan: save", str(e))
+            return False
+
+    def _hub_wahl_sichern(self):
+        """HUB-WAHL GEHOERT SOFORT IN DEN PLAN (emm1131, Nutzer 29.11.2026:
+        "multihubs und die ausgewaehlten hubs werden bei schliessen des
+        Plans nicht mitgespeichert, ich muss es immer wieder auswaehlen").
+        Gemessen: sein Plan trug `buy_hub_a` None - gespeichert wurde nur
+        beim Knopf "Save build plan". Jetzt schreibt jede Aenderung an
+        "Sell in", "Buy from" A/B/C und am Multi-Hub-Haken einen SCHON
+        gespeicherten, nicht eingefrorenen Plan still in sich selbst
+        zurueck - derselbe Weg wie nach Auto build plan. -> bool
+
+        EINGEFRORENER PLAN (emm1300, Nutzer 07.12.2026, Bild eines
+        eingefrorenen Buendels "Plan frozen ... profit live": "in einem
+        Bauplan wird der Sell Ort unter Details nicht gespeichert nach
+        schliessen des Plans, bitte anpassen"). Der stille Speicherweg
+        fasst einen eingefrorenen Plan bewusst nicht an (er schriebe den
+        ganzen Plan neu) - damit ging dort auch "Sell in" verloren. Der
+        Verkauf eines eingefrorenen Plans ist aber LIVE; sein Verkaufsort
+        wird deshalb gezielt gemerkt (`_verkaufsort_sichern`), der
+        Schnappschuss bleibt unberuehrt."""
+        if getattr(self, "_bd_frozen", None):
+            return self._verkaufsort_sichern()
+        return self._auto_plan_sichern()
+
+    def _verkaufsort_sichern(self):
+        """NUR den Verkaufsort ("Sell in") in den GEOEFFNETEN gespeicherten
+        Plan schreiben (emm1300) - fuer eingefrorene Plaene. Geschrieben
+        werden genau zwei Felder: `sell_hub` und `sell_hub_price` (der Preis
+        gehoert zum Ort; nach einem Wechsel ist er leer und wird beim
+        Oeffnen neu geholt). Alles andere am Plan - Schnappschuss,
+        Einkauf, Verkaufscharakter - bleibt, wie es ist.
+        -> True, wenn etwas geschrieben wurde."""
+        _pid = getattr(self, "_bd_open_plan_id", None)
+        if _pid is None:
+            return False
+        for _p in (self.settings.get("bau_saved_plans") or []):
+            if _p.get("id") != _pid:
+                continue
+            _neu = {"sell_hub": getattr(self, "_bd_sell_hub", None),
+                    "sell_hub_price": getattr(self, "_bd_hub_sell_price", None)}
+            if all(_p.get(_k) == _v for _k, _v in _neu.items()):
+                return False
+            _p.update(_neu)
+            config.save_settings_async(self.settings)
+            return True
+        return False
+
+    def _verkaufspreis_nachladen(self, dlg, type_id):
+        """BEIM OEFFNEN DEN PREIS AM VERKAUFSORT HOLEN (emm1305, Befund der
+        Durchsicht 07.12.2026, im Code nachgelesen): der Verkaufsort wird
+        mit dem Plan gemerkt, sein PREIS aber nur beim Umschalten geholt -
+        `_fetch_hub_sell_price` hatte genau EINEN Aufrufer, das Dropdown.
+        Ein wieder geoeffneter Plan zeigte "Sell in: <anderer Ort>",
+        rechnete den Verkauf aber mit dem Preis des GESCANNTEN Hubs und den
+        Gebuehren des anderen Orts (beim Buendel immer, beim Einzelplan mit
+        dem alten gespeicherten Preis). Jetzt holt jedes Oeffnen den Preis,
+        wenn der Verkaufsort ein anderer als der gescannte Hub ist - derselbe
+        Abruf wie beim Umschalten. Ist es der gescannte Hub, passiert
+        nichts (`nur_fremd`). -> True, wenn ein Abruf gestartet wurde."""
+        if getattr(self, "_bd_dialog", None) is not dlg:
+            return False                 # das Fenster ist schon ein anderes
+        try:
+            return self._fetch_hub_sell_price(type_id, nur_fremd=True) is not False
+        except Exception as _e1305:
+            self._log_exception("Sell price at the chosen hub (on open)",
+                                str(_e1305))
+            return False
+
+    def _sched_namen_kopieren(self, item):
+        """KLICK AUF DEN NAMEN einer Run-planner-Zeile (emm1304): der an der
+        Zeile hinterlegte Name (`ROLLE_KOPIERNAME` - Blaupause, Reaction
+        Formula oder Erz) geht in die Zwischenablage, und die Job-Zuordnung
+        wird gemerkt wie bei jedem anderen Kopierweg (emm402 - genau das
+        fehlte dem alten Namens-Klick, deshalb flog er in emm401 raus).
+        -> True, wenn kopiert wurde."""
+        try:
+            _nm = item.data(0, ROLLE_KOPIERNAME) if item is not None else None
+        except RuntimeError:
+            return False
+        if not _nm:
+            return False
+        self._copy_bp_name_value(str(_nm))
+        self._runplan_klick_bei_kopie([item])
+        return True
+
+    def _sched_rest_breite(self, tbl):
+        """Die Spalte "Time" des Run planners so breit, dass neben der Zeit
+        die Restzeit samt Balken Platz hat (emm1313) - nur wenn dort
+        wirklich eine Restzeit steht."""
+        try:
+            if tbl.columnCount() > 3 and tbl.columnWidth(3) < 330:
+                tbl.setColumnWidth(3, 330)
+        except RuntimeError:
+            pass
+
+    def _baum_zweig_klappen(self, item, auf):
+        """EINE Zeile eines Baums mit ALLEM darunter auf- oder zuklappen
+        (emm1302, Nutzer 07.12.2026, Run planner: "per rechtsklick auf ein
+        uebertitel im Runplaner wie 'End Products' moechte ich gerne die
+        auswahl bekommen 'ausklappen' es gibt bereits den button expand all,
+        aber mit rechtsklick moechte ich bestimmte kategorien aufklappen
+        koennen"). Die Zeile zuerst, dann ihre Unterzeilen - der Baum meldet
+        jedes Auf-/Zuklappen selbst weiter (Klapp-Gedaechtnis des Run
+        planners). Zeilen ohne Unterzeilen bleiben, wie sie sind.
+
+        BEIM AUFKLAPPEN BLEIBEN DIE JOB-ZEILEN ZU (emm1306, Nutzer
+        08.12.2026 mit zwei Bildern: "Wenn ich rechtsklick expand mache im
+        runplaner will ich dass es wie Bild 1 aussieht nicht wie Bild 2 das
+        ist mir dann zuviel ausgeklappt" - Bild 2 zeigte unter jedem Job
+        seine Materialien). Aufgeklappt werden Stufe und Charaktere; eine
+        Job-Zeile (sie traegt `ROLLE_KOPIERNAME`) bleibt, wie sie ist. Wer
+        die Materialien EINES Jobs sehen will, klappt ihn selbst auf - oder
+        waehlt "Expand" direkt auf dieser Zeile. "Collapse" klappt weiter
+        alles zu (datiert: ersetzt "mit ALLEM darunter" aus emm1302)."""
+        if item is None:
+            return
+        try:
+            _stapel = [item]
+            while _stapel:
+                _x = _stapel.pop()
+                if _x.childCount() < 1:
+                    continue
+                if (auf and _x is not item
+                        and _x.data(0, ROLLE_KOPIERNAME) is not None):
+                    continue
+                _x.setExpanded(bool(auf))
+                for _i in range(_x.childCount()):
+                    _stapel.append(_x.child(_i))
+        except RuntimeError:
+            # (emm1305) der Run planner wurde neu aufgebaut, waehrend das
+            # Rechtsklick-Menue offen war - die Zeile gibt es nicht mehr.
+            pass
+
+    def _auto_wahl_zeigen(self):
+        """Beide Auto-Dropdowns auf die gemerkte Auswahl stellen (ohne
+        Auswahl: Platzhalter). Loest nichts aus - `activated` kommt nur vom
+        Nutzer."""
+        w = getattr(self, "_bd_auto_wahl", None) or {}
+        for art, attr in (("plan", "_bd_auto_plan_cb"), ("dec", "_bd_inv_auto_cb")):
+            cb = getattr(self, attr, None)
+            if cb is None:
+                continue
+            try:
+                cb.setCurrentIndex(cb.findData(w.get(art)) if w.get(art) else -1)
+            except RuntimeError:
+                pass                      # Fenster/Seitenleiste schon weg
+
+    def _auto_bauplan_melden(self, text, erg=None):
+        """Das Ergebnis von "Auto build plan" zeigen (eigene Methode, damit
+        die b-Suite kein modales Fenster bekommt). Mit `erg` das geordnete
+        Ergebnisfenster (emm1063), ohne (eingefroren) eine kurze Meldung."""
+        if erg:
+            self._auto_bauplan_fenster(erg).exec()
+            return
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(getattr(self, "_bd_dialog", None) or self,
+                                t("Auto build plan"), text)
+
+    def _auto_bauplan_fenster(self, erg):
+        """ERGEBNISFENSTER von "Auto build plan" (emm1063, Nutzer 27.11.2026,
+        Screenshot der Textmeldung: "ich finde es gut das es kommt aber es ist
+        nicht uebersichtlich genug, arbeite auch mit farben und ordne alles
+        schoener an"). Von oben nach unten: Ziel, gewaehlte Stufe, TABELLE
+        aller Stufen (normale Tabelle wie der Rest von MoMa; die gewaehlte
+        Zeile amber mit Haken, Gewinn gruen/rot, Marge gruen ab der
+        Ziel-Marge, sonst amber), was umgeschaltet wurde (gruene Haken), drei
+        Kacheln "jetzt", Fusszeile "nicht angefasst". Farben als TEXTFARBE
+        (setBackground wirkt in MoMas Tabellen nicht). -> QDialog (nicht
+        gezeigt - `_auto_bauplan_melden` ruft exec)."""
+        from PySide6.QtWidgets import QDialog as _QD, QHeaderView as _QHV
+        from PySide6.QtWidgets import QAbstractItemView as _QAV
+        from PySide6.QtGui import QFont as _QF
+        schnell = (erg.get("ziel") == "zeit")
+        grenze = float(erg.get("grenze") or 0)
+        tiefe = erg.get("tiefe")
+        _namen = {k: t(l) for k, l, _k, _tp in self._DEPTH_LEVELS}
+        dlg = _QD(getattr(self, "_bd_dialog", None) or self)
+        dlg.setWindowTitle(t("Auto build plan"))
+        dlg.setMinimumWidth(820)        # emm1231: fuenfte Spalte, vierte Kachel
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(18, 16, 18, 14)
+        v.setSpacing(10)
+        kopf = QLabel((t("Fastest way that still pays (margin at least {g} %)")
+                       .format(g=f"{grenze:g}")) if schnell else t("Most profit"))
+        kopf.setStyleSheet(f"color:{theme.AMBER}; font-size:19px; font-weight:700;")
+        v.addWidget(kopf)
+        if tiefe is None:
+            _st = t("No sell price \u2013 the production depth was not changed.")
+            _stf = theme.AMBER
+        else:
+            _st = t("Production depth set to: {name}").format(
+                name=_namen.get(tiefe, tiefe))
+            _stf = theme.TEXT
+        stufe = QLabel(_st)
+        stufe.setStyleSheet(f"color:{_stf}; font-size:15px; font-weight:600;")
+        v.addWidget(stufe)
+        if schnell and erg.get("grund") == "none" and tiefe is not None:
+            warn = QLabel("\u26a0 " + t(
+                "No depth reaches your target margin of {g} % \u2013 the most "
+                "profitable one was taken.").format(g=f"{grenze:g}"))
+            warn.setWordWrap(True)
+            warn.setStyleSheet(f"color:{theme.AMBER};")
+            v.addWidget(warn)
+        # ---- Tabelle aller Stufen ----
+        lagen = list(erg.get("lagen") or [])
+        # FUENFTE SPALTE ISK/h (emm1231): Gewinn je Stunde Bauzeit - was
+        # "most profit" und "fastest" wirklich unterscheidet.
+        from .mw_helpers import isk_je_stunde as _ijs1231
+        tbl = QTableWidget(len(lagen), 5)
+        tbl.setHorizontalHeaderLabels([t("Production depth"), t("Profit"),
+                                       t("Margin"), t("Build time"),
+                                       t("ISK/h")])
+        tbl.verticalHeader().setVisible(False)
+        tbl.setEditTriggers(_QAV.NoEditTriggers)
+        tbl.setSelectionMode(_QAV.NoSelection)
+        tbl.setFocusPolicy(Qt.NoFocus)
+        _fett = _QF(tbl.font())
+        _fett.setBold(True)
+        for r, (key, gew, mar, sek) in enumerate(lagen):
+            gewaehlt = (key == tiefe)
+            _std1231 = _ijs1231(gew, sek)
+            _std_zelle1231 = (("\u2013", theme.MUTED) if _std1231 is None else
+                              (isk(_std1231),
+                               theme.GREEN if _std1231 > 0 else theme.RED))
+            if gew is None or mar is None:
+                zellen = [(_namen.get(key, key), None), ("\u2013", theme.MUTED),
+                          ("\u2013", theme.MUTED),
+                          (self._fmt_dur(sek), None), _std_zelle1231]
+            else:
+                zellen = [
+                    (_namen.get(key, key), None),
+                    (isk(gew), theme.GREEN if float(gew) > 0 else theme.RED),
+                    (f"{float(mar):.1f} %",
+                     theme.RED if float(mar) < 0 else
+                     (theme.GREEN if float(mar) >= grenze else theme.AMBER)),
+                    (self._fmt_dur(sek), None), _std_zelle1231]
+            for c, (txt, farbe) in enumerate(zellen):
+                if c == 0 and gewaehlt:
+                    txt = "\u2713 " + txt
+                    farbe = theme.AMBER
+                it = QTableWidgetItem(txt)
+                if c:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if farbe:
+                    it.setForeground(QColor(farbe))
+                if gewaehlt:
+                    it.setFont(_fett)
+                tbl.setItem(r, c, it)
+        hh = tbl.horizontalHeader()
+        hh.setSectionResizeMode(0, _QHV.Stretch)
+        for c in (1, 2, 3, 4):
+            hh.setSectionResizeMode(c, _QHV.ResizeToContents)
+        tbl.resizeRowsToContents()
+        tbl.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tbl.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tbl.setFixedHeight(hh.sizeHint().height() + 4
+                           + sum(tbl.rowHeight(r) for r in range(len(lagen))))
+        kopier_menue(tbl)
+        v.addWidget(tbl)
+        # ---- was umgeschaltet wurde ----
+        _haken = f"<span style='color:{theme.GREEN}; font-weight:700;'>\u2713</span>&nbsp; "
+        _zeilen = [
+            t("Compressed ore: on \u00b7 Unrefined reactions: off"),
+            self._auto_dec_text(schnell, erg.get("dec_ziel") or "profit"),
+            t("Invention jobs: spread over your science slots")]
+        import html as _html
+        schalter = QLabel("<br>".join(_haken + _html.escape(z) for z in _zeilen))
+        schalter.setTextFormat(Qt.RichText)
+        schalter.setWordWrap(True)
+        v.addWidget(schalter)
+        # ---- jetzt: drei Kacheln ----
+        jetzt = erg.get("now") or (None, None, None, 0)
+        kacheln = QHBoxLayout()
+        kacheln.setSpacing(10)
+        werte = {}
+        for kn, titel, wert, farbe in (
+                ("gewinn", t("Profit"),
+                 isk(jetzt[1]) if jetzt[1] is not None else "\u2013",
+                 theme.MUTED if jetzt[1] is None else
+                 (theme.GREEN if float(jetzt[1]) > 0 else theme.RED)),
+                ("marge", t("Margin"),
+                 f"{float(jetzt[2]):.1f} %" if jetzt[2] is not None else "\u2013",
+                 theme.MUTED if jetzt[2] is None else
+                 (theme.RED if float(jetzt[2]) < 0 else
+                  (theme.GREEN if float(jetzt[2]) >= grenze else theme.AMBER))),
+                ("zeit", t("Build time"), self._fmt_dur(jetzt[3]), theme.CYAN),
+                ("stunde", t("ISK/h"),
+                 isk(_ijs1231(jetzt[1], jetzt[3]))
+                 if _ijs1231(jetzt[1], jetzt[3]) is not None else "\u2013",
+                 theme.MUTED if _ijs1231(jetzt[1], jetzt[3]) is None else
+                 (theme.GREEN if _ijs1231(jetzt[1], jetzt[3]) > 0
+                  else theme.RED))):
+            box = QFrame()
+            box.setStyleSheet(
+                f"QFrame{{border:1px solid {theme.BORDER}; "
+                f"border-radius:{theme.RAD}; background:{theme.PANEL2};}}"
+                "QLabel{border:none; background:transparent;}")
+            bv = QVBoxLayout(box)
+            bv.setContentsMargins(12, 8, 12, 8)
+            bv.setSpacing(2)
+            tl = QLabel(titel)
+            tl.setStyleSheet(f"color:{theme.MUTED};")
+            wl = QLabel(wert)
+            wl.setStyleSheet(f"color:{farbe}; font-size:19px; font-weight:700;")
+            bv.addWidget(tl)
+            bv.addWidget(wl)
+            kacheln.addWidget(box, 1)
+            werte[kn] = wl
+        v.addLayout(kacheln)
+        fuss = QLabel(t("Not touched: characters and their ticks, quantities, "
+                        "structures, freight."))
+        fuss.setWordWrap(True)
+        fuss.setStyleSheet(f"color:{theme.MUTED};")
+        v.addWidget(fuss)
+        if (erg or {}).get("gesichert"):
+            sich = QLabel("\u2713  " + t("Saved into this build plan."))
+            sich.setStyleSheet(f"color:{theme.GREEN};")
+            v.addWidget(sich)
+            self._bd_auto_plan_sich_lbl = sich
+        knopf_zeile = QHBoxLayout()
+        knopf_zeile.addStretch(1)
+        zu = QPushButton(t("OK"))
+        zu.setMinimumHeight(32)
+        zu.setMinimumWidth(90)
+        zu.setDefault(True)
+        zu.clicked.connect(lambda: dlg.accept())
+        knopf_zeile.addWidget(zu)
+        v.addLayout(knopf_zeile)
+        self._bd_auto_plan_dlg = dlg                 # b-Suite
+        self._bd_auto_plan_tbl = tbl
+        self._bd_auto_plan_werte = werte
+        return dlg
+
+    @staticmethod
+    def _auto_dec_text(schnell, dec_ziel):
+        """EINE Stelle fuer die Zeile "Decryptors: ..." (Meldungstext und
+        Ergebnisfenster): welches Auto-Decryptor-Ziel am Ende gilt."""
+        if not schnell:
+            return t("Decryptors: most profit")
+        if dec_ziel == "zeit":
+            return t("Decryptors: fastest build")
+        if dec_ziel == "runs":
+            return t("Decryptors: fewest build slots (about as fast, far fewer "
+                     "rounds to restart)")
+        return t("Decryptors: most profit (the faster ones were not faster or "
+                 "dropped the margin below your target)")
+
+    def _auto_bauplan_lage(self, key):
+        """Was der Bauplan JETZT zeigt: (Stufe, Gewinn, Marge %, Bauzeit s).
+        Ohne Verkaufspreis gibt es weder Gewinn noch Marge (None)."""
+        marge = getattr(self, "_bd_marge_stand", None)
+        gewinn = None
+        if marge is not None:
+            gewinn = (getattr(self, "_bd_rechnung_stand", None) or {}).get("profit")
+        # (emm1082) die Gesamtzeit MIT Wartezeit auf die T2-Kopien, wenn sie
+        # bekannt ist - sonst die reine Bauzeit.
+        return (key, gewinn, marge,
+                float(getattr(self, "_bd_gesamtzeit_s", None)
+                      or getattr(self, "_bd_last_sched_seconds", 0) or 0))
+
+    def _auto_lage_verteilt(self, key):
+        """Die Lage ABLESEN, nachdem die Invention-Jobs verteilt sind
+        (emm1295). Nutzer 06.12.2026 zum Fenster von "Auto build plan"
+        (Rhea x10: viermal 255 d 14 h 42 m in der Tabelle, 173 d im Plan):
+        "auf dem popup hatte ich viel mehr Bauzeit angezeigt als dass sie
+        effektiv nacher war im Bauplan selbst".
+
+        GEMESSEN an der Datenkopie: die Gesamtzeit ist max(alles vor dem
+        Endprodukt, Copying + Invention) + Endprodukt (`plan_gesamtzeit`).
+        Unverteilt lief die Invention auf einem Slot (108 d) und deckte jede
+        Stufe zu - verteilt wurde erst in Schritt 4, NACH dem Vergleich. Die
+        Tabelle zeigte deshalb Zeiten, die es im Plan nie gibt, und der
+        Vergleich der Decryptoren kippte (unverteilt gewann "fewest build
+        slots" mit 241 d gegen 255 d; verteilt war es mit 160 d gegen 154 d
+        die langsamste Wahl). Jetzt gilt fuer JEDE Ablesung in Schritt 2 und
+        3: erst verteilen (`_inv_auto_verteilen`, der Knopf im
+        Invention-Reiter), dann lesen. Ein Fehler beim Verteilen bricht den
+        Lauf nicht ab - dann wird gelesen, was da ist."""
+        try:
+            self._inv_auto_verteilen()
+        except Exception as _e1295:
+            self._log_exception("Auto build plan: spread invention jobs",
+                                str(_e1295))
+        # Ohne Frist (z. B. "End product only": nichts laeuft vor den
+        # Endprodukten) stellt das Verteilen nur die Regler - der
+        # Science-Block wird 150 ms SPAETER neu gezeichnet. Hier dreht keine
+        # Ereignisschleife: JETZT zeichnen (`_science_jetzt`, emm1230), sonst
+        # liest die Ablesung die unverteilte Zeit (gemessen: 255 d statt
+        # 154 d).
+        self._science_jetzt()
+        return self._auto_bauplan_lage(key)
+
+    def _auto_dec_stand(self):
+        """Welche Decryptoren (und T3-Relics) GERADE gewaehlt sind - als
+        vergleichbarer Stand (emm1298). `_auto_bauplan` merkt ihn sich vor
+        dem Stufenvergleich und sieht nach der Decryptor-Wahl nach, ob die
+        Tabelle noch zu dem passt, was eingestellt ist."""
+        return (dict(getattr(self, "_bd_decryptor_map", None) or {}),
+                dict(getattr(self, "_bd_relic_map", None) or {}))
+
+    def _auto_bauplan_runden(self):
+        """Wie viele RUNDEN hat der Runplaner gerade hoechstens (je
+        Charakter und Stufe)? Aus `_bd_last_waves`, derselben Quelle, aus
+        der die Zeilen "round 2, round 3 ..." entstehen. 0 = unbekannt."""
+        try:
+            return max((len(_v or ()) for _v in
+                        (getattr(self, "_bd_last_waves", None) or {}).values()),
+                       default=0)
+        except (TypeError, AttributeError):
+            return 0
+
+    def _auto_bauplan(self, ziel="profit"):
+        """"AUTO BUILD PLAN" (emm1061, Nutzer 27.11.2026): stellt den ganzen
+        Plan in einem Zug ein - mit den Schaltern, die es schon gibt, in
+        dieser Reihenfolge:
+          1. Reprocessing: Compressed ore AN ("vergiss nicht auch compressed
+             Ores mit hinein zu nehmen"); Unrefined reactions AN bei "most
+             profit", AUS bei "fastest" (sie laufen doppelt so lange).
+          2. Fertigungstiefe: JEDE Stufe einmal wirklich umschalten und
+             ablesen (Gewinn, Marge, Bauzeit des Runplaners - seit emm1295
+             MIT verteilten Invention-Jobs, `_auto_lage_verteilt`), dann
+             `mw_helpers.auto_plan_tiefe` waehlen lassen.
+          3. Auto-Decryptor ("profit" bzw. "zeit"); faellt die Marge mit den
+             schnellen Decryptoren unter die Grenze, zurueck auf "profit".
+             Haben sich die Decryptoren dabei GEAENDERT, werden alle Stufen
+             damit NEU abgelesen und die Stufe neu gewaehlt (emm1298) - die
+             Tabelle im Ergebnisfenster gilt fuer das, was eingestellt ist.
+          4. Invention-Jobs verteilen.
+        NICHT ANGEFASST (Nutzer woertlich: "ich will nicht das der Plan im
+        Runplaner die chars selber verteilt welcher was macht"): Charaktere
+        und ihre Haken, Mengen, Strukturen, Fracht, Speichern/Einfrieren.
+        -> {"tiefe", "grund", "lagen", "text"} oder None (eingefroren)."""
+        from PySide6.QtWidgets import QApplication as _QA
+        from .mw_helpers import auto_plan_tiefe
+        from .mw_helpers import auto_dec_schnell as mw_auto_dec_schnell
+        if getattr(self, "_bd_frozen", None):
+            self._auto_bauplan_melden(t(
+                "Plan frozen \u2013 unfreeze it first, then Auto build plan can "
+                "set it up."))
+            return None
+        if getattr(self, "_bd_full_rebuild", None) is None:
+            return None
+        try:
+            grenze = float(self.settings.get("target_margin", 0) or 0)
+        except (TypeError, ValueError):
+            grenze = 0.0
+        schnell = (ziel == "zeit")
+        lagen = []
+        dec_zurueck = False
+        dec_ziel = "profit"
+        _QA.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._auto_lade_schritt(t("Step 1 of 5: reprocessing"))
+            # 1) Reprocessing - ueber die echten Haken (click = ihr Weg).
+            for _cb, _soll in ((getattr(self, "_bd_reprocess_cb", None), True),
+                               # (emm1079, Nutzer 27.11.2026: "auto build
+                               # plan soll bitte nicht unrefined reactions
+                               # waehlen") - in BEIDEN Zielen AUS.
+                               (getattr(self, "_bd_unrefined_cb", None),
+                                False)):
+                try:
+                    if (_cb is not None and _cb.isEnabled()
+                            and bool(_cb.isChecked()) != bool(_soll)):
+                        _cb.click()
+                except RuntimeError:
+                    pass
+            # FESTE AUSGANGSLAGE (emm1083, Nutzer 27.11.2026: "jedesmal wenn
+            # ich auto build druecke veraendert sich der totalprofit ins
+            # negative immer ein wenig mehr"). GEMESSEN an der Datenkopie:
+            # der 1. Druck auf "fastest" waehlte "From components"
+            # (6,33 Mrd), der 2. "End product only" (5,61 Mrd) - die Stufen
+            # wurden mit den Decryptoren bewertet, die GERADE eingestellt
+            # waren (beim 2. Mal die des 1. Laufs). Jetzt beginnt jeder Lauf
+            # gleich: tiefste Stufe, gewinnstaerkste Decryptoren - erst dann
+            # werden die Stufen verglichen. Derselbe Plan ergibt damit immer
+            # dasselbe Ergebnis, egal wie oft man drueckt.
+            self._apply_depth(self._DEPTH_LEVELS[-1][0])
+            self._inv_alle_besten("profit")
+            _dec_tab1298 = self._auto_dec_stand()     # damit liest Schritt 2
+            self._auto_lade_schritt(t("Step 2 of 5: production depth"))
+            # 2) Fertigungstiefe - jede Stufe wirklich rechnen lassen.
+            for _key, _lbl, _keys, _tip in self._DEPTH_LEVELS:
+                self._apply_depth(_key)
+                lagen.append(self._auto_lage_verteilt(_key))
+            tiefe, grund = auto_plan_tiefe(lagen, ziel, grenze)
+            if tiefe is not None and tiefe != lagen[-1][0]:
+                self._apply_depth(tiefe)
+            self._sync_depth_panel()
+            self._auto_lade_schritt(t("Step 3 of 5: decryptors"))
+            # 3) Decryptoren. Im Schnell-Modus BEIDE Ziele wirklich rechnen
+            # und vergleichen (gemessen an der Kopie des Amarr-Plans: mit den
+            # "schnellsten" Decryptoren stieg die Bauzeit von 4 d auf 8 d -
+            # weniger Runs je Kopie heisst mehr Jobs). Die schnellen bleiben
+            # nur, wenn sie WIRKLICH schneller sind und die Marge haelt.
+            # (emm1076, Nutzer 27.11.2026 nach dem ersten echten Lauf:
+            # "fastest build ist nicht unbedingt am schnellsten ... weil ich so
+            # viele chars habe ist der autodecryptor 'fewest build slots'
+            # schneller, weil ich somit mehrere Bauslots gleichzeitig belegen
+            # kann und weniger Bau-Runden habe"). Deshalb wird nicht mehr EIN
+            # Ziel angenommen: "zeit" UND "runs" werden wirklich gerechnet, und
+            # es bleibt, was mit SEINEN Charakteren die kuerzeste Bauzeit gibt
+            # und die Marge haelt - sonst die gewinnstaerksten.
+            self._inv_alle_besten("profit")
+            dec_ziel = "profit"
+            if schnell:
+                _bestes = self._auto_lage_verteilt(tiefe)
+                # (emm1078) auch die RUNDEN zaehlen: bei etwa gleicher
+                # Bauzeit gewinnt, wer weniger Neustarts von Hand braucht.
+                _r_bestes = self._auto_bauplan_runden()
+                _zuletzt = "profit"
+                for _dz in ("zeit", "runs"):
+                    self._inv_alle_besten(_dz)
+                    _zuletzt = _dz
+                    _lage = self._auto_lage_verteilt(tiefe)
+                    _r_lage = self._auto_bauplan_runden()
+                    if mw_auto_dec_schnell(_bestes, _lage, grenze,
+                                           _r_bestes, _r_lage):
+                        _bestes, _r_bestes, dec_ziel = _lage, _r_lage, _dz
+                if _zuletzt != dec_ziel:
+                    self._inv_alle_besten(dec_ziel)
+                dec_zurueck = (dec_ziel == "profit")
+            # DIE TABELLE GILT FUER DIE DECRYPTOREN, DIE AM ENDE EINGESTELLT
+            # SIND (emm1298, Nutzer 06.12.2026, Rhea x10: Tabelle viermal
+            # 153 d 22 h 21 m, Kachel darunter und Plan 140 d 1 h 7 m:
+            # "Bauzeit stimmt immernoch nicht ueberein wie im Popup Fenster
+            # und hinten Buildtime 140 zu 153 Tage"). GEMESSEN an der
+            # Datenkopie, dieselben Zahlen: Schritt 2 las die Stufen mit den
+            # gewinnstaerksten Decryptoren (153 d 22 h 21 m), Schritt 3
+            # stellte danach die schnellen ein (140 d 1 h 7 m) - die Tabelle
+            # zeigte also eine Einstellung, die es am Ende nicht mehr gab.
+            # Jetzt: hat Schritt 3 die Decryptoren geaendert, werden ALLE
+            # Stufen damit neu abgelesen (die gewaehlte zuletzt - dann steht
+            # sie schon) und die Stufe mit DERSELBEN Regel neu gewaehlt. Die
+            # Decryptoren bleiben dabei, wie sie sind (keine zweite Runde -
+            # sonst liefe Tabelle und Einstellung wieder auseinander).
+            if tiefe is not None and self._auto_dec_stand() != _dec_tab1298:
+                _neu1298 = {}
+                for _k1298 in ([_l[0] for _l in lagen if _l[0] != tiefe]
+                               + [tiefe]):
+                    self._apply_depth(_k1298)
+                    _neu1298[_k1298] = self._auto_lage_verteilt(_k1298)
+                lagen = [_neu1298[_l[0]] for _l in lagen]
+                _t1298, _g1298 = auto_plan_tiefe(lagen, ziel, grenze)
+                if _t1298 is not None:
+                    grund = _g1298
+                    if _t1298 != tiefe:
+                        tiefe = _t1298
+                        self._apply_depth(tiefe)
+                self._sync_depth_panel()
+            self._auto_lade_schritt(t("Step 4 of 5: invention jobs"))
+            # 4) Invention-Jobs verteilen
+            self._inv_auto_verteilen()
+            self._science_jetzt()          # emm1295: s. `_auto_lage_verteilt`
+            self._auto_lade_schritt(t("Step 5 of 5: extra T1 copies"))
+            # 5) Zusatzkopien fuer den T1-Bau - NUR im Schnell-Modus und nur,
+            # wenn der Plan dadurch kuerzer wird (emm1124).
+            _zus1124 = None
+            if schnell:
+                try:
+                    _zus1124 = self._auto_zusatz()
+                except Exception as _az_e:
+                    self._log_exception("Auto build plan: extra copies",
+                                        str(_az_e))
+        finally:
+            _QA.restoreOverrideCursor()
+        for _punkt in ("repro", "tiefe"):
+            self._cl_merken(_punkt)
+        _namen = {k: t(l) for k, l, _k, _tp in self._DEPTH_LEVELS}
+        _jetzt = self._auto_bauplan_lage(tiefe)
+        # (emm1298) die Zeile der GEWAEHLTEN Stufe ist der Endstand - nach
+        # Schritt 4 und 5 (Zusatzkopien koennen den Plan noch kuerzen). So
+        # steht in der Tabelle dieselbe Zahl wie in den Kacheln darunter und
+        # in "Build time" des Plans.
+        if tiefe is not None:
+            lagen = [(_jetzt if _l[0] == tiefe else _l) for _l in lagen]
+        _zeilen = []
+        for _key, _gew, _mar, _sek in lagen:
+            if _gew is None or _mar is None:
+                _zeilen.append(t("{name}: no sell price \u2013 not rated").format(
+                    name=_namen.get(_key, _key)))
+            else:
+                _zeilen.append(t(
+                    "{name}: profit {p} \u00b7 margin {m} % \u00b7 build time {z}"
+                ).format(name=_namen.get(_key, _key), p=isk(_gew),
+                         m=f"{float(_mar):.1f}", z=self._fmt_dur(_sek)))
+        _kopf = (t("Fastest way that still pays (margin at least {g} %)").format(
+                     g=f"{grenze:g}") if schnell else t("Most profit"))
+        _teile = [_kopf, ""]
+        if tiefe is None:
+            _teile.append(t("No sell price \u2013 the production depth was not "
+                            "changed."))
+        else:
+            _teile.append(t("Production depth set to: {name}").format(
+                name=_namen.get(tiefe, tiefe)))
+        if schnell and grund == "none" and tiefe is not None:
+            _teile.append(t(
+                "No depth reaches your target margin of {g} % \u2013 the most "
+                "profitable one was taken.").format(g=f"{grenze:g}"))
+        _teile += [""] + _zeilen + [""]
+        _teile.append(t("Compressed ore: on \u00b7 Unrefined reactions: off"))
+        _teile.append(self._auto_dec_text(schnell, dec_ziel))
+        _teile.append(t("Invention jobs: spread over your science slots"))
+        if schnell and _zus1124 is not None:
+            _teile.append(t("Extra T1 copies for building: on ({n} item(s))"
+                            ).format(n=_zus1124) if _zus1124 else t(
+                "Extra T1 copies for building: off (would not shorten "
+                "the plan)"))
+        if _jetzt[1] is not None and _jetzt[2] is not None:
+            _teile += ["", t("Now: profit {p} \u00b7 margin {m} % \u00b7 build "
+                             "time {z}").format(
+                p=isk(_jetzt[1]), m=f"{float(_jetzt[2]):.1f}",
+                z=self._fmt_dur(_jetzt[3]))]
+        _teile += ["", t("Not touched: characters and their ticks, quantities, "
+                         "structures, freight.")]
+        # (emm1085) erst die Auswahl merken, dann speichern - `_save_plan`
+        # schreibt `auto_wahl` mit.
+        self._auto_wahl_merken("plan", str(ziel))
+        self._auto_wahl_merken("dec", str(dec_ziel or "profit"))
+        gesichert = self._auto_plan_sichern()
+        if gesichert:
+            _teile.append(t("Saved into this build plan."))
+        text = "\n".join(_teile)
+        erg = {"tiefe": tiefe, "grund": grund, "lagen": lagen, "text": text,
+               "dec_zurueck": dec_zurueck, "dec_ziel": dec_ziel,
+               "ziel": ziel, "grenze": grenze,
+               "now": _jetzt, "gesichert": gesichert}
+        self._bd_auto_plan_erg = erg
+        # (emm1206) erst die aufgestaute Arbeit, dann das Ergebnisfenster.
+        self._auto_lade_ausklang()
+        self._auto_bauplan_melden(text, erg)
+        return erg
+
+    def _inv_auto_dec_waehlen(self, index):
+        """Auswahl im Auto-Decryptor-Dropdown (emm1060): das Ziel des Eintrags
+        ausfuehren (`_inv_alle_besten`). Seit emm1065 BLEIBT die Auswahl im
+        Dropdown stehen (Nutzer: "anzeigen ... was gewaehlt wurde") und wird
+        am Plan gemerkt. -> Anzahl geaenderter Karten."""
+        cb = getattr(self, "_bd_inv_auto_cb", None)
+        ziel = None
+        try:
+            ziel = cb.itemData(int(index)) if cb is not None else None
+        except (RuntimeError, TypeError, ValueError):
+            ziel = None
+        if not ziel:
+            return 0
+        try:
+            return self._inv_alle_besten(str(ziel))
+        finally:
+            self._auto_wahl_merken("dec", str(ziel))
+            self._auto_wahl_zeigen()
+
     def _inv_alle_besten(self, ziel="profit"):
         """"Best Decryptor for all Blueprints" (Nutzer 26.09.2026).
 
@@ -384,6 +1633,8 @@ class BauplanTabs:
         `_bd_opts`, die naechste Karte rechnet damit weiter. Am Ende EIN
         Neuaufbau statt einer je Karte (jede Combo-Aenderung loeste sonst
         einen eigenen aus - bei 5 Karten 5 volle Rechnungen)."""
+        if self._inv_gesperrt():                         # emm1181
+            return
         from PySide6.QtWidgets import QApplication as _QA
         _rang = dict(getattr(self, "_bd_inv_rang", None) or {})
         _alle = len(getattr(self, "_bd_inv_combos", None) or {})
@@ -863,8 +2114,40 @@ class BauplanTabs:
 
     CL_BLINK_MS = 280
     CL_BLINK_SCHLAEGE = 10
+    FRACHT_BLINK_SCHLAEGE = 4      # an-aus-an-aus = zweimal blinken
 
-    def _cl_blinken(self, w):
+    def _fracht_einrichten(self):
+        """Knopf neben der Fracht-Warnung (emm1090): Details aufklappen,
+        die Karte \"Freight cost\" oeffnen und ZWEIMAL blinken lassen.
+        Geblinkt wird nur auf diesem Weg - wer Details selbst oeffnet,
+        sieht kein Blinken. -> die Karte (None, wenn es sie nicht gibt)."""
+        try:
+            _tg = getattr(self, "_bd_details_toggle", None)
+            if _tg is not None and not _tg.isChecked():
+                _tg.setChecked(True)
+            w = self._cl_karte_mit_titel(t("Freight cost"))
+            # DIE GANZE KARTE, nicht nur ihr Kopf-Knopf (Nutzer 28.11.2026:
+            # "blinkt danach nur freight Costs der button und nicht die
+            # ganze karte"). Bei schmalem Kopf liefert der Helfer den Knopf
+            # (fuer die Checkliste so gewollt); hier geht es zwei Ebenen
+            # hoch zum Rahmen, der Kopf UND Felder enthaelt.
+            from PySide6.QtWidgets import QFrame as _QF1090
+            _p = w
+            for _i in range(3):
+                if _p is None or isinstance(_p, _QF1090):
+                    break
+                _p = _p.parentWidget()
+            if isinstance(_p, _QF1090):
+                w = _p
+        except RuntimeError:
+            w = None
+        self._bd_fracht_ziel = w                        # b-Suite
+        if w is not None:
+            QTimer.singleShot(150, lambda: self._cl_blinken(
+                w, schlaege=self.FRACHT_BLINK_SCHLAEGE))
+        return w
+
+    def _cl_blinken(self, w, schlaege=None):
         """Einen amberfarbenen Rahmen UEBER das Ziel legen und blinken
         lassen (wie das Tutorial: ein eigener Rahmen, das Ziel selbst wird
         nicht umgestylt - nichts verschiebt sich)."""
@@ -906,7 +2189,7 @@ class BauplanTabs:
             def _schlag():
                 zaehler["n"] += 1
                 try:
-                    if zaehler["n"] > self.CL_BLINK_SCHLAEGE:
+                    if zaehler["n"] > int(schlaege or self.CL_BLINK_SCHLAEGE):
                         tm.stop()
                         r.deleteLater()
                         if getattr(self, "_bd_cl_rahmen", None) is r:
@@ -1010,6 +2293,9 @@ class BauplanTabs:
         self._bfs_refresh_btn.setStyleSheet(theme.amber_rahmen_knopf())
         self._bfs_refresh_btn.clicked.connect(lambda: self._bfs_laden())
         kopf.addWidget(self._bfs_refresh_btn)
+        # (emm1368) "?" - Rundgang durch diese Seite.
+        self._bfs_hilfe_btn = self._hilfe_knopf("bfs")
+        kopf.addWidget(self._bfs_hilfe_btn)
         v.addLayout(kopf)
         # FILTERLEISTE WIE MY BLUEPRINTS (emm489, Nutzer: "die selben Filter
         # und Dropdown Einstellungen wie My Blueprints Tab"). Gefiltert wird
@@ -1266,7 +2552,8 @@ class BauplanTabs:
             cid = ch["character_id"]
             try:
                 if scope == "all":
-                    a = esi.fetch_assets(client_id, cid)
+                    # emm1243: Laderaum der Frachter an den Bau-Orten dazu.
+                    a = esi.fetch_assets(client_id, cid, frachter_orte=locs)
                 else:
                     a = esi.assets_at_locations(client_id, cid, locs)
                 for tid, q in (a or {}).items():
@@ -1282,6 +2569,36 @@ class BauplanTabs:
         except Exception:
             failed.append("Corp")
         return agg, False, failed
+
+    def _bfs_plan_rechnung(self, owned, rec):
+        """Die Rechen-Zutaten des Bauplans fuer "Build from stock"
+        (emm1227) -> (me_plan {bp: %}, me_reaktion {bp: %}, regel | None).
+
+        ME: je eigener Blaupause ihre beste ME, dazu Rig und Rollenbonus
+        der Struktur ihrer Stufe - `_bau_me_maps`, dieselbe Funktion wie im
+        Bauplan (ueber die Leih-Sicht: die Seite rechnet im Hintergrund und
+        schreibt dem offenen Plan nichts hinein). Mengenregel:
+        `je_job_regel` + `je_job_caps`, dieselben wie `_je_job_standard`;
+        ohne einen einzigen Bau-Charakter None (alte Rundung je Run)."""
+        from .. import aus_bestand
+        from .mw_helpers import Leihsicht, je_job_caps, je_job_regel
+        me_bp, cap = aus_bestand.blaupausen_lage(owned)
+        prod = aus_bestand.produkte_der_blaupausen(cap, rec.product_to_bp)
+        basis = {int(p): float(me_bp.get(bp, 0) or 0) for bp, p in prod.items()}
+        ids = sorted(basis)
+        groups = industry.group_names(ids) if ids else {}
+        me_map, me_rea_map = Leihsicht(self)._bau_me_maps(
+            ids, groups or {}, rec.reaction_products, basis, None,
+            use_dialog_me=False, recipes=rec)[:2]
+        me_plan = {int(bp): float(me_map[p]) for bp, p in prod.items()
+                   if p in me_map}
+        me_rea = {int(bp): float(me_rea_map[p]) for bp, p in prod.items()
+                  if p in me_rea_map}
+        regel = je_job_regel(self.settings,
+                             je_job_caps(owned, rec.product_to_bp) or None)
+        if not any(int(v or 0) > 0 for v in (regel.get("jobs") or {}).values()):
+            regel = None
+        return me_plan, me_rea, regel
 
     def _bfs_laden(self):
         if getattr(self, "_bfs_laeuft", False):
@@ -1307,8 +2624,19 @@ class BauplanTabs:
                 r = int(q) - int(reserv.get(int(tid), 0) or 0)
                 if r > 0:
                     frei[int(tid)] = r
+            # (emm1227) DIESELBE RECHNUNG WIE DER BAUPLAN: Menge je Job +
+            # Reserve, ME mit Rig und Rollenbonus der Strukturen. Scheitert
+            # das Zusammenstellen, rechnet die Seite wie vorher (eher zu
+            # wenige Runs - die sichere Seite).
+            try:
+                _mp1227, _mr1227, _rg1227 = self._bfs_plan_rechnung(owned, rec)
+            except Exception as _e1227:
+                self._log_exception("Build from stock: plan rule", str(_e1227))
+                _mp1227 = _mr1227 = _rg1227 = None
             zeilen = aus_bestand.bestand_liste(owned, rec.product_to_bp,
-                                               rec.bp_materials, frei)
+                                               rec.bp_materials, frei,
+                                               regel=_rg1227, me_plan=_mp1227,
+                                               me_reaktion=_mr1227)
             # FILTER-METADATEN je Zeile (emm489): Kategorie/Gruppe/Tech aus
             # derselben Quelle wie My Blueprints (item_category_map), Rasse
             # aus item_race_map, die Show-Einteilung mit DERSELBEN Regel wie
@@ -1897,6 +3225,9 @@ class BauplanTabs:
         self._lager_refresh_btn.clicked.connect(lambda: self._lager_laden())
         self._lager_refresh_btn.setMinimumWidth(40)
         kopf.addWidget(self._lager_refresh_btn)
+        # (emm1364) "?" - Rundgang durch diese Seite.
+        self._lager_hilfe_btn = self._hilfe_knopf("stock")
+        kopf.addWidget(self._lager_hilfe_btn)
         v.addLayout(kopf)
         # DIE GRAUE STATUSZEILE STEHT IN IHRER EIGENEN ZEILE (emm540,
         # Nutzer 12.10.2026: "Stocklocations wegen der unnoetigen anzeige
@@ -2000,6 +3331,7 @@ class BauplanTabs:
         # (die AUSgeschalteten) - ein neuer Ort ist damit von selbst an.
         panel = QFrame(); panel.setObjectName("Card")
         panel.setFixedWidth(240)
+        self._lager_panel = panel                     # emm1364: Hilfe-Tour
         pv = QVBoxLayout(panel)
         pv.setContentsMargins(10, 10, 10, 10); pv.setSpacing(6)
         _pt = QLabel(t("LOCATIONS"))
@@ -2225,6 +3557,9 @@ class BauplanTabs:
             from .. import lagerorte
             import time as _t
             ctypes = esi.container_type_ids_safe()
+            # LADERAUM DER FRACHTSCHIFFE ZAEHLT MIT (emm1316) - am Ort des
+            # Schiffs, wie alles andere dort ein- und ausschaltbar.
+            _ft1316 = esi.frachter_type_ids_safe()
             zeilen, failed = [], []
             # WIE VIEL hat ESI je Charakter/Corp geliefert (emm477)? Nur so
             # faellt ein STILL zu kleiner Abruf auf - er macht den
@@ -2255,8 +3590,14 @@ class BauplanTabs:
                     self._log_exception(f"Stock locations: assets {name}", str(_ae))
                     failed.append(name)
                     continue
-                z = lagerorte.zeilen_aus_assets(assets, ctypes, cid, "char")
-                asset_n[name] = len(z)
+                z = lagerorte.zeilen_aus_assets(assets, ctypes, cid, "char",
+                                                frachter_typen=_ft1316)
+                # DIE SCHRUMPF-WARNUNG ZAEHLT DEN LADERAUM NICHT MIT (emm1318,
+                # Fund der Durchsicht vor 1.1.8): ein beladener Frachter, der
+                # abdockt, ist kein zu kleiner ESI-Abruf - mit seinen Zeilen
+                # im Zaehler haette die Seite bis zu zwei Stunden "n instead
+                # of m stacks" gewarnt. Gezaehlt wird wie vor emm1316.
+                asset_n[name] = sum(1 for _r in z if "schiff" not in _r)
                 # WIE ALT IST DIESER BESTAND? (emm528) CCP cacht /assets/
                 # rund eine Stunde - frisch Gekauftes oder gerade
                 # Abgeliefertes steht noch nicht drin. Das aelteste Alter
@@ -2311,8 +3652,10 @@ class BauplanTabs:
                         failed.append(t("Corp: {name}").format(name=cname))
                         continue
                     zc = lagerorte.zeilen_aus_assets(ca, ctypes, int(corp_id), "corp",
-                                                     divisions=divs)
-                    asset_n[t("Corp: {name}").format(name=cname)] = len(zc)
+                                                     divisions=divs,
+                                                     frachter_typen=_ft1316)
+                    asset_n[t("Corp: {name}").format(name=cname)] = sum(
+                        1 for _r in zc if "schiff" not in _r)       # emm1318
                     for r in zc:
                         _l = char_fuer_ort.setdefault(r["ort"], [])
                         if via not in _l:
@@ -2730,6 +4073,63 @@ class BauplanTabs:
         self._lager_alle_btn_stand()
         self._lager_zeichnen()
 
+    # -- ENTFERNTE ORTE (emm1151) ------------------------------------------
+    def _lager_weg(self):
+        """{str(ort): war_verlinkt} der per Rechtsklick entfernten Orte."""
+        w = self.settings.get("lager_orte_weg")
+        return dict(w) if isinstance(w, dict) else {}
+
+    def _lager_weg_abgleichen(self, zeichnen=False):
+        """Entfernte Orte gegen die verlinkten Strukturen halten: ein neu
+        verlinkter Ort kommt zurueck (und ist AN). -> zurueckgeholte Orte."""
+        from .mw_helpers import lager_weg_abgleich, verlinkte_struktur_ids
+        alt = self._lager_weg()
+        if not alt:
+            return []
+        bleibt, zurueck = lager_weg_abgleich(
+            alt, verlinkte_struktur_ids(self.settings))
+        if bleibt == alt and not zurueck:
+            return []
+        self.settings["lager_orte_weg"] = bleibt
+        if zurueck:
+            self.settings["lager_orte_aus"] = sorted(
+                self._lager_aus() - set(zurueck))
+        config.save_settings_async(self.settings)
+        if zurueck:
+            self._lager_schalter_orte = None      # Liste neu bauen
+            self._flash_tip(t(
+                "{n} removed location(s) are back in Stock locations "
+                "(linked again).").format(n=len(zurueck)))
+            if zeichnen and getattr(self, "_lager_daten", None):
+                try:
+                    self._lager_zeichnen()
+                except Exception as _e1151:
+                    self._log_exception("Stock Locations: Ort zurueck",
+                                        str(_e1151))
+        return zurueck
+
+    def _lager_ort_entfernen(self, ort, name=""):
+        """Rechtsklick "Remove from this list": der Ort verschwindet aus der
+        Liste und zaehlt nirgends, bis seine Struktur neu verlinkt wird."""
+        from .mw_helpers import verlinkte_struktur_ids
+        try:
+            ort = int(ort)
+        except (TypeError, ValueError):
+            return False
+        _ver = ort in {int(x) for x in verlinkte_struktur_ids(self.settings)}
+        weg = self._lager_weg()
+        weg[str(ort)] = bool(_ver)
+        self.settings["lager_orte_weg"] = weg
+        config.save_settings_async(self.settings)
+        self._lager_schalter_orte = None          # Liste neu bauen
+        self._lager_zeichnen()
+        self._flash_tip((t(
+            "{name} removed. To bring it back, unlink its structure under "
+            "Structures and link it again.") if _ver else t(
+            "{name} removed. Link it as a structure under Structures to "
+            "bring it back.")).format(name=str(name or ort)))
+        return True
+
     def _lager_alle_umschalten(self):
         """EIN Knopf fuer beides (emm462, Nutzer: "ausserdem man einen
         All On/Off toggle"): sind alle Orte an, schaltet er alle aus - sonst
@@ -2806,12 +4206,25 @@ class BauplanTabs:
                     if _x is not None:
                         _x.deleteLater()
         self._lager_schalter = {}
+        self._lager_schalter_namen = {}           # emm1151, b-Suite
         aus = self._lager_aus()
         for ort, name, menge in orte:
             row = QHBoxLayout(); row.setSpacing(6)
             nl = KurzLabel(str(name))
             nl.setToolTip(t("{name} \u00b7 {n} units").format(
                 name=name, n=f"{int(menge):,}".replace(",", "'")))
+            # (emm1151) Rechtsklick auf den Namen: Ort aus der Liste nehmen.
+            # Als AKTION am Label (Qt zeigt das Menue selbst) - kein
+            # eigenes Tabellen-Menue am Kopier-Mechanismus vorbei (aa441).
+            from PySide6.QtGui import QAction
+            _akt1151 = QAction(icons.icon("close"),
+                               t("Remove from this list"), nl)
+            _akt1151.triggered.connect(
+                lambda _c=False, _o=ort, _n=name:
+                self._lager_ort_entfernen(_o, _n))
+            nl.addAction(_akt1151)
+            nl.setContextMenuPolicy(Qt.ActionsContextMenu)
+            self._lager_schalter_namen[int(ort)] = nl
             row.addWidget(nl, 1)
             btn = QPushButton()
             btn.setCheckable(True)
@@ -3033,6 +4446,11 @@ class BauplanTabs:
         namen = res.get("namen") or {}
         ort_namen = res.get("ort_namen") or {}
         orte = lagerorte.orte_mit_bestand(zeilen, ort_namen)
+        # ENTFERNTE ORTE (emm1151) stehen nicht in der Liste und zaehlen
+        # nirgends - sie fehlen damit auch in `aktiv` weiter unten.
+        self._lager_weg_abgleichen()
+        from .mw_helpers import lager_orte_ohne_weg
+        orte = lager_orte_ohne_weg(orte, self._lager_weg())
         # NEUE ORTE ZUERST AUSSCHALTEN (emm905) - VOR dem Bauen der
         # Schalter, sonst stuenden sie beim ersten Zeichnen noch auf AN
         # und haetten einmal mitgerechnet.
@@ -3582,6 +5000,254 @@ class BauplanTabs:
                             self._lager_zeigen(_t, _n, _p))
         return a
 
+    def _wo_liegt_bp_aktion(self, menu, bp_name):
+        """Menue-Eintrag "Where is the blueprint?" (emm1150, Nutzer
+        01.12.2026: "ich moechte auch im runplaner rechtsklick where is it
+        machen auf die blueprints und auch im Blueprints Tab im Bauplan").
+        Oeffnet Stock locations mit dem BLAUPAUSEN-NAMEN im Suchfeld - mit
+        Suchtext zeigt die Seite alles, was so heisst, nicht nur das
+        Material des Plans. EINE Stelle fuer Run planner und
+        Blueprints-Reiter. Eine Blaupause, die gerade in einem Job steckt,
+        liegt in keinem Hangar und wird dort nicht gefunden."""
+        _n = str(bp_name or "").strip()
+        if not _n:
+            return None
+        a = menu.addAction(icons.icon("map"),
+                           t("Where is the blueprint? (Stock locations)"))
+        _pid = getattr(self, "_bd_open_plan_id", None)
+        a.triggered.connect(lambda _c=False, _nm=_n, _p=_pid:
+                            self._lager_zeigen(0, _nm, _p))
+        return a
+
+    def _skill_erlaubt(self, jobs, sched_chars):
+        """{tid: {char_id}} fuer `schedule_build(per_item_chars=...)`
+        (emm1068): je Job die Charaktere, die laut GELADENEN Skills die
+        Pflicht-Skills seiner Blaupause haben. Nur Items, bei denen
+        mindestens ein Charakter ausfaellt - alle anderen bleiben
+        uneingeschraenkt. Ohne SDE-Daten (`bp_job_skills_map` leer) oder ohne
+        geladene Skills: leer = bisheriges Verhalten."""
+        try:
+            req_map = industry.bp_job_skills_map() or {}
+        except Exception as _e:
+            self._log_exception("Runplaner: Pflicht-Skills", str(_e))
+            req_map = {}
+        self._bd_skill_req = req_map
+        if not req_map:
+            return {}
+        p2b = getattr(getattr(self, "_bd_recipes", None), "product_to_bp",
+                      None) or {}
+        out = {}
+        for j in (jobs or []):
+            bp = j.get("bp_id") or ((p2b.get(j.get("tid")) or (None,))[0])
+            req = req_map.get((bp, j.get("activity")))
+            if not req:
+                continue
+            darf = {c["id"] for c in sched_chars
+                    if not industry.skills_fehlen(req, c.get("all_skills"))}
+            if len(darf) < len(sched_chars):
+                out[j["tid"]] = darf
+        return out
+
+    def _plan_skill_bps(self):
+        """[(blueprint_id, activity_id)] - jede Blaupause, die der OFFENE
+        Plan faehrt: alles, was er baut/reagiert, dazu Invention und Kopieren
+        der T1-Originale (aus dem Invention-Reiter)."""
+        plan = (getattr(self, "_bd_plan_ref", None) or {}).get("plan") or {}
+        p2b = getattr(getattr(self, "_bd_recipes", None), "product_to_bp",
+                      None) or {}
+        bps = set()
+        for tid, runs in (plan.get("build_runs") or {}).items():
+            try:
+                if int(runs or 0) < 1 or int(tid) <= 0:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            bp = p2b.get(tid)
+            if bp and int(bp[0]) > 0:
+                bps.add((int(bp[0]), int(bp[1])))
+        for _e in (getattr(self, "_bd_invention_needs", None) or {}).values():
+            try:
+                t1 = int((_e or {}).get("t1") or 0)
+                att = int((_e or {}).get("attempts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if t1 > 0 and att > 0:
+                bps.add((t1, industry.INVENTION))
+                bps.add((t1, industry.COPYING))
+        return sorted(bps)
+
+    def _plan_skills_fenster(self):
+        """Tools -> "Skills" (emm1068, Nutzer 27.11.2026: "alle noetigen
+        skills (mindestanforderungen) fuer diesen Bauplan aufgelistet und
+        daneben alle charaktere, mit roter farbe wird markiert bei welchem
+        charakter noch lvl 0 ist ... ausserdem soll man alle columns
+        sortieren koennen"). Normale Tabelle, JEDE Spalte sortierbar:
+        Skill | Needed | Used for | je Charakter die Stufe - rot = 0,
+        amber = unter der Mindeststufe, gruen = reicht, "-" = Skills nie
+        geladen. Kein Netz. -> QDialog (gezeigt)."""
+        from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel,
+                                       QTableWidget, QTableWidgetItem,
+                                       QHeaderView)
+        from .mw_helpers import plan_skill_bedarf, skill_zelle
+        try:
+            req_map = industry.bp_job_skills_map() or {}
+        except Exception as _e:
+            self._log_exception("Skills-Fenster: Pflicht-Skills", str(_e))
+            req_map = {}
+        bedarf = plan_skill_bedarf(self._plan_skill_bps(), req_map)
+        try:
+            chars = [(int(c["character_id"]),
+                      str(c.get("character_name") or c["character_id"]))
+                     for c in (store.list_characters() or [])]
+        except Exception as _ce:
+            self._log_exception("Skills-Fenster: Charaktere", str(_ce))
+            chars = []
+        sk_alle = self.settings.get("bau_char_skills") or {}
+
+        def _stufe(cid, sid):
+            m = sk_alle.get(str(cid)) or sk_alle.get(cid)
+            if not m:
+                return None                 # nie geladen
+            v = m.get(str(sid), m.get(sid))
+            try:
+                return int(v or 0)
+            except (TypeError, ValueError):
+                return 0
+        try:
+            namen = store.cached_names(list(bedarf)) or {}
+        except Exception:
+            namen = {}
+        _akt_txt = {industry.MANUFACTURING: t("Manufacturing"),
+                    industry.REACTION: t("Reaction"),
+                    industry.INVENTION: t("Invention"),
+                    industry.COPYING: t("Copying")}
+        # de_scan4: aus - interne Schluessel aus skill_zelle, nie sichtbar
+        farbe = {"null": theme.RED, "wenig": theme.AMBER, "ok": theme.GREEN}
+        # de_scan4: an
+        dlg = QDialog(self._tool_parent())
+        dlg.setWindowTitle(t("Skills for this build plan"))
+        dlg.resize(1180, 720)
+        lay = QVBoxLayout(dlg)
+        if not req_map:
+            _it = t("No skill requirements in the recipe data yet \u2013 press "
+                    "\u201eLoad recipes\u201c once, then open this window "
+                    "again.")
+        elif not bedarf:
+            _it = t("This plan needs no skills beyond the basics.")
+        else:
+            _it = t("Minimum skills to START the jobs of this plan. Red = "
+                    "level 0, yellow = below the minimum, green = enough, "
+                    "\u201e\u2013\u201c = no skills loaded for this character. "
+                    "Click a column header to sort.")
+        info = QLabel(_it)
+        info.setWordWrap(True)
+        info.setObjectName("Muted")
+        if not req_map:
+            info.setObjectName("")
+            info.setStyleSheet(f"color:{theme.AMBER};")
+        lay.addWidget(info)
+        reihen = sorted(bedarf.items(),
+                        key=lambda kv: str(namen.get(kv[0]) or kv[0]).lower())
+        # ZWEI KARTEN (emm1070): links Skill / Needed / Used for, rechts die
+        # Charaktere mit eigenem Querbalken - beim Blaettern durch die
+        # Charaktere bleiben die Skills stehen. Sortiert wird die gemeinsame
+        # Liste (Klick auf einen Spaltenkopf, egal in welcher Karte).
+        from .mw_basis import ZweiTabellen
+        _zeilen = []
+        for sid, e in reihen:
+            _l = [{"t": str(namen.get(sid) or f"#{sid}"), "rolle": int(sid)},
+                  {"t": str(e["level"]), "v": float(e["level"]), "mitte": True},
+                  {"t": ", ".join(_akt_txt.get(a, str(a))
+                                  for a in sorted(e["akt"]))}]
+            _r = []
+            for cid, _nm in chars:
+                v = _stufe(cid, sid)
+                urteil = skill_zelle(v, e["level"])
+                _r.append({"t": "\u2013" if v is None else str(v),
+                           "v": -1.0 if v is None else float(v),
+                           "mitte": True, "fett": urteil == "null",
+                           "farbe": farbe.get(urteil, theme.MUTED)})
+            _zeilen.append((_l, _r))
+        # DIE SLOT-SKILLS STEHEN MIT DRIN (emm1125) - ohne Mindeststufe
+        # ("–"), mit dem Zweck "Job slots: ..."; gefaerbt wie die anderen
+        # (0 rot, unter 4 gelb, sonst gruen).
+        from .mw_helpers import SLOT_SKILLS, SLOT_SKILL_GUT
+        _zweck1125 = {"mfg": t("Job slots: manufacturing"),
+                      "sci": t("Job slots: science"),
+                      "react": t("Job slots: reactions")}
+        try:
+            _nm1125 = store.cached_names([s for s, _n, _a in SLOT_SKILLS]) or {}
+        except Exception:
+            _nm1125 = {}
+        for sid, _sname, _art in (SLOT_SKILLS if req_map else ()):
+            if int(sid) in bedarf:
+                continue                    # steht schon als Pflicht-Skill da
+            _l = [{"t": str(_nm1125.get(sid) or _sname), "rolle": int(sid)},
+                  {"t": "–", "v": 0.0, "mitte": True},
+                  {"t": _zweck1125[_art]}]
+            _r = []
+            for cid, _nm in chars:
+                v = _stufe(cid, sid)
+                urteil = skill_zelle(v, SLOT_SKILL_GUT)
+                _r.append({"t": "–" if v is None else str(v),
+                           "v": -1.0 if v is None else float(v),
+                           "mitte": True, "fett": urteil == "null",
+                           "farbe": farbe.get(urteil, theme.MUTED)})
+            _zeilen.append((_l, _r))
+        zt = ZweiTabellen([t("Skill"), t("Needed"), t("Used for")],
+                          [n for _c, n in chars], _zeilen,
+                          sortierbar=True, parent=dlg)   # JEDE Spalte, per Klick
+        lay.addWidget(zt.widget, 1)
+        self._plan_skills_dlg = dlg
+        self._plan_skills_zt = zt
+        self._plan_skills_tbl_links = zt.links
+        self._plan_skills_tbl = zt.rechts
+        self._plan_skills_info = info
+        dlg.show()
+        return dlg
+
+    SCHED_SEITE_MIN = 380          # wie alle Bauplan-Seitenleisten (aa76)
+    SCHED_SEITE_MAX = 720
+
+    def _sched_seite_breite(self):
+        """Die Seitenleiste des Runplaners ("Build characters") so breit
+        machen, wie ihr Inhalt braucht (emm1066, Nutzer 27.11.2026,
+        Screenshot: "build characters karte ist nicht breit genug" - Namen
+        links und die Knopfzeile rechts waren abgeschnitten, unten lag ein
+        Querbalken). GEMESSEN statt geraten (sizeHint des Inhalts - unter
+        Windows sind dieselben Widgets rund 1,85x breiter als offscreen):
+        mindestens 380 wie die anderen Seitenleisten, hoechstens 720, damit
+        der Runplaner selbst Platz behaelt. -> gesetzte Breite (0 = kein
+        Fenster)."""
+        w = getattr(self, "_bd_sched_side_w", None)
+        innen = getattr(self, "_bd_sched_side_inner", None)
+        if w is None or innen is None:
+            return 0
+        try:
+            # MINDESTbreite, nicht sizeHint: die umbrechende Hinweiszeile
+            # ("... have no role at all") meldet als Wunschbreite ihre ganze
+            # Laenge in EINER Zeile - damit stand die Leiste immer am Deckel.
+            brauch = max(innen.minimumSizeHint().width(),
+                         innen.minimumWidth()) + 24              # Rand + Leiste
+            soll = max(self.SCHED_SEITE_MIN, min(self.SCHED_SEITE_MAX, int(brauch)))
+            if w.maximumWidth() != soll or w.minimumWidth() != soll:
+                w.setFixedWidth(soll)
+            return soll
+        except RuntimeError:              # Fenster inzwischen geschlossen
+            return 0
+
+    def _markt_aktion(self, menu, tid):
+        """Menue-Eintrag "Open market in game" (emm1064, Nutzer 27.11.2026:
+        "im Bauplan Rechtsklick auf ein Produkt soll ebenfalls die options ->
+        open market ingame mit sich bringen") - EINE Stelle fuer die
+        Endprodukte-Karte, den Materialien-Reiter und den Runplaner (der
+        Rezeptbaum hatte den Eintrag schon). Derselbe Weg wie ueberall:
+        `open_ingame_market`."""
+        a = menu.addAction(icons.icon("trend_up"), t("Open market in game"))
+        a.triggered.connect(lambda _c=False, _t=int(tid):
+                            self.open_ingame_market(_t))
+        return a
+
     def _mat_tab_menue(self, pos):
         """Rechtsklick im Materialien-Reiter (emm459): "Copy" kommt vom
         Verteiler, dazu "Where is it?" fuer Zeilen mit type_id."""
@@ -3596,6 +5262,7 @@ class BauplanTabs:
         if not tid:
             return
         m = kontext_menue(tbl)
+        self._markt_aktion(m, int(tid))                  # emm1064
         self._wo_liegt_aktion(m, int(tid), it.text(0))
         # "-> Shopping list" (emm957, Discord Spaceballs 2: "would be cool
         # if I could just rightclick the item and add to shopping list - the
@@ -3611,28 +5278,41 @@ class BauplanTabs:
 
     def _mat_tab_in_den_wagen(self, tid, name, menge):
         """Rechtsklick "-> Shopping list" im Materialien-Reiter: auf die
-        Liste (`_shopping_dazu`) UND die Liste links im Industry-Reiter
-        einblenden (emm958) - auch wenn das Item schon darauf stand, denn
-        der Nutzer will jetzt dorthin."""
+        Liste (`_shopping_dazu`). Die Liste steht im Industry-Reiter seit
+        emm1253 ohnehin fest links (vorher blendete dieser Klick sie ein,
+        emm958)."""
         self._shopping_dazu(tid, name, menge)
-        self._nav_shopping_bau_merken()
 
     @staticmethod
     def _mat_tab_fehlmenge(it):
         """Die Zahl aus der Spalte "Missing" einer Materialien-Zeile; steht
         dort keine (nichts fehlt), dann 1."""
+        # (emm1211, 03.12.2026) DIE EXAKTE ZAHL HAENGT AN DER ZEILE. Die
+        # Spalte zeigt seit der Kurzschreibweise "40.6k" - aus dem TEXT
+        # gelesen wurden daraus 406 (Nutzer: Oxygen fehlt 40'593, auf der
+        # Einkaufsliste standen 406). Der Text gilt nur noch als Rueckfall
+        # und nur, wenn er eine AUSGESCHRIEBENE ganze Zahl ist.
+        try:
+            _d1211 = it.data(5, Qt.UserRole)
+            if _d1211 is not None and int(_d1211) > 0:
+                return int(_d1211)
+        except (TypeError, ValueError):
+            pass
         import re as _re
-        _m = _re.match(r"\s*(\d[\d'\u2019\u00a0 .,]*)", it.text(5) or "")
+        _m = _re.fullmatch(r"\s*(\d[\d'\u2019\u00a0 ]*)\s*", it.text(5) or "")
         _z = _re.sub(r"\D", "", _m.group(1)) if _m else ""
         return max(1, int(_z)) if _z else 1
 
-    def _industrie_kachel(self, titel, farbe, balken=None):
+    def _industrie_kachel(self, titel, farbe, balken=None, klickbar=False):
         """Kachel der Industrie-Seiten: Titel, grosse Zahl, optionaler
         Balken, Unterzeile. EINE Stelle fuer "Industry jobs" (emm346) und
         "Stock locations" (emm461) - zwei Kopien desselben Stils waeren
         zwei Wahrheiten darueber, wie eine Kachel aussieht.
-        -> (Rahmen, Zahl-Label, Unter-Label)."""
-        k = QFrame(); k.setObjectName("Card")
+        -> (Rahmen, Zahl-Label, Unter-Label). `klickbar` (emm1299): die
+        Kachel ist eine `KlickKachel` mit Hand-Zeiger und einem Klapp-Pfeil
+        vor dem Titel (`_pfeil` am Rahmen)."""
+        k = KlickKachel() if klickbar else QFrame()
+        k.setObjectName("Card")
         k.setStyleSheet(f"QFrame#Card{{background:{theme.PANEL2}; "
                         f"border:1px solid {theme.BORDER}; border-radius:{theme.RAD};}}")
         kv = QVBoxLayout(k)
@@ -3640,7 +5320,20 @@ class BauplanTabs:
         tl = QLabel(titel)
         tl.setStyleSheet(f"color:{farbe}; font-size:{theme.FS_SMALL}; "
                          f"font-weight:800; letter-spacing:1px; background:transparent;")
-        kv.addWidget(tl)
+        k._pfeil = None
+        if klickbar:
+            k.setCursor(Qt.PointingHandCursor)
+            k.setAttribute(Qt.WA_Hover, True)
+            _tz = QHBoxLayout(); _tz.setSpacing(6)
+            k._pfeil = QLabel()
+            k._pfeil.setPixmap(icons.klapp_pixmap(False))
+            k._pfeil.setStyleSheet("background:transparent;")
+            _tz.addWidget(k._pfeil)
+            _tz.addWidget(tl)
+            _tz.addStretch()
+            kv.addLayout(_tz)
+        else:
+            kv.addWidget(tl)
         zl = QLabel("\u2013")
         zl.setTextFormat(Qt.RichText)
         zl.setWordWrap(True)              # "n free slots" bricht um statt zu draengen
@@ -3712,6 +5405,9 @@ class BauplanTabs:
         self._jobs_refresh_btn.setStyleSheet(theme.amber_rahmen_knopf())
         self._jobs_refresh_btn.clicked.connect(lambda: self._jobs_laden())
         kopf.addWidget(self._jobs_refresh_btn)
+        # (emm1364) "?" - Rundgang durch diese Seite.
+        self._jobs_hilfe_btn = self._hilfe_knopf("jobs")
+        kopf.addWidget(self._jobs_hilfe_btn)
         v.addLayout(kopf)
         v.addLayout(legende)
         hinweis = QLabel(t("All linked characters: busy and free job slots, and every "
@@ -3752,16 +5448,76 @@ class BauplanTabs:
                                       ("sci", t("SCIENCE"), self._jobs_farbe("sci")),
                                       ("next", t("NEXT DONE"), theme.CYAN)):
             _bal = KapazitaetsBalken(_farbe) if _schl in ("mfg", "react", "sci") else None
-            _k, _zl, _ul = self._industrie_kachel(_titel, _farbe, balken=_bal)
+            # KACHELN ZUM AUFKLAPPEN (emm1299, Nutzer 06.12.2026: "ich
+            # haette gerne dass die Hauptkarten Ready, Manufacturing /
+            # Reactons / Science ebenfalls zu grossen Dropdowns werde ...
+            # Es geht halt darum dass ich ungefaer weiss wann ich ...
+            # fertig bin mit allen Manufacturing slots, oder allen Reactons
+            # Jobs"). Ein Klick klappt die Jobliste dieser Kachel unter der
+            # Kachel-Reihe auf (`_jobs_kachel_klick`); WANN ALLES FERTIG IST
+            # steht auf der Kachel selbst (`done`) - ohne Klick. "NEXT
+            # DONE" bleibt eine reine Anzeige.
+            _klick1299 = _schl in ("ready", "mfg", "react", "sci")
+            _k, _zl, _ul = self._industrie_kachel(_titel, _farbe, balken=_bal,
+                                                  klickbar=_klick1299)
+            _fl1299 = None
+            if _schl in ("mfg", "react", "sci"):
+                _fl1299 = QLabel("")
+                _fl1299.setWordWrap(True)      # bricht um, verbreitert nie
+                _fl1299.setStyleSheet(
+                    f"color:{theme.TEXT}; font-size:{theme.FS_SMALL}; "
+                    f"font-weight:700; background:transparent;")
+                _k.layout().addWidget(_fl1299)
+            if _klick1299:
+                _k.setToolTip(t("Click to show or hide the list of these jobs"))
+                _k.geklickt.connect(
+                    lambda _s=_schl: self._jobs_kachel_klick(_s))
             _sb.addWidget(_k, 1)
             self._jobs_kacheln[_schl] = {"rahmen": _k, "zahl": _zl, "balken": _bal,
-                                         "unter": _ul}
+                                         "unter": _ul, "done": _fl1299,
+                                         "pfeil": getattr(_k, "_pfeil", None),
+                                         "titel": _titel, "farbe": _farbe}
         v.addWidget(self._jobs_summe_box)
         self._jobs_summe_lbl = QLabel("")
         self._jobs_summe_lbl.setTextFormat(Qt.RichText)
         self._jobs_summe_lbl.setWordWrap(True)
         self._jobs_summe_lbl.setStyleSheet(f"font-size:{theme.FS_SMALL};")
         v.addWidget(self._jobs_summe_lbl)
+        # DIE JOBLISTE DER OFFENEN KACHEL (emm1299): volle Breite, direkt
+        # unter den Kacheln, hoechstens `_JOBS_LISTE_SICHTBAR` Zeilen hoch -
+        # darueber rollt sie. Dieselben Zeilen wie auf den Charakter-Karten
+        # (`JobZeile`), dazu der Charakter. Welche Kachel offen ist, wird
+        # gemerkt (`jobs_kachel_offen`, leer = keine).
+        self._jobs_liste_box = QFrame()
+        self._jobs_liste_box.setObjectName("Card")
+        _lv1299 = QVBoxLayout(self._jobs_liste_box)
+        _lv1299.setContentsMargins(12, 8, 12, 10); _lv1299.setSpacing(6)
+        self._jobs_liste_kopf = QLabel("")
+        self._jobs_liste_kopf.setTextFormat(Qt.RichText)
+        self._jobs_liste_kopf.setWordWrap(True)
+        _lv1299.addWidget(self._jobs_liste_kopf)
+        self._jobs_liste_roll = QScrollArea()
+        self._jobs_liste_roll.setWidgetResizable(True)
+        self._jobs_liste_roll.setFrameShape(QScrollArea.NoFrame)
+        self._jobs_liste_roll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._jobs_liste_roll.setStyleSheet(
+            "QScrollArea{background:transparent; border:none;}")
+        self._jobs_liste_roll.viewport().setAutoFillBackground(False)
+        _li1299 = QWidget()
+        _li1299.setObjectName("JobsListeInnen")
+        _li1299.setStyleSheet("QWidget#JobsListeInnen{background:transparent;}")
+        self._jobs_liste_lay = QVBoxLayout(_li1299)
+        self._jobs_liste_lay.setContentsMargins(0, 0, 0, 0)
+        self._jobs_liste_lay.setSpacing(4)
+        self._jobs_liste_roll.setWidget(_li1299)
+        _lv1299.addWidget(self._jobs_liste_roll)
+        self._jobs_liste_box.hide()
+        v.addWidget(self._jobs_liste_box)
+        self._jobs_kachel_offen = (
+            str(self.settings.get("jobs_kachel_offen") or "") or None)
+        self._jobs_listen = {}           # {art: jobs_liste(...)}
+        self._jobs_liste_zeilen = []     # [(Gruppe, JobZeile)] - b-Suite
+        self._jobs_liste_uhr_teile = []  # wie _jobs_uhr_teile, fuer die Liste
         body = QHBoxLayout(); body.setSpacing(12)
         self._jobs_raster = KartenRaster(breite=380)
         _sc = QScrollArea(); _sc.setWidgetResizable(True)
@@ -3775,6 +5531,7 @@ class BauplanTabs:
         # sind damit von selbst an.
         panel = QFrame(); panel.setObjectName("Card")
         panel.setFixedWidth(230)
+        self._jobs_panel = panel                      # emm1364: Hilfe-Tour
         pv = QVBoxLayout(panel)
         pv.setContentsMargins(10, 10, 10, 10); pv.setSpacing(6)
         _pt = QLabel(t("CHARACTERS"))
@@ -4510,11 +6267,19 @@ class BauplanTabs:
             self._jobs_summe_lbl.setText("")
             self._jobs_summe_lbl.hide()
             self._jobs_summe_box.hide()
+            self._jobs_listen = {}
+            self._jobs_liste_zeichnen()            # emm1299: Liste weg
             return
         su = jobs_summe(chars, jetzt)
         ka = jobs_kapazitaet(chars)
         self._jobs_summe = su                       # b-Suite
         self._jobs_kapazitaet = ka                  # b-Suite
+        # (emm1299) die Joblisten hinter den Kacheln - aus DENSELBEN
+        # Charakteren wie die Kachel-Zahlen (sichtbar, ohne Corp-Karten).
+        self._jobs_plaene_eintragen(chars)          # emm1306
+        from .mw_helpers import jobs_liste
+        self._jobs_listen = {_a: jobs_liste(chars, _a, jetzt)
+                             for _a in ("ready", "mfg", "react", "sci")}
         kc = self._jobs_kacheln
         _farbe_f = theme.GREEN if su["ready"] else theme.MUTED
         # KACHEL-RAHMEN ALS SIGNAL (emm809): mit Abholbereitem gruen
@@ -4555,13 +6320,36 @@ class BauplanTabs:
         self._jobs_summe_lbl.setText(
             f'<span style="color:{theme.MUTED};">' + "  \u00b7  ".join(teile) + "</span>")
         self._jobs_summe_lbl.setVisible(bool(teile))
+        self._jobs_kacheln_stil()                  # emm1299
+        self._jobs_liste_zeichnen()
+
+    def _jobs_plaene_eintragen(self, chars):
+        """Jeder Job-Zeile ihren Bauplan mitgeben (emm1306) - aus der
+        gespeicherten Job-Zuordnung und den Namen der gespeicherten Plaene;
+        die Rechnung selbst steht in `mw_helpers.jobs_plaene_eintragen`.
+        Scheitert das Lesen, bleiben die Zeilen ohne Bauplan (die Liste
+        selbst darf daran nie haengen)."""
+        from .mw_helpers import jobs_plaene_eintragen
+        try:
+            _zu = store.job_zuordnung_alle() or {}
+        except Exception as _e:
+            self._log_exception("Industry jobs: job assignments", str(_e))
+            _zu = {}
+        _namen = {str(_p.get("id")): str(_p.get("label")
+                                         or _p.get("item_name") or "?")
+                  for _p in (self.settings.get("bau_saved_plans") or [])
+                  if _p.get("id") is not None}
+        return jobs_plaene_eintragen(chars, _zu, _namen)
 
     def _jobs_rest_auffrischen(self, jetzt=None):
         """Nur Restzeit und Balken neu rechnen (Uhr, ohne ESI)."""
         import time as _t
         from .mw_helpers import job_fortschritt
         jetzt = _t.time() if jetzt is None else jetzt
-        for g, lbl, bar in list(getattr(self, "_jobs_uhr_teile", []) or []):
+        # (emm1299) auch die Zeilen der aufgeklappten Kachel laufen mit
+        for g, lbl, bar in (list(getattr(self, "_jobs_uhr_teile", []) or [])
+                            + list(getattr(self, "_jobs_liste_uhr_teile", [])
+                                   or [])):
             try:
                 if g.get("ende") is not None and not g.get("paused"):
                     g["rest"] = max(0, int(g["ende"] - jetzt))
@@ -4575,6 +6363,220 @@ class BauplanTabs:
                 lbl.setText(self._jobs_rest_text(g))
             except RuntimeError:
                 pass          # Karte schon geloescht (neu gezeichnet)
+        try:
+            self._jobs_kachel_fertig_zeigen(jetzt)     # emm1299
+            self._jobs_liste_kopf_setzen(jetzt)
+        except RuntimeError:
+            pass              # Seite schon abgeraeumt
+
+    # ------------------------------------------------------------------
+    # KACHELN ZUM AUFKLAPPEN (emm1299) - s. `_jobs_seite_bauen`.
+    _JOBS_LISTE_SICHTBAR = 10
+    # Englische Schluessel, uebersetzt erst beim Anzeigen (Regel 6).
+    _WOCHENTAGE = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+    def _jobs_wann_text(self, ende):
+        """Wochentag, Datum, Uhrzeit eines Endes (Ortszeit): "Wed 09.12.
+        14:30" - Nutzer: "welcher Tag welche Uhrzeit es sein wird"."""
+        from datetime import datetime as _dt
+        _d = _dt.fromtimestamp(ende)
+        return t(self._WOCHENTAGE[_d.weekday()]) + _d.strftime(" %d.%m. %H:%M")
+
+    def _jobs_fertig_text(self, ende, jetzt):
+        """"Alles fertig in ..." fuer das spaeteste Ende einer Liste. Ohne
+        laufenden Job leer; ist das Ende schon vorbei: nur noch abliefern."""
+        from .mw_helpers import jobs_dauer_kurz
+        if ende is None:
+            return ""
+        if ende <= jetzt:
+            return t("All done \u2713 \u2013 ready to deliver")
+        return t("All done in {dauer} \u00b7 {wann}").format(
+            dauer=jobs_dauer_kurz(ende - jetzt), wann=self._jobs_wann_text(ende))
+
+    def _jobs_kachel_fertig_zeigen(self, jetzt):
+        """Die Zeile "Alles fertig in ..." auf den Kacheln Manufacturing /
+        Reactions / Science - laeuft mit der Uhr mit."""
+        _listen = getattr(self, "_jobs_listen", None) or {}
+        for _art in ("mfg", "react", "sci"):
+            _fl = (self._jobs_kacheln.get(_art) or {}).get("done")
+            if _fl is None:
+                continue
+            _li = _listen.get(_art)
+            _fl.setText("" if _li is None else self._jobs_fertig_text(
+                _li.get("fertig_ende"), jetzt))
+
+    def _jobs_kacheln_stil(self):
+        """Pfeil und Rahmen der klickbaren Kacheln: die offene traegt den
+        Pfeil nach unten und einen cyan Rand. Die READY-Kachel behaelt ihren
+        eigenen Rahmen (gruen mit Abholbereitem, emm809) - dort zeigt nur
+        der Pfeil den Zustand. Rahmenstaerke bleibt 1 px (kein Springen)."""
+        _offen = getattr(self, "_jobs_kachel_offen", None)
+        for _schl, _kc in (getattr(self, "_jobs_kacheln", None) or {}).items():
+            _pf = _kc.get("pfeil")
+            if _pf is None:
+                continue
+            try:
+                _pf.setPixmap(icons.klapp_pixmap(_schl == _offen))
+                if _schl != "ready":
+                    _rand = theme.CYAN if _schl == _offen else theme.BORDER
+                    _kc["rahmen"].setStyleSheet(
+                        f"QFrame#Card{{background:{theme.PANEL2}; "
+                        f"border:1px solid {_rand}; border-radius:{theme.RAD};}}"
+                        f"QFrame#Card:hover{{border:1px solid {theme.CYAN};}}")
+            except RuntimeError:
+                pass
+
+    def _jobs_kachel_klick(self, schl):
+        """Klick auf eine Kachel: ihre Liste auf - oder wieder zu, wenn sie
+        schon offen war. Es ist immer hoechstens EINE Liste offen."""
+        self._jobs_kachel_offen = (
+            None if getattr(self, "_jobs_kachel_offen", None) == schl
+            else str(schl))
+        self.settings["jobs_kachel_offen"] = self._jobs_kachel_offen or ""
+        config.save_settings_async(self.settings)
+        self._jobs_kacheln_stil()
+        self._jobs_liste_zeichnen()
+        self._jobs_rest_auffrischen()
+
+    def _jobs_liste_kopf_setzen(self, jetzt):
+        """Kopfzeile der offenen Liste: Titel der Kachel, Anzahl, und wann
+        alles fertig ist (laeuft mit der Uhr mit)."""
+        from html import escape as _esc
+        _schl = getattr(self, "_jobs_kachel_offen", None)
+        _li = (getattr(self, "_jobs_listen", None) or {}).get(_schl)
+        if not _schl or _li is None:
+            return
+        _kc = self._jobs_kacheln[_schl]
+        _teile = [f'<span style="color:{_kc["farbe"]}; font-weight:800; '
+                  f'letter-spacing:1px;">' + _esc(str(_kc["titel"])) + '</span>']
+        if _schl == "ready":
+            _teile.append(_esc(t("\u2713 {n} ready to deliver").format(
+                n=_li["n_ready"])))
+        else:
+            _teile.append(_esc(t("{n} running job(s)").format(n=_li["n"])))
+            if _li["paused"]:
+                _teile.append(_esc(f'{_li["paused"]} ' + t("paused")))
+            _ft = self._jobs_fertig_text(_li["fertig_ende"], jetzt)
+            if _ft:
+                _teile.append("<b>" + _esc(_ft) + "</b>")
+        _kopf = " \u00b7 ".join(_teile)
+        # JE BAUPLAN EINE ZEILE (emm1306): wie viele seiner Jobs in dieser
+        # Liste laufen und wann der LETZTE davon fertig ist - "wann bin ich
+        # fuer diesen Bauplan mit allen Manufacturing-Slots durch". Nur
+        # Jobs, die die Job-Zuordnung einem Plan zuschreibt; der Rest wird
+        # als "ohne Bauplan" gezaehlt, nie einem Plan zugeschlagen.
+        if _schl != "ready":
+            from .mw_helpers import jobs_dauer_kurz
+            for _pe in (_li.get("plans") or ()):
+                if _pe["ende"] is None:
+                    continue
+                _wann = (t("ready to deliver") if _pe["ende"] <= jetzt else
+                         t("done in {dauer} \u00b7 {wann}").format(
+                             dauer=jobs_dauer_kurz(_pe["ende"] - jetzt),
+                             wann=self._jobs_wann_text(_pe["ende"])))
+                _kopf += (f'<br><span style="color:{theme.AMBER}; '
+                          f'font-weight:700;">' + _esc(str(_pe["name"]))
+                          + "</span> \u00b7 "
+                          + _esc(t("{n} job(s)").format(n=_pe["n"]))
+                          + " \u00b7 " + _esc(_wann))
+            if _li.get("no_plan"):
+                _kopf += (f'<br><span style="color:{theme.MUTED};">'
+                          + _esc(t("{n} job(s) without build plan").format(
+                              n=_li["no_plan"])) + "</span>")
+        self._jobs_liste_kopf.setText(_kopf)
+
+    def _jobs_liste_zeichnen(self):
+        """Die Liste der offenen Kachel neu aufbauen (oder verstecken).
+        Laufende Jobs: bald Fertiges oben, je Zeile Kuerzel, "8x Item (n
+        runs)", Charakter, Restzeit; READY: je Charakter und Item eine
+        Zeile. Gleiche Zeilenform wie auf den Charakter-Karten."""
+        import time as _t
+        from .mw_helpers import job_anzeigename
+        box = getattr(self, "_jobs_liste_box", None)
+        if box is None:
+            return
+        lay = self._jobs_liste_lay
+        while lay.count():
+            _w = lay.takeAt(0).widget()
+            if _w is not None:
+                _w.setParent(None)
+                _w.deleteLater()
+        self._jobs_liste_zeilen = []
+        self._jobs_liste_uhr_teile = []
+        schl = getattr(self, "_jobs_kachel_offen", None)
+        li = (getattr(self, "_jobs_listen", None) or {}).get(schl)
+        if not schl or li is None:
+            box.hide()
+            return
+        namen = (self._jobs_daten or {}).get("namen") or {}
+        gruppen = li["ready"] if schl == "ready" else li["laufend"]
+        hoehen = []
+        for g in gruppen:
+            farbe = self._jobs_farbe(g["art"])
+            nm = job_anzeigename(namen.get(g["tid"]) or f"#{g['tid']}",
+                                 g["activity_id"])
+            if schl == "ready":
+                text = f"{g['n']}\u00d7 {nm}"
+            else:
+                text = t("{name} ({n} runs)").format(name=nm, n=g["runs"])
+                if g["n"] > 1:
+                    text = f"{g['n']}\u00d7 " + text
+            zeile = JobZeile(t(self._JOB_KUERZEL.get(int(g["activity_id"] or 0), "?")),
+                             text, self._jobs_rest_text(g), farbe,
+                             corp=bool(g.get("corp")), wer=g["wer"],
+                             plan=g.get("plan"))
+            zeile.setMinimumHeight(26)
+            _tip = [str(namen.get(g["tid"]) or g["tid"]),
+                    self._jobs_art_name(g["activity_id"]), str(g["wer"]),
+                    t("{n} job(s) \u00b7 {r} runs").format(
+                        n=g["n"], r=(g["runs"] if schl == "ready"
+                                     else g["n"] * g["runs"]))]
+            if g.get("plan"):
+                _tip.append(t("Build plan: {name}").format(name=g["plan"]))
+            _tip += [self._jobs_wann_text(_e) for _e in g.get("enden") or ()]
+            zeile.setToolTip("\n".join(_tip))
+            zeile.name.setToolTip("\n".join(_tip))
+            zeile.rest.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if schl == "ready":
+                zeile.rest.setStyleSheet(
+                    f"font-family:{theme.MONO}; color:{theme.GREEN}; "
+                    f"background:transparent;")
+                zeile.setValue(1000)
+            else:
+                if g["paused"]:
+                    zeile.rest.setStyleSheet(
+                        f"font-family:{theme.MONO}; color:{theme.AMBER}; "
+                        f"background:transparent;")
+                zeile.setValue(int(round((g.get("fortschritt") or 0.0) * 1000)))
+                self._jobs_liste_uhr_teile.append((g, zeile.rest, zeile))
+            lay.addWidget(zeile)
+            self._jobs_liste_zeilen.append((g, zeile))
+            hoehen.append(max(26, zeile.sizeHint().height()))
+        if not gruppen:
+            leer = QLabel(t("nothing ready to deliver") if schl == "ready"
+                          else t("no running jobs"))
+            leer.setStyleSheet(f"color:{theme.MUTED}; background:transparent;")
+            lay.addWidget(leer)
+            hoehen.append(max(20, leer.sizeHint().height()))
+        # Charakter und Restzeit als SPALTEN: ueberall gleich breit.
+        _wb = max((zl.wer.sizeHint().width() for _g, zl in self._jobs_liste_zeilen
+                   if zl.wer is not None), default=0)
+        _rb = max((zl.rest.sizeHint().width()
+                   for _g, zl in self._jobs_liste_zeilen), default=0)
+        _pb1306 = max((zl.plan.sizeHint().width()
+                       for _g, zl in self._jobs_liste_zeilen
+                       if zl.plan is not None), default=0)
+        for _g, zl in self._jobs_liste_zeilen:
+            if zl.plan is not None:
+                zl.plan.setMinimumWidth(_pb1306)
+            if zl.wer is not None:
+                zl.wer.setMinimumWidth(_wb)
+            zl.rest.setMinimumWidth(_rb)
+        _sicht = hoehen[:self._JOBS_LISTE_SICHTBAR]
+        self._jobs_liste_roll.setFixedHeight(
+            sum(_sicht) + lay.spacing() * (len(_sicht) - 1) + 2)
+        self._jobs_liste_kopf_setzen(_t.time())
+        box.show()
 
     def _build_build_tab(self):
         w = QWidget()
@@ -4718,6 +6720,9 @@ class BauplanTabs:
         btn_row.setSpacing(8)
         btn_row.addWidget(self.b_compute_btn, 1)
         btn_row.addWidget(self.b_cap_mode)
+        # (emm1366) "?" - Rundgang durch den Scanner.
+        self.b_hilfe_btn = self._hilfe_knopf("scanner")
+        btn_row.addWidget(self.b_hilfe_btn)
         sg.addLayout(btn_row, 3, 0, 1, 2)
 
         # BLAUPAUSEN-TIPPFELD + BAUPLAN-KNOPF ENTFERNT (Nutzer: "kann weg").
@@ -4770,6 +6775,7 @@ class BauplanTabs:
         stitle.setObjectName("Muted")
         sg.addWidget(stitle, 0, 0, 1, 4)
         self.bs_loc = QComboBox(); self.bs_loc.setMinimumWidth(220)
+        tippen_ohne_stern(self.bs_loc)             # emm1127
         self._reload_bau_loc()
         self.bs_sec = QComboBox()
         for lab, v in [("Highsec (×1.0)", 1.0), ("Lowsec (×1.9)", 1.9),
@@ -5422,7 +7428,28 @@ class BauplanTabs:
             if _obc_hier is not None:
                 _noetig706 = int(_obc_hier[2] or 0)
                 _haben706 = int(getattr(self, "_bd_own_bpc_runs", 0) or 0)
-                if _haben706 and _noetig706 > _haben706:
+                # (emm1344) KENNT ESI DEINE KOPIEN UND REICHEN SIE NICHT,
+                # WIRD DER REST ERFUNDEN - die Zeile sagt dann das, nicht
+                # mehr "0 ISK invention cost". Dieselbe Regel wie die
+                # Rechnung (`industry.own_bpc_rest_runs`).
+                try:
+                    _eig1344 = int(self._resolve_inv_owned_runs().get(
+                        _obc_hier[1], 0) or 0)
+                except Exception:
+                    _eig1344 = 0
+                _rest1344 = industry.own_bpc_rest_runs(
+                    _obc_hier[1], _noetig706,
+                    {"inv_manual_override": {_obc_hier[1]: True},
+                     "inv_owned_runs": {_obc_hier[1]: _eig1344}})
+                if _rest1344 > 0:
+                    _warn1344 = QLabel(t(
+                        "\u26a0 Your copies cover {haben} run(s), the plan needs {noetig}. The other {rest} run(s) are invented \u2013 datacores and decryptors for them are on the shopping list, and the material is calculated with the weaker ME of copy and invention."
+                    ).format(haben=_eig1344, noetig=_noetig706,
+                             rest=_rest1344))
+                    _warn1344.setStyleSheet(f"color:{theme.AMBER};")
+                    _warn1344.setWordWrap(True)
+                    fb_v.addWidget(_warn1344)
+                elif _haben706 and _noetig706 > _haben706:
                     _warn706 = QLabel(t(
                         "⚠ Your copy covers {haben} run(s), the plan needs "
                         "{noetig}. The missing ones would have to be invented or "
@@ -5565,7 +7592,13 @@ class BauplanTabs:
         char_row_lbl.setStyleSheet("font-size:11px;")
         char_row_l.addWidget(char_row_lbl)
         inv_char_combo = QComboBox()
-        inv_char_combo.addItem(t("\u2014 Best automatically \u2014"), 0)
+        inv_char_combo.addItem(t("\u2014 Automatic: weakest Inv character \u2014"), 0)
+        inv_char_combo.setToolTip(t(
+            "Automatic: the run planner spreads the invention jobs over ALL "
+            "characters with the Inv tick, so the plan calculates with the "
+            "weakest of them \u2013 otherwise you end up with too few T2 "
+            "copies. Pick one character here if only that one invents, or "
+            "untick Inv for badly skilled characters."))
         _char_names_map = {c["character_id"]: (c.get("character_name") or c.get("name")
                                                 or str(c["character_id"]))
                            for c in store.list_characters()}
@@ -5720,10 +7753,18 @@ class BauplanTabs:
             _tl.setContentsMargins(12, 6, 12, 6); _tl.setSpacing(12)
             # "Buy datacores/decryptors" stehen seit 26.09.2026 (Nutzer) in der
             # Seitenleiste, Karte "Buy or not?" ganz oben (mw_bauplan_fenster).
-            _tl.addStretch()
+            # LINKS, NICHT RECHTS (Nutzer-Bild 28.11.2026, "wo?"): die Zeile
+            # war leer - das Feld sass rechts aussen und lag hinter der
+            # Seitenleiste, weil die Karten breiter sind als der sichtbare
+            # Bereich. Links ist es immer zu sehen.
             _tl.addWidget(QLabel(t("Free science slots:")))
             self._inv_slots = QSpinBox()
-            self._inv_slots.setRange(1, 30)
+            # BIS 100 (Nutzer 28.11.2026: "ich kann nicht ueber 10 slots hinaus
+            # ... ich habe ja soviele charaktere. man sollte die moeglichen
+            # Slots auf 50 erweitern koennen"). Der Regler je Karte reicht
+            # bis zu DIESEM Feld (Vorgabe 10); mit vielen Charakteren sind
+            # mehr als 30 Science-Slots normal.
+            self._inv_slots.setRange(1, 100)
             self._inv_slots.setValue(int(getattr(self, "_bd_inv_slots", 10) or 10))
             self._inv_slots.setToolTip(t(
                 "Your simultaneously usable science slots (in game at the bottom "
@@ -5731,6 +7772,7 @@ class BauplanTabs:
                 "Limits how many copies can really work in parallel."))
             ohne_mausrad(self._inv_slots)
             _tl.addWidget(self._inv_slots)
+            _tl.addStretch()
 
             def _slots_neu(v):
                 self._bd_inv_slots = int(v)
@@ -5746,6 +7788,21 @@ class BauplanTabs:
             cards_layout.insertWidget(insert_at, _top)
             self._bd_inv_top = _top          # b-Suite
             insert_at += 1
+        # (emm1353) ALTER EINGEFRORENER PLAN OHNE MERKER: der Skill-Faktor
+        # je Blaupause wird aus den Mengen des Schnappschusses
+        # zurueckgerechnet (s. `_inv_faktor_aus_schnappschuss`). Leer =
+        # nicht eingefroren, Merker vorhanden oder nicht eindeutig.
+        self._bd_inv_rek1353 = {}
+        _fz1353 = getattr(self, "_bd_frozen", None)
+        if (isinstance(_fz1353, dict) and _fz1353.get("plan_snapshot")
+                and not isinstance(_fz1353.get("inv_skill_mod"), dict)):
+            try:
+                self._bd_inv_rek1353 = self._inv_faktor_aus_schnappschuss(
+                    _fz1353, items, recipes) or {}
+            except Exception as _e1353:
+                self._bd_inv_rek1353 = {}
+                self._log_exception("Invention: frozen attempts",
+                                    str(_e1353))
         for tid, bp_id, runs_needed, inv in items:
             self._bd_invention_targets.add(tid)
             t1_bp, base_runs, base_prob_sde, datacores = inv
@@ -5755,6 +7812,25 @@ class BauplanTabs:
             # Daten bleibt der Modifier bei 1.0 (reiner SDE-Basiswert, wie
             # bisher) - kein Raten.
             _skill_mod, _skill_char = self._bau_invention_skill_modifier_with_char(t1_bp)
+            # EINGEFRORENER PLAN: DER GEMERKTE FAKTOR GILT (emm1338, Nutzer
+            # 10.12.2026: "ich habe ... zu wenig Symmetry Decryptoren im
+            # Hangar, aber dabei hatte ich doch einst alles gekauft?").
+            # GEMESSEN: die eingefrorene Einkaufsliste kaufte 487, diese
+            # Karte (und mit ihr Run planner und Kopieranleitung) rechnete
+            # Wochen spaeter mit den HEUTIGEN Inv-Haken 614 Versuche - der
+            # Plan stand fest, seine Erfolgschance nicht. Jetzt merkt das
+            # Einfrieren den Faktor je Blaupause; solange eingefroren,
+            # rechnet die Karte damit. Alte Plaene ohne den Merker rechnen
+            # wie bisher mit dem heutigen Stand.
+            from .mw_helpers import inv_skill_mod_fest as _ismf1338
+            _fest1338 = _ismf1338(getattr(self, "_bd_frozen", None), bp_id)
+            if _fest1338 is None:                       # emm1353
+                try:
+                    _fest1338 = self._bd_inv_rek1353.get(int(bp_id))
+                except (TypeError, ValueError):
+                    _fest1338 = None
+            if _fest1338 is not None:
+                _skill_mod, _skill_char = _fest1338, t("frozen plan")
             base_prob = min(1.0, base_prob_sde * _skill_mod)
             card = QFrame(); card.setObjectName("Card")
             outer = QVBoxLayout(card); outer.setContentsMargins(14, 10, 14, 10)
@@ -5821,7 +7897,12 @@ class BauplanTabs:
             # "[Symbol] Name x8 · [Symbol] Name x8 · Skills x1.392 Name".
             # Der lange Erklaertext bleibt als Tooltip erhalten.
             _via_txt = (t("pinned") if getattr(self, "_bd_invention_char", 0)
-                       else t("best character marked \u201eFor invention\u201c"))
+                       else t("weakest character marked \u201eFor invention\u201c "
+                              "that may start this job \u2013 the jobs are "
+                              "spread over them"))
+            if _fest1338 is not None:
+                _via_txt = t("as it was when the plan was frozen \u2013 the "
+                             "purchase list was built with it")
             import html as _h_sk
             if _skill_mod > 1.0 + 1e-9:
                 # DER CHARAKTERNAME IST DIE WICHTIGSTE INFORMATION (Nutzer:
@@ -5846,7 +7927,14 @@ class BauplanTabs:
                 _skill_lbl.setToolTip(t(
                     "\u26A0 <b>No skill bonus included</b> (base SDE value) - mark a "
                     "character as \u201eFor invention\u201c in the build characters tab "
-                    "+ \u201eLoad job slots\u201c for the real, higher success chance."))
+                    "+ \u201eLoad job slots\u201c for the real, higher success chance.")
+                    + (("<br>" + t(
+                        "The weakest character with the Inv tick decides: "
+                        "<b>{name}</b> has no usable invention skills for this "
+                        "blueprint (or they are not loaded). Untick Inv for this "
+                        "character or load the job slots.").format(
+                            name=_h_sk.escape(str(_skill_char))))
+                       if _skill_char and _fest1338 is None else ""))
             _skill_lbl.setStyleSheet("font-size:13px;")
 
             # Ingame-Layout nachgebaut: LINKS Input (Datacores + Decryptor mit
@@ -6315,8 +8403,17 @@ class BauplanTabs:
             _sec_i = float((inv_struct or {}).get("security", 1.0) or 1.0)
             _inv_struct_pct = ((self._struct_extra_rig_pct(inv_struct, "invention")
                                 if inv_struct else 0) or 0) * _sec_i
-            _copy_rig_pct = ((self._struct_extra_rig_pct(inv_struct, "copy")
-                              if inv_struct else 0) or 0) * _sec_i
+            # KOPIER-STRUKTUR (emm1112): eigene Zuweisung im Structures-Tab,
+            # sonst die Invention-Struktur wie bisher. Rig, Sicherheit und
+            # Rolle kommen von DER Struktur, in der kopiert wird.
+            _cp_struct = (self._struct_for_activity(
+                "copy", override=getattr(self, "_bd_struct_override", None))
+                if has_structs else None) or inv_struct
+            _sec_c = float((_cp_struct or {}).get("security", 1.0) or 1.0)
+            _rolle_c = self._STRUCT_ROLE_TIME.get(
+                (_cp_struct or {}).get("type", "npc"), {}).get("mfg", 0.0)
+            _copy_rig_pct = ((self._struct_extra_rig_pct(_cp_struct, "copy")
+                              if _cp_struct else 0) or 0) * _sec_c
             _rolle_i = self._STRUCT_ROLE_TIME.get(
                 (inv_struct or {}).get("type", "npc"), {}).get("mfg", 0.0)
             _adv_i, _sci_i = self._inv_zeit_skills(_skill_char)
@@ -6324,7 +8421,7 @@ class BauplanTabs:
                 _inv_time_base, "invention", _rolle_i, _inv_struct_pct, _adv_i)
             _copy_time_per_run = industry.science_jobzeit(
                 recipes.activity_time.get((t1_bp, industry.COPYING), 0) or 0,
-                "copy", _rolle_i, _copy_rig_pct, _adv_i, _sci_i)
+                "copy", _rolle_c, _copy_rig_pct, _adv_i, _sci_i)
 
             def _recompute(dc_lbls1035=dc_lbls1035,
                           combo=combo, bp_id=bp_id, base_runs=base_runs,
@@ -6337,7 +8434,9 @@ class BauplanTabs:
                           build_seconds_0dec=build_seconds_0dec,
                           inv_time_per_attempt=_inv_time_per_attempt,
                           inv_struct_pct=_inv_struct_pct,
-                          copy_secs_per_attempt=_copy_time_per_run):
+                          copy_secs_per_attempt=_copy_time_per_run,
+                          zeit_skills1161=(_adv_i, _sci_i),
+                          tid1361=tid):
                 key = combo.currentData()
                 dv = next((v for n, v in decryptor_list if n == key),
                           (1.0, 0, 0, 0, None))
@@ -6614,7 +8713,7 @@ class BauplanTabs:
                         + " \u00b7 ".join(_teile) + '</span>')
                     _sw["lbl"].setToolTip(t(
                         "{total} copy runs in total for {att} required attempts.\n"
-                        "{waves} job waves one after another (each wave {par} jobs "
+                        "{waves} job rounds one after another (each round {par} jobs "
                         "in parallel).\n"
                         "You have to make the copies yourself first \u2013 with ONE "
                         "original, copy jobs run one after another."
@@ -6692,7 +8791,15 @@ class BauplanTabs:
                     "prob": outcome.get("prob"),
                     "ipa": float(inv_time_per_attempt or 0),
                     "cpr": float(copy_secs_per_attempt or 0),
+                    # (emm1161) mit WELCHEN Skills ipa/cpr gerechnet sind -
+                    # der Run planner rechnet daraus die Zeit des Charakters
+                    # um, dem er den Job zuteilt.
+                    "zeit_skills": [int(zeit_skills1161[0] or 0),
+                                    int(zeit_skills1161[1] or 0)],
                     "t1": int(t1_bp or 0),
+                    # (emm1361) fuer die Liste "T2 copies needed"
+                    "tid": int(tid1361 or 0),
+                    "runs_noetig": int(runs_needed or 0),
                 }
                 # Runplaner-Science-Block folgt der Karte (emm425).
                 self._science_spaeter()
@@ -7124,7 +9231,17 @@ class BauplanTabs:
             _out_je_run = {}
         # NACHLAUF-RUNS (emm646) - EINE Stelle fuer beide Reiter
         # (Materialien UND Runplaner), siehe `_nachlauf_fuer_plan`.
-        _nachlauf, _nachkauf = self._nachlauf_fuer_plan(plan, stock,
+        # MIT DEM ECHTEN BESTAND, NICHT DEM EINFRIER-MERGE (emm1183, Nutzer
+        # 02.12.2026: "laut Bauplan habe ich genug Material, es reichte aber
+        # nicht"). GEMESSEN an seinem Plan: Fernite Alloy fuer 51 Runs
+        # gekauft (5'096), die Knoepfe verlangten 58 (7 Nachlauf-Runs). Hier
+        # ging `stock` hinein = max(Einfrier-Stand, live): mit jedem
+        # gestarteten Job sank der Bedarf, der Bestand blieb bei 5'096 - die
+        # Luecke (564) verschwand. DRITTES VORKOMMEN desselben Fehlers
+        # (emm636, emm671 - dort fuer den Run planner behoben, dieser
+        # Aufrufer gab die versteckende Zahl weiter). `None` -> die
+        # Funktion holt `_bd_echter_bestand()`, wie der Run planner.
+        _nachlauf, _nachkauf = self._nachlauf_fuer_plan(plan, None,
                                                         _rest_runs)
         _zusammen = self._zusammenlegen_fuer_plan(plan, _rest_runs)
         buy = plan.get("buy") or {}
@@ -8070,6 +10187,28 @@ class BauplanTabs:
             # Zeile sagen - sonst sieht es aus, als haette das Werkzeug den
             # Bestand verloren. Im Dialog gibt es die Unterscheidung
             # ("0 - not on site") laengst, hier fehlte sie.
+            # WO LIEGT ES? (emm1170, Discord-Wunsch) - aus dem letzten Abruf
+            # von Stock locations, einmal je Fuellen berechnet. Ist die Seite
+            # noch nie geladen worden, bleibt der Tooltip, wie er war (der
+            # Rechtsklick "Where is it?" laedt sie).
+            if "_orte1170" not in locals():
+                try:
+                    from .. import lagerorte as _lo1170
+                    _ld1170 = getattr(self, "_lager_daten", None) or {}
+                    _orte1170 = _lo1170.orte_je_item(
+                        _ld1170.get("zeilen"), _ld1170.get("ort_namen"))
+                except Exception as _e1170:
+                    _orte1170 = {}
+                    self._log_exception("Materials: Orte", str(_e1170))
+            _ol1170 = _orte1170.get(int(r["tid"])) or []
+            if _ol1170 and 3 in _exact:
+                _exact[3] = (_exact[3] + "\n" + t(
+                    "Where it lies (Stock locations, last load):")
+                    + "".join("\n  \u00b7 " + _n1170 + ": "
+                              + f"{_m1170:,}".replace(",", "'")
+                              for _n1170, _m1170 in _ol1170[:5])
+                    + (("\n  " + t("\u2026 and {n} more location(s)").format(
+                        n=len(_ol1170) - 5)) if len(_ol1170) > 5 else ""))
             _ges_row = int((_besitz_gesamt or {}).get(int(r["tid"]), 0) or 0)
             if _ges_row > int(_q_esi) and 3 in _exact:
                 _exact[3] = _exact[3] + t(
@@ -8162,6 +10301,9 @@ class BauplanTabs:
                     _node.setToolTip(_ci, _src_it.toolTip())
             _node.setData(0, Qt.UserRole, r["tid"])
             _node.setData(6, Qt.UserRole + 1, _st_rank)
+            # (emm1211) die EXAKTE Fehlmenge fuer "-> Shopping list".
+            _node.setData(5, Qt.UserRole,
+                          int(_missing_q) if _missing_q and _missing_q > 0 else None)
             _ic0 = self._table_icon(r["tid"])
             if _ic0:
                 _node.setIcon(0, _ic0)
@@ -8259,7 +10401,9 @@ class BauplanTabs:
                 _bar.setStyleSheet(
                     f"QProgressBar{{background:{theme.schleier(0.05)}; "
                     f"border:none; border-radius:{theme.RAD_KLEIN}; color:{_scol}; "
-                    f"font-size:11px; text-align:center;}}"
+                    # (emm1169, Discord-Wunsch 23.11.2026: Status-Schrift
+                    # zu klein) dieselbe Groesse wie die anderen Spalten.
+                    f"font-size:{theme.FS_BASE}; text-align:center;}}"
                     f"QProgressBar::chunk{{background:{theme.schleier(0.10)}; "
                     f"border-radius:{theme.RAD_KLEIN};}}")
                 tbl.setItemWidget(_node, 6, _bar)
@@ -8500,7 +10644,257 @@ class BauplanTabs:
                     _st[str(_k)] = int(_v)
             except (TypeError, ValueError):
                 continue
-        return {"std": _std, "stufen": _st}
+        _aus = {"std": _std, "stufen": _st}
+        # (emm1171) Reglerstellung je Stufe - nur wenn eine gesetzt ist, damit
+        # ein Plan ohne Regler genauso aussieht wie bisher.
+        from .mw_helpers import regler_bereinigen as _rb1171
+        _rg1171 = _rb1171(_z.get("regler"))
+        if _rg1171:
+            _aus["regler"] = _rg1171
+        # (emm1180) Science-Stufen, die "schnellster zuerst" verteilt wurden.
+        from .mw_helpers import science_reihe_bereinigen as _srb1180
+        _sr1180z = _srb1180(_z.get("science_schnell"))
+        if _sr1180z:
+            _aus["science_schnell"] = _sr1180z
+        return _aus
+
+    # ------------------------------------------------------------------
+    # EINKAUF UND RUN PLANNER (emm1178, Nutzer 02.12.2026: "Eine Nachricht
+    # sollte aufploppen wenn man auf Copy all Materials klickt und fragen ob
+    # man den Runplaner fertig eingestellt hat, weil man nach Material
+    # einkauf den Runplaner nicht mehr verstellen darf ... Ja laesst einem
+    # die Materialien kaufen ..., Nein fuehrt einem direkt zum Runplaner").
+    def _plan_eingefroren(self):
+        return bool((getattr(self, "_bd_frozen", None) or {}).get("ts"))
+
+    def _inv_gesperrt(self):
+        """EINGEFROREN = AUCH DIE INVENTION STEHT (emm1181, Nutzer
+        02.12.2026: "invention wenn das die rechnung aendern koennte dann
+        muessen wir mit einfrieren"). GEMESSEN (Such-Agent): im
+        eingefrorenen Plan kommen die Runs aus dem Schnappschuss, Decryptor
+        und Relic aber LIVE aus dem Reiter - Versuche, Datacore-Mengen,
+        Einkaufsliste und der Copying/Invention-Block liefen dem
+        eingekauften Plan davon. -> True + Hinweis, wenn gesperrt."""
+        if not self._plan_eingefroren():
+            return False
+        try:
+            self._flash_tip(t("Plan is frozen \u2013 unfreeze it to change "
+                              "the invention."))
+        except Exception:
+            pass
+        return True
+
+    def _inv_sperre_setzen(self, layout):
+        """Im eingefrorenen Plan sperren, was die INVENTION SELBST aendert:
+        Dropdowns (Decryptor, Relic), Haken (Own BPC, Zusatzkopien) und
+        Zahlenfelder (ME/TE). FREI bleiben seit emm1191 die Job-Regler und
+        das Feld "Free science slots" - sie verteilen nur, wie die Jobs
+        laufen, am Material aendern sie nichts. Kopier-Knoepfe bleiben
+        bedienbar. -> Anzahl gesperrter Elemente."""
+        if not self._plan_eingefroren() or layout is None:
+            return 0
+        from PySide6.QtWidgets import QAbstractSpinBox
+        w = layout.parentWidget()
+        if w is None:
+            return 0
+        n = 0
+        _tip = t("Plan is frozen \u2013 unfreeze it to change the invention.")
+        _frei1191 = getattr(self, "_inv_slots", None)     # "Free science slots"
+        for _typ in (QComboBox, QAbstractSpinBox, QCheckBox):
+            for _c in w.findChildren(_typ):
+                if _c is _frei1191:
+                    continue
+                _c.setEnabled(False)
+                _c.setToolTip(_tip)
+                n += 1
+        return n
+
+    # ------------------------------------------------------------------
+    # (emm1210, 03.12.2026) Das Vergleichsfenster "Menge je Job" (emm1177)
+    # ist ausgebaut: der Tools-Eintrag wurde nicht gebraucht (Nutzer) und
+    # stuerzte beim Oeffnen ab. Die reine Rechnung `mw_helpers.
+    # je_job_vergleich` bleibt (aa1177/aa1178/aa1184 pruefen damit die
+    # Rundung je Job).
+
+    def _runplan_regler_setzen(self, stage, pct):
+        """Reglerstellung einer Stufe merken (0 = links = entfernen), im
+        offenen gespeicherten Plan sichern und den Run planner neu fuellen."""
+        # KEINE SPERRE IM EINGEFRORENEN PLAN MEHR (emm1191, Nutzer
+        # 02.12.2026: "wir nehmen runplanner frieren wieder raus und machen
+        # das mit der Reserve"). Die Sperre aus emm1178 sollte den Einkauf
+        # an die eingestellten Runs binden - seit emm1189 reicht das
+        # gekaufte Material fuer JEDE Reglerstellung (Reserve je Job).
+        from .mw_helpers import regler_bereinigen as _rb1171
+        _z = self._runplan_ziel_jetzt()
+        _rg = dict(_rb1171(_z.get("regler")))
+        try:
+            _p = max(0, min(100, int(pct or 0)))
+        except (TypeError, ValueError):
+            _p = 0
+        if _p > 0:
+            _rg[str(stage)] = _p
+        else:
+            _rg.pop(str(stage), None)
+        _rg = _rb1171(_rg)
+        if _rg:
+            _z["regler"] = _rg
+        else:
+            _z.pop("regler", None)
+        _pid = getattr(self, "_bd_open_plan_id", None)
+        if _pid is not None:
+            for _pl in (self.settings.get("bau_saved_plans") or []):
+                if isinstance(_pl, dict) and _pl.get("id") == _pid:
+                    _pl["runplan_ziel"] = self.runplan_ziel_aus_plan(
+                        {"runplan_ziel": _z})
+                    config.save_settings_async(self.settings)
+                    break
+        cb = getattr(self, "_char_roles_on_change", None)
+        if cb:
+            cb()
+        return _rg
+
+    def _science_reihe_merken(self, stufen):
+        """Welche Science-Stufen "schnellster zuerst" verteilt sind, am
+        offenen Plan merken und im gespeicherten sichern (emm1180). Zeichnet
+        NICHTS neu - laeuft mitten im Fuellen des Blocks. SPEICHERT NICHT
+        SELBST (b2w: ein Regler-Zug = genau EIN Speichern): der Merker steht
+        im Plan und geht mit dem naechsten Speichern mit - spaetestens mit
+        dem ersten Haken, und erst mit einem Haken zaehlt er."""
+        from .mw_helpers import science_reihe_bereinigen as _srb1180
+        _z = self._runplan_ziel_jetzt()
+        _neu = _srb1180(stufen)
+        if _neu:
+            _z["science_schnell"] = _neu
+        else:
+            _z.pop("science_schnell", None)
+        _pid = getattr(self, "_bd_open_plan_id", None)
+        if _pid is not None:
+            for _pl in (self.settings.get("bau_saved_plans") or []):
+                if isinstance(_pl, dict) and _pl.get("id") == _pid:
+                    _pl["runplan_ziel"] = self.runplan_ziel_aus_plan(
+                        {"runplan_ziel": _z})
+                    break
+
+    def _runplan_regler_bauen(self, tbl, stage_item, stage):
+        """Regler + Zieldauer in die Titelzeile der Stufe setzen."""
+        from PySide6.QtWidgets import QSlider
+        from .mw_basis import ohne_mausrad
+        from .mw_helpers import regler_bereinigen as _rb1171
+        _lo, _hi = (getattr(self, "_bd_regler_grenzen", None) or ({}, {}))
+        lo = float(_lo.get(stage) or 0)
+        hi = float(_hi.get(stage) or 0)
+        if lo <= 0:
+            return None                      # Stufe ohne Jobs: kein Regler
+        fest = bool(getattr(self, "_bd_planer_fest_aktiv", False))
+        raum = hi > lo * 1.001
+        pct = int(_rb1171(self._runplan_ziel_jetzt().get("regler")).get(stage, 0))
+        w = QWidget()
+        hb = QHBoxLayout(w)
+        hb.setContentsMargins(4, 1, 8, 1)
+        hb.setSpacing(6)
+        l_li = QLabel(t("fast"))
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(0, 100)
+        sl.setSingleStep(5)
+        sl.setPageStep(10)
+        sl.setValue(pct if (raum and not fest) else 0)
+        sl.setMinimumWidth(160)
+        sl.setMaximumWidth(300)
+        ohne_mausrad(sl)
+        # DEUTLICH GEZEICHNET (emm1173, Nutzer 02.12.2026: "mir ist der Regler
+        # noch etwas zu unerkenntlich, zeichne ihn etwas staerker"): dicke
+        # Bahn mit Rahmen, der gezogene Teil amber gefuellt, grosser amberner
+        # Griff. Gesperrt bleibt er sichtbar grau. Der Stil sitzt NUR am
+        # Regler (ein Stil am Container wuerde sich an den Tooltip vererben).
+        sl.setFixedHeight(22)
+        sl.setStyleSheet(
+            f"QSlider::groove:horizontal{{height:8px; border-radius:{theme.RAD_KLEIN}; "
+            f"background:{theme.PANEL2}; border:1px solid {theme.AMBER_DIM};}}"
+            f"QSlider::sub-page:horizontal{{height:8px; border-radius:{theme.RAD_KLEIN}; "
+            f"background:{theme.AMBER};}}"
+            f"QSlider::handle:horizontal{{width:14px; height:18px; "
+            f"margin:-6px 0; border-radius:{theme.RAD_KLEIN}; background:{theme.AMBER}; "
+            f"border:2px solid {theme.PANEL};}}"
+            f"QSlider::handle:horizontal:hover{{background:{theme.AMBER}; "
+            f"border:2px solid {theme.AMBER_DIM};}}"
+            f"QSlider::groove:horizontal:disabled{{border:1px solid "
+            f"{theme.MUTED};}}"
+            f"QSlider::handle:horizontal:disabled{{background:{theme.MUTED};}}"
+            f"QSlider::sub-page:horizontal:disabled{{background:{theme.MUTED};}}")
+        l_re = QLabel(t("long jobs"))
+        for _lb1173 in (l_li, l_re):
+            _lb1173.setObjectName("")
+            _lb1173.setStyleSheet(f"color:{theme.AMBER}; font-weight:700;")
+        l_z = QLabel("")
+        l_z.setMinimumWidth(96)
+        # GESAMTDAUER BEIM ZIEHEN (emm1172): der Plan wird mit der Stellung
+        # unter der Maus durchgerechnet (ohne zu zeichnen) - Gesamtdauer,
+        # Charaktere und Jobs stehen sofort da. Kurz entprellt, damit das
+        # Ziehen fluessig bleibt.
+        _vt = QTimer(w)
+        _vt.setSingleShot(True)
+        _vt.setInterval(60)
+
+        def _vorschau():
+            from .mw_helpers import regler_vorschau as _rv1172
+            _rg = dict(_rb1171(self._runplan_ziel_jetzt().get("regler")))
+            _rg[str(stage)] = int(sl.value())
+            _d = getattr(self, "_bd_science_dauer", None) or {}
+            _fn = getattr(self, "_bd_regler_planen", None)
+            _v = (_rv1172(_fn, _rg, self._bd_regler_grenzen,
+                          _d.get("copy"), _d.get("inv"))
+                  if _fn is not None else None)
+            self._bd_regler_vorschau = _v                 # b-Suite
+            if not _v:
+                return
+            try:
+                # (emm1175, Nutzer 02.12.2026: "die laenge des Ganzenplans
+                # muss ich da nicht sehen, die steht ja oben ... ich will nur
+                # die Zeit je Stufe sehen pro Regler") NUR DIE STUFE - die
+                # Gesamtdauer stand vorn, der Stufenwert dahinter war
+                # abgeschnitten und wurde fuer die Stufe gehalten.
+                l_z.setText("\u2248" + self._fmt_dur(
+                    int(_v["stufen"].get(stage) or 0)))
+            except RuntimeError:             # Zeile schon neu gebaut
+                pass
+        _vt.timeout.connect(lambda: _vorschau())
+
+        def _zeigen(v):
+            if not raum or fest:
+                l_z.setText("")
+            elif v <= 0 and not sl.isSliderDown():
+                l_z.setText("")
+            else:
+                _vt.start()
+        if raum and not fest and sl.value() > 0:
+            _vorschau()                       # gemerkte Stellung: gleich zeigen
+        if fest:
+            sl.setEnabled(False)
+            w.setToolTip(t("This plan is distributed with \u201eBuild in parallel\u201c \u2013 its distribution is fixed, the slider does not apply."))
+        elif not raum:
+            sl.setEnabled(False)
+            w.setToolTip(t("No room here: this stage cannot run longer \u2013 one job already holds all runs, or the blueprint copies fix the number of jobs."))
+        else:
+            w.setToolTip(t("Left = as fast as possible (many jobs at once).\nRight = long jobs: the same runs on fewer slots and fewer characters, the fastest characters first \u2013 fewer starts and fewer logins.\nThe end of the slider is reached when one job holds all runs of an item or the blueprint copies allow no more."))
+        sl.valueChanged.connect(lambda v: _zeigen(int(v)))
+
+        def _fertig():
+            self._runplan_regler_setzen(stage, sl.value())
+        sl.sliderReleased.connect(lambda: _fertig())
+        # Tastatur / Klick in die Bahn: kein sliderReleased - dann zaehlt die
+        # Aenderung selbst, sobald der Griff nicht gezogen wird.
+        sl.actionTriggered.connect(lambda _a: QTimer.singleShot(
+            0, lambda: (None if sl.isSliderDown() else _fertig())))
+        for x in (l_li, sl, l_re, l_z):
+            hb.addWidget(x)
+        hb.addStretch(1)
+        tbl.setItemWidget(stage_item, 2, w)
+        _rg = getattr(self, "_bd_regler_widgets", None)
+        if _rg is None:
+            _rg = {}
+            self._bd_regler_widgets = _rg
+        _rg[str(stage)] = sl                      # b-Suite
+        return sl
 
     def _runplan_ziel_jetzt(self):
         """Die Zielzeit des OFFENEN Plans (nie None)."""
@@ -8576,6 +10970,291 @@ class BauplanTabs:
     # GEMESSEN: der Regler hatte in der Spalte rund 150 px fuer 27 Rasten -
     # 5 Pixel je Stunde. Ein Auswahlfeld trifft jede Stunde, ohne Zielen.
     _RUNPLAN_TAGE_MAX = 7
+
+    def _selbstpruefung_melden(self, wo, befunde):
+        """Befunde der Selbstpruefung ins Schrittprotokoll (emm1222) - jede
+        Meldung je Fenster nur EINMAL, sonst fuellt eine Neuberechnung nach
+        der anderen das Protokoll. `_selbst_letzte` haelt den Stand der
+        letzten Pruefung je Ort (fuer die Suiten und zum Nachsehen). Die
+        Namen tragen bewusst KEIN `_bd_`: die Karten-Schaetzung ruft
+        hierher ueber die Leih-Sicht, und der Merker soll am Fenster
+        bleiben (emm1215)."""
+        letzte = getattr(self, "_selbst_letzte", None)
+        if not isinstance(letzte, dict):
+            letzte = self._selbst_letzte = {}
+        letzte[str(wo)] = list(befunde or [])
+        gesehen = getattr(self, "_selbst_gesehen", None)
+        if not isinstance(gesehen, set):
+            gesehen = self._selbst_gesehen = set()
+        for _code, _text in (befunde or []):
+            _key = (str(wo), _code, _text)
+            if _key in gesehen:
+                continue
+            if len(gesehen) > 500:
+                gesehen.clear()
+            gesehen.add(_key)
+            _zahl = getattr(self, "_selbst_zaehler", None)
+            if not isinstance(_zahl, dict):
+                _zahl = self._selbst_zaehler = {}
+            _zahl[_code] = _zahl.get(_code, 0) + 1
+            self._log_step("SELF-CHECK %s (%s): %s" % (_code, wo, _text))
+        return list(befunde or [])
+
+    def _bd_ueberschuss_messen(self, plan):
+        """MESSZEILE "plan surplus:" im Schrittprotokoll (emm1242): Wert
+        dessen, was der Plan ueber seinen Bedarf hinaus herstellt (Hub-
+        Preise des Fensters), getrennt nach Reaktionen und Fertigung, dazu
+        die fuenf groessten Posten. Nur bei geaendertem Stand."""
+        try:
+            from .mw_helpers import ueberschuss_wert
+            _u = ueberschuss_wert(
+                plan, getattr(self, "_bd_pricemap", None),
+                getattr(getattr(self, "_bd_recipes", None),
+                        "reaction_products", None))
+            _nm = store.cached_names([z[0] for z in _u["zeilen"][:5]]) or {}
+            _zeile = ("plan surplus: total %.0f ISK in %d item(s) | reactions "
+                      "%.0f | manufacturing %.0f | no price %d | plan total "
+                      "%.0f | top: %s" % (
+                          _u["gesamt"], len(_u["zeilen"]), _u["reaktion"],
+                          _u["bau"], _u["ohne_preis"],
+                          float((plan or {}).get("total_cost") or 0.0),
+                          "; ".join("%s %.0f x = %.0f" % (
+                              _nm.get(z[0]) or _nm.get(str(z[0])) or z[0],
+                              z[1], z[2]) for z in _u["zeilen"][:5])
+                          or "none"))
+            if getattr(self, "_ueberschuss_log", None) != _zeile:
+                self._ueberschuss_log = _zeile
+                self._log_step(_zeile)
+            return _u
+        except Exception as _e1242:
+            self._log_exception("Plan surplus measure", str(_e1242))
+            return None
+
+    def _bd_steuer_zeilen(self, plan):
+        """DETAILS: BESITZER-STEUER JE STRUKTUR (emm1233/1234). Unter
+        "Invention" steht die Summe, darunter je Struktur eine Zeile (Name,
+        Satz, ISK). Die Steuer ist TEIL der Job-Kosten und (Kopieren,
+        Invention) der Invention-Zeile - grau, kein zweiter Abzug (wie
+        Reprocessing-Steuer und Buy-Order-Gebuehr). Ohne Angaben im Plan
+        (alter eingefrorener Plan, Pauschale) bleiben die Zeilen weg.
+        Liefert die gezeigten Zeilen (fuer die Pruefung)."""
+        from ..sprache import t as _txt
+        from .mw_helpers import steuer_je_struktur, STEUER_ZEILEN_MAX
+        _vals = getattr(self, "_bd_detail_val_lbls", None) or {}
+        _caps = getattr(self, "_bd_detail_caps", None) or {}
+        zeilen = steuer_je_struktur(plan)
+        _stil = "font-size:11px; font-weight:700; color:%s;" % theme.MUTED
+        _kopf_v, _kopf_c = _vals.get("job_tax_rows"), _caps.get("job_tax_rows")
+        if _kopf_v is not None:
+            _kopf_v.setText(isk(sum(z[2] for z in zeilen), suffix=False)
+                            if zeilen else "\u2013")
+            _kopf_v.setStyleSheet(_stil)
+            _kopf_v.setVisible(bool(zeilen))
+        if _kopf_c is not None:
+            _kopf_c.setVisible(bool(zeilen))
+        for i in range(STEUER_ZEILEN_MAX):
+            _v, _c = _vals.get("job_tax_row_%d" % i), _caps.get("job_tax_row_%d" % i)
+            if _v is None or _c is None:
+                continue
+            if i >= len(zeilen):
+                _v.setVisible(False)
+                _c.setVisible(False)
+                continue
+            name, satz, betrag = zeilen[i]
+            if name is None:
+                voll = _txt("other structures")
+            else:
+                voll = name or _txt("no structure assigned")
+            kurz = voll if len(voll) <= 30 else voll[:29] + "\u2026"
+            if satz is not None:
+                kurz += " (%s %%)" % ("%.2f" % satz)
+            _c.setText("    \u21b3 " + kurz)
+            _v.setText(isk(betrag, suffix=False))
+            _v.setStyleSheet(_stil)
+            _tip = _txt("Tax that the owner of {name} charges on your jobs "
+                        "there. Part of the job cost and invention rows, not "
+                        "deducted again.").format(name=voll)
+            _c.setToolTip(_tip)
+            _v.setToolTip(_tip)
+            _c.setVisible(True)
+            _v.setVisible(True)
+        # MESSZEILE im Schrittprotokoll (emm1238, Nutzer 03.12.2026: "ja
+        # schaue nach" - sein Fenster ist von der Sitzung aus nicht zu sehen,
+        # das Protokoll schon). Nur wenn sich der Stand aendert.
+        try:
+            _zeile = "plan tax: total %.0f | %s" % (
+                sum(z[2] for z in zeilen),
+                "; ".join("%s %s %.0f" % (
+                    ("other" if z[0] is None else (z[0] or "-")),
+                    ("?" if z[1] is None else "%.2f%%" % z[1]), z[2])
+                    for z in zeilen) or "no rows")
+            if getattr(self, "_steuer_log_letzte", None) != _zeile:
+                self._steuer_log_letzte = _zeile
+                self._log_step(_zeile)
+        except Exception:
+            pass
+        return zeilen
+
+    def _bd_selbstpruefung_geld(self, plan, total, mat_buch, stock_cost,
+                                multihub):
+        from .mw_helpers import selbstpruefung_geld
+        return self._selbstpruefung_melden("window", selbstpruefung_geld(
+            plan, total, mat_buch=mat_buch, stock_cost=stock_cost,
+            multihub=multihub))
+
+    def _bd_selbstpruefung_struktur(self, ohne_kandidaten, gesamt):
+        """`ohne_kandidaten` = [(Name, Stufe)] der Run-planner-Jobs ohne
+        Struktur. Gemeldet wird nur, wo eine ANGELEGTE Struktur die Stufe
+        kann - wer keine Refinery hat, reagiert zu Recht ohne Bonus."""
+        from .mw_helpers import selbstpruefung_struktur
+        structs = self.settings.get("bau_structures", []) or []
+        ohne = [n for n, stufe in (ohne_kandidaten or [])
+                if any(self._struct_kann(s, stufe) for s in structs)]
+        return self._selbstpruefung_melden(
+            "run planner", selbstpruefung_struktur(ohne, gesamt))
+
+    def _multihub_diagnose_schreiben(self, plan, buy_surplus, vols, pfn,
+                                     tinfo, names):
+        """Der Einkauf des offenen Plans je Material in eine Textdatei
+        (emm1213): `multihub_diagnose_an.txt` mit "Activate Multi-Hub",
+        `multihub_diagnose_aus.txt` ohne - zwei Dateien, damit beide
+        Staende nebeneinander liegen.
+
+        WOZU (Nutzer 03.12.2026: "Mit multi Hub aktiv habe ich weniger
+        Profit, warum?"): die Orderbuecher der Hubs liegen nur im Fenster,
+        von aussen ist nicht nachzurechnen, welcher Preis ein Material
+        bekommen hat. Die Datei stellt je Material nebeneinander: Menge,
+        Preis des gescannten Hubs, den Preis der Rechnung (`pfn`), den
+        besten Preis je gescanntem Hub und die Aufteilung ueber die
+        Leitern (dieselben Bausteine wie die Karte: `multihub_leiter` /
+        `multihub_split`). Reines Protokoll - rechnet nichts, aendert
+        nichts. Ohne gescannte Buecher wird nichts geschrieben.
+        Rueckgabe: der Pfad oder None."""
+        import os as _os
+        import time as _zt
+        from .. import config as _cfg
+        _stand = getattr(self, "_bd_mh_stand", None) or {}
+        _roh = _stand.get("books") or {}
+        if not _roh:
+            return None
+        _an = bool(getattr(self, "_bd_multi_hub_an", False))
+        _pfad = _os.path.join(
+            _cfg.app_data_dir(),
+            "multihub_diagnose_%s.txt" % ("an" if _an else "aus"))
+        _books = self._bd_multihub_books() or {}
+        _fr = dict(getattr(self, "_bd_buy_hub_fracht", None) or {})
+        _basis = getattr(self, "_bd_pricemap", None) or {}
+        _nm = (lambda _t: str((names or {}).get(int(_t)) or _t))
+        _z = (lambda _v: f"{int(round(float(_v or 0))):,}".replace(",", "'"))
+        _p = (lambda _v: "-" if _v is None else f"{float(_v):,.2f}".replace(",", "'"))
+        _plan = plan or {}
+        _buy = {}
+        for _k, _v in (_plan.get("buy") or {}).items():
+            try:
+                _buy[int(_k)] = int(_v or 0)
+            except (TypeError, ValueError):
+                continue
+        _aus = []
+        _a = _aus.append
+        _a("=" * 78)
+        _a("MULTI-HUB DIAGNOSE   (Activate Multi-Hub: %s)"
+           % ("ON" if _an else "OFF"))
+        _a("written: " + _zt.strftime("%Y-%m-%d %H:%M:%S"))
+        _ts = _stand.get("ts")
+        _a("hub scan: " + (_zt.strftime("%Y-%m-%d %H:%M:%S", _zt.localtime(_ts))
+                           if _ts else "-"))
+        _a("=" * 78)
+        _a("ACTIVE BUY HUBS (key | name | freight ISK/m3 | order side):")
+        for _k, _l in (self._bd_buy_hub_locs() or []):
+            _a(f"  {_k} | {(_l or {}).get('label')} | "
+               f"{_fr.get(_k, 0)} | {self._bd_hub_seite(_k)}")
+        _a("scanned books: " + ", ".join(sorted(str(_k) for _k in _roh)))
+        _a("books used by the price function: "
+           + ", ".join(sorted(str(_k) for _k in _books)))
+        _a("hubs dropped (freight minimum): " + ", ".join(sorted(
+            str(_h) for _h in (getattr(self, "_bd_mh_pauschal_aus", None) or ()))))
+        _a("")
+        _a("PLAN TOTALS (ISK):")
+        for _k in ("mat_cost", "job_cost", "inv_cost", "stock_cost",
+                   "total_cost"):
+            _a(f"  {_k}: {_z(_plan.get(_k))}")
+        _ti = tinfo or {}
+        _a("TRANSPORT: volume %s m3 | per m3 %s | minimum %s | total %s | "
+           "freight inside the material price: %s"
+           % (_z(_ti.get("volume")), _z(_ti.get("cost_m3")),
+              _z(_ti.get("cost_min")), _z(_ti.get("cost")),
+              bool(_ti.get("rate_in_price"))))
+        _rp = _plan.get("reprocess") or {}
+        _a("")
+        _a("REPROCESSING: saving %s | steps %d"
+           % (_z(_rp.get("ersparnis")), len(_rp.get("schritte") or [])))
+        for _s in (_rp.get("schritte") or []):
+            _deckt = ", ".join(f"{_nm(_m)} {_z(_q)}"
+                               for _m, _q in (_s.get("deckt") or {}).items())
+            _a(f"  {_nm(_s.get('erz'))[:34]:<34} qty {_z(_s.get('menge')):>12} "
+               f"cost {_z(_s.get('kosten')):>16} replaces "
+               f"{_z(_s.get('ersetzt')):>16} tax {_z(_s.get('steuer_kosten')):>12}"
+               f"{'  MARKET-LIMITED' if _s.get('markt_begrenzt') else ''}"
+               f"  -> {_deckt}")
+        _a("")
+        _hubs = sorted(str(_k) for _k in _roh)
+        _a("SHOPPING LIST (plan quantity, without buffer). 'scan' = price of "
+           "the scanned hub, 'calc' = price the plan calculates with, "
+           "'best' = cheapest order per scanned hub (price x depth of that "
+           "order), 'split' = units x raw cost per hub over the order books.")
+        _a("  ITEM                                    QTY          SCAN          "
+           "CALC   QTYxCALC         SPLIT RAW   REST")
+        _sum_basis = _sum_calc = _sum_roh = _sum_land = 0.0
+        _ohne_basis = _ohne_buch = 0
+        _zeilen = []
+        for _t, _q in _buy.items():
+            _vol = float((vols or {}).get(_t, 0) or 0)
+            _b = _basis.get(_t)
+            try:
+                _c = pfn(_t) if pfn is not None else None
+            except Exception:
+                _c = None
+            _lt = industry.multihub_leiter(_books, _t, _fr, _vol)
+            _sp, _rest = (industry.multihub_split(_lt, _q) if _lt
+                          else ({}, _q))
+            _r = sum(_x[1] for _x in _sp.values())
+            _ld = sum(_x[2] for _x in _sp.values())
+            _best = []
+            for _h in _hubs:
+                _o = ((_roh.get(_h) or {}).get(_t)
+                      or (_roh.get(_h) or {}).get(str(_t)) or [])
+                if _o:
+                    _best.append(f"{_h}={_p(_o[0][0])}x{_z(_o[0][1])}")
+            _teil = " ".join(f"{_h}:{_z(_x[0])}={_z(_x[1])}"
+                             for _h, _x in sorted(_sp.items()))
+            if _b is None:
+                _ohne_basis += 1
+            else:
+                _sum_basis += _q * float(_b)
+            if not _lt:
+                _ohne_buch += 1
+            _sum_calc += _q * float(_c or 0)
+            _sum_roh += _r
+            _sum_land += _ld
+            _zeilen.append((_q * float(_c or 0), (
+                f"  {_nm(_t)[:34]:<34} {_z(_q):>12} {_p(_b):>13} {_p(_c):>13} "
+                f"{_z(_q * float(_c or 0)):>10} {_z(_r):>17} {_z(_rest):>6}"
+                f"   vol {_vol:g} | best {' '.join(_best) or '-'} | "
+                f"split {_teil or '-'}")))
+        for _w, _zl in sorted(_zeilen, key=lambda _e: -_e[0]):
+            _a(_zl)
+        _a("")
+        _a("SUMS (ISK): qty x scan %s (%d without scan price) | qty x calc %s"
+           " | split raw %s | split incl. freight %s | %d item(s) without "
+           "a book" % (_z(_sum_basis), _ohne_basis, _z(_sum_calc),
+                       _z(_sum_roh), _z(_sum_land), _ohne_buch))
+        _a("buffered list: %d item(s), %s units"
+           % (len(buy_surplus or {}),
+              _z(sum(int(_v or 0) for _v in (buy_surplus or {}).values()))))
+        _a("END")
+        with open(_pfad, "w", encoding="utf-8") as _fh:
+            _fh.write("\n".join(_aus) + "\n")
+        return _pfad
 
     def _planer_diagnose_schreiben(self, jobs, chars, te, res, names, type_id):
         """Die EINGABEN und das ERGEBNIS des Runplaners in eine Textdatei.
@@ -8658,208 +11337,6 @@ class BauplanTabs:
         # de_scan4: an
         with open(_pfad, "w", encoding="utf-8") as _fh:
             _fh.write("\n".join(_z2) + "\n")
-
-    def _runplan_ziel_feld(self, tbl, item, stage, min_sek=0.0, min_info=None):
-        """Zielzeit einer Stufe: zwei Auswahlfelder, Tage und Stunden.
-
-        NUTZER 24.09.2026: "vielleicht sollten wir den Regler weglassen und
-        stattdessen 2 Dropdowns einfuegen, Tage Stunden" - und danach: "das
-        Dropdown erlaubt Einstellungen, die nicht moeglich sind, 0 d und 1 h
-        geht nicht".
-
-        WAS NICHT GEHT, STEHT NICHT ZUR WAHL. Die Stufe braucht eine
-        Mindestdauer (`stage_min_times`, gemessen) - jede Zeit darunter
-        aendert am Plan nichts. Ein Auswahlfeld, das sie trotzdem anbietet,
-        verspricht etwas, das nicht eintritt; deshalb beginnen die Stunden
-        beim kleinsten moeglichen Wert, und die Tage beginnen bei den vollen
-        Tagen der Mindestdauer. Der erste Eintrag heisst "so schnell wie
-        moeglich" und ist genau diese Mindestdauer.
-        """
-        import math
-        from PySide6.QtWidgets import (QComboBox as _QCb, QHBoxLayout as _QHb,
-                                       QWidget as _QWd, QLabel as _QLb)
-        _LEER = -999      # "keine Stundenangabe" (Strich), s. _stunden_fuellen
-        _min_h = max(0, int(math.ceil(float(min_sek or 0.0) / 3600.0)))
-        _ziel = self._runplan_ziel_stunden(stage)
-        _box = _QWd()
-        _lay = _QHb(_box)
-        _lay.setContentsMargins(2, 0, 4, 0)
-        _lay.setSpacing(4)
-        _cd = _QCb(_box)          # Tage (plus die zwei Sonderfaelle)
-        _cd.addItem(t("as fast as possible"), 0)
-        for _d in range(_min_h // 24, self._RUNPLAN_TAGE_MAX + 1):
-            _cd.addItem(t("{n} d").format(n=_d), _d + 1000)   # +1000 = echte Tage
-        _cd.addItem(t("as long as it takes"), -1)
-        # BREITE GEMESSEN, NICHT GERATEN (Nutzer 25.09.2026: "as fast as
-        # possible ist abgeschnitten"). Die festen 120 px reichten hier
-        # offscreen; auf seinem Windows sind dieselben Widgets rund 1,6-1,85x
-        # breiter - derselbe Befund wie b66 und die ME/TE-Felder im
-        # Multi-Bauplan. Deshalb der groessere von Vorgabe und gemessenem
-        # Bedarf.
-        _cd.setSizeAdjustPolicy(_QCb.AdjustToContents)
-
-        def _combo_breite(_cb, _mindest):
-            """Breite eines Auswahlfelds aus dem LAENGSTEN Eintrag - nicht
-            nur aus sizeHint. Zweiter Nutzer-Screenshot 26.09.2026: "as fast
-            as possibl" blieb im Feld selbst abgeschnitten, obwohl das Feld
-            seine sizeHint-Breite hatte. sizeHint kennt das Polster des
-            Themas (QComboBox: padding 3px 6px, 1 px Rahmen) und den Pfeil
-            nur ungefaehr; auf seinem Windows fehlten ein paar Pixel.
-            Gemessen: Textbreite + 12 px Polster + 2 px Rahmen + 24 px Pfeil
-            + 6 px Reserve, mindestens sizeHint + 8."""
-            _fmc = _cb.fontMetrics()
-            _txtw = max([_fmc.horizontalAdvance(_cb.itemText(_i))
-                         for _i in range(_cb.count())] or [0])
-            return max(_mindest, _cb.sizeHint().width() + 8, _txtw + 44)
-
-        _cd.setFixedWidth(_combo_breite(_cd, 120))
-        _ch = _QCb(_box)          # Stunden
-        _tip = t(
-            "How long may THIS stage run? Days and hours together. The first "
-            "entry is \u201eas fast as possible\u201c \u2013 the time the stage "
-            "needs anyway; anything shorter is not offered because it would "
-            "not change the plan. The more time you give it, the fewer "
-            "blueprints and slots the planner uses.")
-        if min_info and min_info.get("name"):
-            _tip += "\n\n" + t(
-                "Shorter than {d} is not possible: {name} needs {runs} run(s) "
-                "and can use {slots} slot(s) at once. More characters or more "
-                "blueprint copies for that item would shorten it."
-            ).format(d=self._fmt_dur(float(min_sek or 0.0)),
-                     name=min_info.get("name"),
-                     runs=int(min_info.get("runs") or 0),
-                     slots=int(min_info.get("slots") or 1))
-        _cd.setToolTip(_tip)
-        _ch.setToolTip(_tip)
-
-        def _stunden_fuellen(tage, wunsch=0, leer=False):
-            """Nur Stunden anbieten, die zusammen mit den Tagen ueber der
-            Mindestdauer liegen - sonst waere die Wahl folgenlos.
-
-            `leer=True` stellt einen Strich voran und waehlt ihn: ohne
-            gesetzte Zielzeit darf hier KEINE Stundenzahl stehen. Der Nutzer
-            las sonst eine Vorgabe, die es nicht gibt (25.09.2026: "da steht
-            7 h, sind aber eigentlich 5 h 36 m"; die 7 war bloss die
-            aufgerundete Mindestdauer). Auswaehlbar bleibt das Feld
-            trotzdem - wer eine Stunde waehlt, setzt damit ein Ziel."""
-            _ab = max(0, _min_h - int(tage) * 24) if int(tage) * 24 < _min_h else 0
-            _alt = _ch.blockSignals(True)
-            _ch.clear()
-            if leer:
-                _ch.addItem("\u2013", _LEER)
-            for _h in range(min(_ab, 23), 24):
-                _ch.addItem(t("{n} h").format(n=_h), _h)
-            _i = _ch.findData(_LEER if leer else int(wunsch))
-            _ch.setCurrentIndex(_i if _i >= 0 else 0)
-            _ch.setSizeAdjustPolicy(_QCb.AdjustToContents)
-            _ch.setFixedWidth(_combo_breite(_ch, 76))
-            _ch.blockSignals(_alt)
-
-        _st_lbl = _QLb(_box)
-        _st_lbl.setStyleSheet(f"color:{theme.CYAN}; font-weight:700;")
-        _st_lbl.setText(self._runplan_ziel_text(_ziel, _min_h))
-        if int(_ziel or 0) < 0:
-            _cd.setCurrentIndex(_cd.count() - 1)
-            _stunden_fuellen(0, leer=True)
-            _ch.setEnabled(False)
-        elif int(_ziel or 0) > 0:
-            _z = int(_ziel)
-            _i = _cd.findData(min(_z // 24, self._RUNPLAN_TAGE_MAX) + 1000)
-            _cd.setCurrentIndex(_i if _i >= 0 else 0)
-            _stunden_fuellen(_z // 24, _z % 24)
-        else:
-            # KEIN ZIEL = KEINE STUNDENZAHL, aber bedienbar: wer hier eine
-            # Stunde waehlt, setzt damit das Ziel (die Tage springen auf 0 d).
-            _cd.setCurrentIndex(0)
-            _stunden_fuellen(0, leer=True)
-        _lay.addWidget(_cd)
-        _lay.addWidget(_ch)
-        _lay.addWidget(_st_lbl, 1)
-
-        def _gewaehlt(*_a):
-            _d = int(_cd.currentData() or 0)
-            _hd = _ch.currentData()
-            if _d < 0:                      # so lange wie noetig
-                _ch.setEnabled(False)
-                _stunden_fuellen(0, leer=True)
-                _neu = -1
-            elif _d == 0 and _hd is not None and int(_hd) != _LEER:
-                # STUNDE OHNE TAGE: das ist ein Ziel, kein "so schnell wie
-                # moeglich". Die Tage springen sichtbar auf 0 d, sonst
-                # stuenden zwei Aussagen nebeneinander.
-                _neu = int(_hd)
-                _alt_d = _cd.blockSignals(True)
-                _i0 = _cd.findData(1000)
-                if _i0 >= 0:
-                    _cd.setCurrentIndex(_i0)
-                _cd.blockSignals(_alt_d)
-            elif _d == 0:                   # so schnell wie moeglich
-                _ch.setEnabled(True)
-                _stunden_fuellen(0, leer=True)
-                _neu = 0
-            else:
-                _ch.setEnabled(True)
-                _tage = _d - 1000
-                _stunden_fuellen(_tage, int(_ch.currentData() or 0))
-                _neu = _tage * 24 + int(_ch.currentData() or 0)
-            _st_lbl.setText(self._runplan_ziel_text(_neu, _min_h))
-            self._runplan_ziel_gewaehlt(stage, _neu)
-        _cd.currentIndexChanged.connect(_gewaehlt)
-        _ch.currentIndexChanged.connect(_gewaehlt)
-        tbl.setItemWidget(item, 2, _box)
-        # DIE SPALTE MUSS DAS FELD FASSEN (Nutzer 26.09.2026: "die
-        # Zeitdropdowns bissl abgeschnitten"). Die Blaupausen-Spalte ist
-        # 280 px breit (mw_bauplan_fenster); auf seinem Windows sind beide
-        # Auswahlfelder zusammen breiter - Qt schneidet das Feld dann am
-        # Spaltenrand ab, egal wie sauber seine eigene Breite gemessen ist.
-        # Gemessen: feste Breiten der zwei Felder + Abstand + Platz fuer
-        # die Textzeile daneben.
-        _need = (_cd.width() + _ch.width() + 3 * _lay.spacing()
-                 + _st_lbl.fontMetrics().horizontalAdvance(_st_lbl.text()) + 12)
-        if tbl.columnWidth(2) < _need:
-            tbl.setColumnWidth(2, int(_need))
-        return _cd
-
-    def _runplan_ziel_alle_gewaehlt(self, stunden):
-        """Die Vorgabe fuer ALLE Stufen setzen (und Ausnahmen zuruecknehmen).
-
-        Sonst waehlte man oben etwas, und unten bliebe eine Stufe stumm bei
-        ihrem alten Regler stehen - zwei Aussagen ueber dieselbe Sache.
-        """
-        _h = int(stunden or 0)
-        _z = self._runplan_ziel_jetzt()
-        if _h == int(_z.get("std", 0) or 0) and not (_z.get("stufen") or {}):
-            return
-        _z["stufen"] = {}
-        self._runplan_ziel_setzen(None, _h)
-        _fn = getattr(self, "_bd_full_rebuild", None)
-        if _fn is not None:
-            QTimer.singleShot(0, _fn)
-
-    def _runplan_ziel_gewaehlt(self, stage, stunden):
-        """Auswahl uebernehmen und den Plan neu rechnen lassen."""
-        if int(stunden or 0) == self._runplan_ziel_stunden(stage):
-            return
-        self._runplan_ziel_setzen(stage, stunden)
-        _fn = getattr(self, "_bd_full_rebuild", None)
-        if _fn is not None:
-            QTimer.singleShot(0, _fn)
-
-    @staticmethod
-    def _runplan_ziel_text(stunden, min_h=0):
-        """Beschriftung eines Zielwerts. 0 und -1 bekommen einen eigenen
-        Satz - eine Zahl waere dort eine Behauptung ueber eine Dauer, die
-        gar nicht eingestellt ist."""
-        _h = int(stunden or 0)
-        if _h < 0:
-            return t("as long as it takes")
-        if _h <= 0 or (min_h and _h <= int(min_h)):
-            return t("as fast as possible")
-        if _h < 24:
-            return t("{n} h").format(n=_h)
-        if _h % 24 == 0:
-            return t("{n} d").format(n=_h // 24)
-        return t("{d} d {h} h").format(d=_h // 24, h=_h % 24)
 
     def _planer_diagnose_fortschritt(self, plan, names, plan_runs, rest_budget):
         """Anhang an planer_diagnose.txt: WOHER der Rest je Item kommt.
@@ -8988,6 +11465,71 @@ class BauplanTabs:
             for _t in sorted(_bdr, key=lambda t: -int(_bdr.get(t) or 0)):
                 _a(f"  {_nm(_t)[:30]:<30} {_z(_bdr.get(_t)):>7} von "
                    f"{_z(plan_runs.get(int(_t)))} Runs gedeckt")
+        # BLAUPAUSEN-STAND (emm1239, Nutzer 03.12.2026: "Build time ist
+        # wieder auf 42 Tage gesprungen"). GEMESSEN: Komponenten und
+        # Treibstoff liefen mit 1 Blaupause je Item statt 4-16 wie im
+        # gespeicherten Stand - WARUM der Deckel schrumpfte, stand nirgends.
+        # Hier steht, was der Cache je gebautem Item kennt und welchen
+        # Deckel der Planer daraus bekommt. Nur lesen, nichts rechnen.
+        try:
+            _cache9 = getattr(self, "_bd_owned_bp_cache", None)
+            _imjob9 = getattr(self, "_bd_bp_im_job", None) or {}
+            _p2b9 = getattr(getattr(self, "_bd_recipes", None),
+                            "product_to_bp", None) or {}
+            _cap9 = self._resolve_per_item_bp_cap() or {}
+            _a("")
+            _a("BLAUPAUSEN-STAND: Cache %s, im Job %s Typ(en), Abruf-Fehler: %s"
+               % ("FEHLT" if _cache9 is None else "%d Eintraege" % len(_cache9),
+                  len(_imjob9),
+                  "; ".join(str(_f) for _f in
+                            (getattr(self, "_bd_bp_fehler", None) or [])[:6])
+                  or "keine"))
+            _jc9, _jb9 = {}, {}
+            for _b9 in (_cache9 or []):
+                _jc9[str(_b9.get("char"))] = _jc9.get(str(_b9.get("char")), 0) + 1
+                _e9 = _jb9.setdefault(_b9.get("type_id"), [0, 0])
+                try:
+                    _q9 = int(_b9.get("quantity", 1) or 1)
+                except (TypeError, ValueError):
+                    _q9 = 1
+                _e9[0 if _b9.get("is_bpo") else 1] += _q9
+            _a("  je Charakter: " + (", ".join(
+                "%s %d" % (_k, _v) for _k, _v in sorted(_jc9.items())) or "-"))
+            # IM BESTAND (emm1240, sein Bild: 11 Fusion-Thruster-Originale im
+            # Container "00 Component BPO's", ESI-Blaupausenliste: 0): was
+            # die BESTANDS-Daten (Hangar + alle Container, je Charakter) von
+            # der Blaupause kennen - Originale und Kopien zusammen.
+            _ast9 = getattr(self, "_assets_struct", None) or {}
+            _best9 = {}
+            for _st9 in _ast9.values():
+                for _k9, _v9 in ((_st9 or {}).get("hangar") or {}).items():
+                    _best9[_k9] = _best9.get(_k9, 0) + int(_v9 or 0)
+                for _c9 in ((_st9 or {}).get("containers") or []):
+                    for _k9, _v9 in ((_c9 or {}).get("contents") or {}).items():
+                        _best9[_k9] = _best9.get(_k9, 0) + int(_v9 or 0)
+            _a("  Bestands-Daten: %d Charakter(e)" % len(_ast9))
+            _erg9 = getattr(self, "_bd_bp_aus_bestand", None) or {}
+            _a("  Aus dem Bestand ergaenzt (emm1241): %s" % (
+                ", ".join("%s +%d" % (_nm(_k9), _v9)
+                          for _k9, _v9 in sorted(_erg9.items(),
+                                                 key=lambda z: _nm(z[0])))
+                or "nichts - die Blaupausenliste kennt alle Originale"))
+            if _erg9 and getattr(self, "_bp_bestand_log", None) != _erg9:
+                self._bp_bestand_log = dict(_erg9)
+                self._log_step(
+                    "blueprint list incomplete: %d item(s) topped up from "
+                    "assets (%d originals)" % (len(_erg9), sum(_erg9.values())))
+            _a(f"  {'ITEM':<30} {'ORIGINALE':>9} {'KOPIEN':>7} {'IM JOB':>7} "
+               f"{'DECKEL':>7} {'IM BESTAND':>11}")
+            for _t in sorted(plan_runs, key=lambda t: _nm(t)):
+                _bp9 = (_p2b9.get(_t) or (None,))[0]
+                _e9 = _jb9.get(_bp9) or [0, 0]
+                _a(f"  {_nm(_t)[:30]:<30} {_e9[0]:>9} {_e9[1]:>7} "
+                   f"{len(_imjob9.get(_bp9) or _imjob9.get(int(_bp9 or 0)) or []):>7} "
+                   f"{str(_cap9.get(_t, '-')):>7} "
+                   f"{str(_best9.get(_bp9, 0) if _ast9 else '?'):>11}")
+        except Exception as _e9x:
+            _a("BLAUPAUSEN-STAND: nicht lesbar (%s)" % _e9x)
         _a("ENDE FORTSCHRITT")
         # de_scan2: an
         # de_scan4: an
@@ -9020,7 +11562,7 @@ class BauplanTabs:
                 for _c in range(tbl.columnCount()):
                     _z.setForeground(_c, QColor(theme.MUTED))
 
-    def _science_struktur(self):
+    def _science_struktur(self, art="invention"):
         """WO werden Kopieren und Invention gemacht? EINE Quelle (Regel 9).
 
         emm529 (Nutzer: "im Runplanner bei Copying und Invention steht ja gar
@@ -9055,8 +11597,10 @@ class BauplanTabs:
         try:
             # emm720: der Runplaner zeigt den Science-Ort DIESES Plans -
             # die Plan-eigene Struktur-Wahl gilt mit.
+            # emm1112: art="copy" -> die Kopier-Struktur (eigene Zuweisung,
+            # sonst die Invention-Struktur).
             _s = self._struct_for_activity(
-                "invention",
+                art,
                 override=getattr(self, "_bd_struct_override", None))
         except Exception:
             return None
@@ -9109,8 +11653,13 @@ class BauplanTabs:
         from ..sprache import t as _txt
         from PySide6.QtWidgets import QTreeWidgetItem
         from .mw_helpers import (science_verteilen, kopier_schritte,
+                                 science_dauer,
                                  t1_original_lage as _t1lage512)
         self._bd_science_names = names          # fuer _science_block_auffrischen
+        self._bd_science_dauer = {}             # emm1054: echte Dauer je Stufe
+        # (emm1099) "nichts zu erforschen" ist eine Auskunft - leer, nicht None.
+        from .mw_helpers import forschung_eingabe_schlank as _fes1099
+        self._bd_forschung_eingabe = _fes1099((), {}, (), (), ())
         needs = {int(b): i for b, i in
                  (getattr(self, "_bd_invention_needs", None) or {}).items()
                  if int((i or {}).get("attempts") or 0) > 0}
@@ -9181,11 +11730,32 @@ class BauplanTabs:
         # ihre Jobs, die naechste bekommt nur, was uebrig ist. Dieselbe
         # Regel wie `budget_eigene_zuerst` bei den Bau-Stufen.
         _job_pool = {}
+        # (emm1313) dieselben laufenden Jobs als OBJEKTE (fruehes Ende
+        # zuerst) - fuer die Restzeit der Zeile, die sie verbraucht.
+        _job_lauf1313 = {}
+        _punkt_rest1313 = [None]
+        _sc_rest1313 = {5: None, 8: None}      # (start, ende) des letzten Jobs je Stufe
 
-        def _punkt(tid, act, cname, brauch=1):
+        def _rest_setzen1313(z, act):
+            _r = _punkt_rest1313[0]
+            if _r:
+                z.setData(3, ROLLE_REST, _r)
+                if _sc_rest1313[act] is None or _r[1] > _sc_rest1313[act][1]:
+                    _sc_rest1313[act] = _r                  # emm1315
+                _zp1314 = z.parent()                    # emm1314
+                if _zp1314 is not None:
+                    _cr1314 = _zp1314.data(3, ROLLE_REST)
+                    if not _cr1314 or _r[1] > _cr1314[1]:
+                        _zp1314.setData(3, ROLLE_REST, _r)
+
+        _fremd1168 = [None]          # Charaktername des zuletzt fremd erkannten Jobs
+        _fremd_weg1168 = set()       # job_ids, die schon einer Zeile gehoeren
+
+        def _punkt(tid, act, cname, brauch=1, genau=None):
             """'run' / 'done' / None je ESI-Job dieses Charakters - und
             VERBRAUCHT bis zu `brauch` Jobs aus dem Pool dieser Zeile."""
             _key = (int(tid), int(act), cname or "")
+            _punkt_rest1313[0] = None
             if _key not in _job_pool:
                 _lauf, _fertig = [], []
                 for j in (aktiv.get(int(tid)) or []):
@@ -9193,21 +11763,48 @@ class BauplanTabs:
                         continue
                     if cname and j.get("char") and j.get("char") != cname:
                         continue
+                    if (j.get("job_id") is not None
+                            and j.get("job_id") in _fremd_weg1168):
+                        continue          # gehoert schon einer fremden Zeile
                     if j.get("status") == "ready":
                         _fertig.append(j)
                     elif j.get("status") in ("active", "paused"):
                         _lauf.append(j)
                 _job_pool[_key] = [len(_lauf), len(_fertig)]
+                _job_lauf1313[_key] = sorted(
+                    _lauf, key=lambda _q: str(_q.get("end_date") or ""))
             _n_lauf, _n_fertig = _job_pool[_key]
             _nimm = max(1, int(brauch or 1))
             _st = None
             if _n_lauf > 0:
                 _st = "run"
+                _gen1313 = _job_lauf1313.get(_key) or []
+                _punkt_rest1313[0] = _rest_jobs1313(_gen1313[:_nimm],
+                                                    self._iso_job_ts)
+                del _gen1313[:_nimm]
                 _n_lauf = max(0, _n_lauf - _nimm)
             elif _n_fertig > 0:
                 _st = "done"
                 _n_fertig = max(0, _n_fertig - _nimm)
             _job_pool[_key] = [_n_lauf, _n_fertig]
+            # (emm1168) KEIN JOB BEIM CHARAKTER DER ZEILE: dann zaehlt ein
+            # Job eines ANDEREN Charakters - aber nur, wenn Job-Runs und
+            # Runs je Kopie exakt stimmen (`genau`).
+            _fremd1168[0] = None
+            if _st is None and genau and cname:
+                from .mw_helpers import kopier_job_fremd as _kjf1168
+                _tr1168 = _kjf1168(aktiv.get(int(tid)) or [], act, cname,
+                                   genau[0], genau[1], _fremd_weg1168)
+                if _tr1168:
+                    _st = _tr1168[0]
+                    _fremd1168[0] = _tr1168[1]
+                    if _st == "run" and _tr1168[2] is not None:      # emm1313
+                        _punkt_rest1313[0] = _rest_jobs1313(
+                            [_q for _q in (aktiv.get(int(tid)) or [])
+                             if _q.get("job_id") == _tr1168[2]],
+                            self._iso_job_ts)
+                    if _tr1168[2] is not None:
+                        _fremd_weg1168.add(_tr1168[2])
             return _st
 
         # GANZ OBEN (emm434, Nutzer: "Copy und Invention wuerde ich ganz nach
@@ -9254,7 +11851,7 @@ class BauplanTabs:
             _cn = _cnames.get(int(cid)) or (str(cid) if cid else _txt(
                 "no character ticked"))
             ci = QTreeWidgetItem([
-                _cn + ("  ·  " + _txt("wave {n}").format(n=welle)
+                _cn + ("  ·  " + _txt("round {n}").format(n=welle)
                        if welle > 1 else ""),
                 "", _txt("{n}/{cap} slots").format(n=jobs, cap=cap), "", ""])
             ci.setForeground(0, QColor(theme.CYAN))
@@ -9281,9 +11878,27 @@ class BauplanTabs:
             b.clicked.connect(slot)
             return b
 
-        def _knopf_zeile(z, knoepfe):
+        def _knoepfe_sperren(knoepfe):
+            # GEDECKT = GESPERRT UND GRAU (emm1244) - dieselbe Regel und
+            # derselbe Satz wie in den Bau-Stufen (emm820).
+            for _b in knoepfe:
+                _b.setEnabled(False)
+                _b.setStyleSheet(
+                    f"QPushButton{{background:{theme.PANEL2}; "
+                    f"border:1px solid {theme.MUTED}; color:{theme.MUTED}; "
+                    f"border-radius:{theme.RAD_KLEIN}; padding:0px 10px; "
+                    f"font-weight:700;}}")
+                _b.setToolTip((_b.toolTip() or "") + "\n" + _txt(
+                    "This line is already covered (delivered or in "
+                    "build) - nothing left to copy or start here. "
+                    "The run count stays as a record of what was "
+                    "planned."))
+
+        def _knopf_zeile(z, knoepfe, aus=False):
             _cw = QWidget(); _cl = QHBoxLayout(_cw)
             _cl.setContentsMargins(4, 2, 4, 2); _cl.setSpacing(6)
+            if aus:
+                _knoepfe_sperren(knoepfe)
             for _b in knoepfe:
                 _cl.addWidget(_b)
             _cl.addStretch()
@@ -9320,7 +11935,33 @@ class BauplanTabs:
                     return True
             return False
 
-        def _zeilen_zustand(tid, act, cname, key, punkt=None):
+        # GELIEFERT JE ZEILE (emm1264, Nutzer 05.12.2026 mit Bild: "5
+        # Teilweise ausgegraut, teilweise nicht" und "Knopf sperre wenn ESI
+        # einen punkt setzt"). `_geliefert` oben sagt nur "IRGENDEIN Job
+        # dieser Blaupause ist geliefert" - stand eine Blaupause bei zwei
+        # Charakteren (bei ihm: Small Core Defense Field Extender II,
+        # Banana Motor 1 Job, Leziris Getflow 8 Jobs), bekamen BEIDE Zeilen
+        # den gruenen Punkt, waehrend die Knoepfe (emm1254) aktiv blieben.
+        # Jetzt EINE Entscheidung je Zeile fuer Punkt UND Sperre: gezaehlt
+        # werden die gelieferten Jobs des CHARAKTERS der Zeile, und eine
+        # Zeile verbraucht so viele, wie sie Jobs hat (zweite Welle
+        # desselben Charakters bekommt nur, was uebrig ist). Ein gelieferter
+        # Job OHNE Charakter-Angabe (alter Stand) geht an die erste Zeile,
+        # die ihn braucht.
+        _gel_pool1264 = {}
+
+        def _geliefert_zeile(tid, act, cid, brauch=1, fremde=False):
+            from .mw_helpers import (gelieferte_je_charakter,
+                                     gelieferte_nehmen)
+            if _seit_sc is None:
+                return False
+            _k = (int(tid), int(act))
+            if _k not in _gel_pool1264:
+                _gel_pool1264[_k] = gelieferte_je_charakter(
+                    _gel_sc, tid, act, _seit_sc, self._iso_job_ts)
+            return gelieferte_nehmen(_gel_pool1264[_k], cid, brauch, fremde)
+
+        def _zeilen_zustand(tid, act, cname, key, punkt=None, gel=None):
             """offen / laeuft / bereit / erledigt einer Science-Zeile.
 
             `punkt` ist das BEREITS gezogene Ergebnis von `_punkt` derselben
@@ -9332,7 +11973,10 @@ class BauplanTabs:
                 return "laeuft"
             if _p == "done":
                 return "bereit"
-            if _geliefert(tid, act) or key in checked:
+            # (emm1264) `gel` = die Entscheidung DIESER Zeile
+            # (`_geliefert_zeile`); ohne sie der alte, grobe Blick.
+            _gel1264 = gel if gel is not None else _geliefert(tid, act)
+            if _gel1264 or key in checked:
                 return "erledigt"
             return "offen"
 
@@ -9355,6 +11999,56 @@ class BauplanTabs:
                 z.setIcon(0, icons.lauf_punkt())
                 z.setToolTip(0, _txt("ESI: this job is running."))
 
+        # CHARAKTERZEILEN DES SCIENCE-BLOCKS (emm1244): {id(Zeile): (Zeile,
+        # [gedeckt je Position])} - am Ende hakt MoMa jede Zeile ab, deren
+        # Positionen ALLE gedeckt sind (wie in den Bau-Stufen).
+        _ci_zust1244 = {}
+        # GEDECKT WIRD JE ZEILE ENTSCHIEDEN, NICHT JE BLAUPAUSE (emm1254,
+        # Befund der Durchsicht): `_geliefert` sagt nur "IRGENDEIN Job dieser
+        # Blaupause ist seit dem Einfrieren abgeliefert". Stehen ZWEI Zeilen
+        # fuer dieselbe Blaupause da (zweite Runde bei mehr Jobs als Slots,
+        # zusaetzliche Kopien zum Bauen), sperrte die erste Lieferung auch
+        # die Knoepfe der zweiten und hakte den Charakter ab - obwohl dort
+        # noch zu starten war. Deshalb sammelt der Block seine Zeilen hier
+        # und entscheidet NACH den Schleifen: der eigene ESI-Punkt (laeuft /
+        # bereit) oder der eigene Hand-Haken decken die Zeile immer; die
+        # Lieferung nur, wenn die Zeile die EINZIGE ihrer Blaupause ist.
+        _sc_zeilen1254 = []     # (tid, act, ci, knoepfe, punkt, hand)
+
+        # ZWEITER DURCHGANG (emm1265): was die Zeile dafuer braucht - das
+        # Baum-Element, ihre Stelle in der Zustandsliste, Charakter, Jobs.
+        _sc_mehr1265 = []       # je Zeile (z, zustandsliste, index, cid, jobs)
+
+        def _sc_merken1254(tid, act, ci, knoepfe, punkt, hand,
+                           z=None, zust=None, cid=None, brauch=1):
+            _sc_zeilen1254.append((int(tid), int(act), ci, list(knoepfe),
+                                   bool(punkt), bool(hand)))
+            _sc_mehr1265.append((z, zust,
+                                 (len(zust) - 1) if zust is not None else -1,
+                                 cid, brauch))
+
+        def _sc_fremde1265(act):
+            """Zeilen dieser Aktivitaet, die ESI noch nicht deckt, bekommen
+            die UEBRIGEN gelieferten Jobs anderer Charaktere (emm1265,
+            Nutzer 05.12.2026: "faehrt ein anderer charakter den job ist
+            egal, hauptsache job ist erledigt, kann ausgegraut werden").
+            Erst JETZT, nachdem jede Zeile ihre eigenen genommen hat."""
+            for _ix, _e in enumerate(list(_sc_zeilen1254)):
+                _t6, _a6, _c6, _k6, _p6, _h6 = _e
+                if _a6 != act or _p6:
+                    continue
+                _z6, _zu6, _iz6, _cid6, _br6 = _sc_mehr1265[_ix]
+                if _z6 is None:
+                    continue
+                if not _geliefert_zeile(_t6, _a6, _cid6, _br6, fremde=True):
+                    continue
+                _sc_zeilen1254[_ix] = (_t6, _a6, _c6, _k6, True, _h6)
+                _setze_punkt(_z6, "geliefert")
+                _z6.setToolTip(0, _txt(
+                    "ESI: this job is delivered – run by another "
+                    "character than planned."))
+                if _zu6 is not None and 0 <= _iz6 < len(_zu6):
+                    _zu6[_iz6] = "erledigt"
         _sortiert = sorted(needs.items(), key=lambda kv: _name(kv[0]).lower())
         _auf = {}
         for bp, info in _sortiert:
@@ -9373,11 +12067,16 @@ class BauplanTabs:
         _sc_suffix = ("  ·  " + _sc_struct) if _sc_struct else (
             "  ·  " + _txt("no structure for science yet – set one in the "
                            "Structures tab"))
+        # KOPIEREN HAT SEINEN EIGENEN ORT (emm1112).
+        _cp_struct = self._science_struktur("copy")
+        _cp_suffix = ("  ·  " + _cp_struct) if _cp_struct else _sc_suffix
         _sc_tip = ("\n" + _txt("Science slots – these runs go parallel to the "
                                "build.")
-                   + ("\n" + _txt("Copying and invention use the structure "
-                                  "assigned to invention in the Structures "
-                                  "tab.") if _sc_struct else ""))
+                   + ("\n" + _txt("Structures as assigned to invention and "
+                                  "copying in the Structures tab; without "
+                                  "its own choice, copying uses the "
+                                  "invention structure.")
+                      if _sc_struct else ""))
         # T3 GEHOERT NICHT INS KOPIEREN (emm831, Nutzer-Screenshot 05.11.2026:
         # der Runplaner plante eine Stufe "Copying" samt belegtem Science-Slot
         # fuer einen Confessor). Aus einem Ancient Relic wird NICHT kopiert -
@@ -9388,23 +12087,36 @@ class BauplanTabs:
         _copy_auftr = [(bp, 1) for bp, _i in _sortiert
                        if _auf[bp].get("kopien")
                        and not (needs.get(bp) or {}).get("relic_id")]
-        _k = _kopf("⚗ " + _txt("Copying") + _sc_suffix,
+        # ZUSATZKOPIEN FUER DEN BAU (emm1123): eigene Kopierjobs am selben
+        # T1-Original, NACH den Invention-Kopien. Schluessel = -tid (eine
+        # echte Blaupause ist nie negativ). `_nk` = `needs` + diese Jobs.
+        _nk = dict(needs)
+        _zus1123 = {}
+        if _copy_auftr:
+            try:
+                _zus1123 = self._zusatz_aktiv()
+            except Exception:
+                _zus1123 = {}
+        for _zt, _zz in sorted(_zus1123.items()):
+            _zk = -int(_zt)
+            _nk[_zk] = {"t1": int(_zz["t1"]), "cpr": float(_zz["cps"]),
+                        "zusatz": int(_zt)}
+            _auf[_zk] = {"kopien": int(_zz["k"]) - 1,
+                         "runs_je_kopie": int(_zz["runs"])}
+            _copy_auftr.append((_zk, 1))
+        _k = _kopf("⚗ " + _txt("Copying") + _cp_suffix,
                    "copying",
                    _txt("Copy your T1 originals for invention. Same numbers "
                         "as the Invention tab – the slider there sets the "
                         "parallel copies.") + _sc_tip) if _copy_auftr else None
-        # DIE ZEIT STEHT AUCH HIER (emm1036, Nutzer 26.11.2026: "bei Copying
-        # und inventions uebertitel steht die Zeit nicht im Times Column ...
-        # bei Fuel und Reactions stehts da"). Dieselben Zahlen wie die
-        # Kopfzeile des Runplaners (`copy_secs` / `inv_secs`, nacheinander
-        # gerechnet) - keine zweite Rechnung.
-        _zeit_tip1036 = _txt("Rough, all jobs one after another – with "
-                             "several science slots it is faster.")
-        _cp1036 = sum(int((needs.get(_b1036) or {}).get("copy_secs") or 0)
-                      for _b1036, _n1036 in _copy_auftr)
-        if _k is not None and _cp1036 > 0:
-            _k.setText(3, "≈" + self._fmt_dur(_cp1036))
-            _k.setToolTip(3, _zeit_tip1036)
+        # DIE ZEIT STEHT AUCH HIER (emm1036) - und seit emm1054 ist es die
+        # ECHTE Dauer mit den Science-Slots der angekreuzten Charaktere
+        # (`science_dauer` ueber genau die Verteilung, die darunter steht),
+        # nicht mehr alle Jobs nacheinander (151 Tage statt weniger Tage).
+        _zeit_tip1036 = _txt("With the science slots of your ticked "
+                             "characters: a job starts as soon as a slot is "
+                             "free. Two copy jobs from the same original run "
+                             "one after the other.")
         _k_zust, _k_zeilen = [], []
         _copy_chars = _chars("bau_copy_chars") or [(0, max(1, slots))]
         # AUS EINER KOPIE KANN MAN NICHT KOPIEREN (emm510, Nutzer: "der
@@ -9426,33 +12138,111 @@ class BauplanTabs:
                     else (getattr(self, "_bd_bp_owned_counts", None) or {}))
         _t1je510 = {bp: int((needs.get(bp) or {}).get("t1") or 0)
                     for bp, _i in _sortiert}
+        for _zk in [b for b in _nk if b < 0]:
+            _t1je510[_zk] = int(_nk[_zk]["t1"])
+        # ZEIT JE ZUGEWIESENEM CHARAKTER (emm1161): `cpr`/`ipa` der Karte
+        # gelten fuer deren Charakter - hier wird auf den umgerechnet, dem
+        # der Job zugeteilt ist. Ohne geladene Skills bleibt die Zahl.
+        from .mw_helpers import science_skills as _ssk1161
+        from .mw_helpers import science_zeit_je_char as _szc1161
+        _alle1161 = self.settings.get("bau_char_skills") or {}
+
+        def _sek1161(bp, cid, art):
+            info = _nk.get(bp) or {}
+            return _szc1161(info.get("cpr" if art == "copy" else "ipa"), art,
+                            info.get("zeit_skills"),
+                            _ssk1161(_alle1161.get(str(cid))))
+        # DER SCHNELLERE BEKOMMT DEN GROESSEREN JOB (emm1162) - ausser der
+        # Plan hat in dieser Stufe schon GESETZTE HAKEN: deren Schluessel
+        # tragen den Charakter (`copy|cid|t1`, `inv|cid|bp`), eine neue
+        # Zuteilung liesse sie ins Leere zeigen. Dann bleibt die alte Reihe.
+        from .mw_helpers import science_schnell_zuerst as _ssz1162
+
+        def _tempo1162(art):
+            return lambda _c: _szc1161(1.0, art, (0, 0),
+                                       _ssk1161(_alle1161.get(str(_c))))
+        _fest_c1162 = any(str(_h).startswith("copy|") for _h in checked)
+        _fest_i1162 = any(str(_h).startswith("inv|") for _h in checked)
+        # DIE REIHE BLEIBT AUCH NACH DEM ERSTEN HAKEN (emm1180): ohne Haken
+        # schnell zuerst UND gemerkt; mit Haken gilt das Gemerkte.
+        from .mw_helpers import science_reihe as _sr1180
+        try:
+            _gem1180 = set(self._runplan_ziel_jetzt().get("science_schnell")
+                           or [])
+        except Exception:
+            _gem1180 = set()
+        _schnell_c1180 = _sr1180(_fest_c1162, "copy" in _gem1180)
+        _schnell_i1180 = _sr1180(_fest_i1162, "inv" in _gem1180)
+        _neu1180 = set(_gem1180)
+        if not _fest_c1162:
+            _neu1180.add("copy")
+        if not _fest_i1162:
+            _neu1180.add("inv")
+        if _neu1180 != _gem1180:
+            try:
+                self._science_reihe_merken(_neu1180)
+            except Exception as _e1180:
+                self._log_exception("Science order: remember", str(_e1180))
+        _cdauer1162 = lambda _b: (
+            float((_nk.get(_b) or {}).get("cpr") or 0)
+            * _auf[_b]["kopien"] * _auf[_b]["runs_je_kopie"])
+        if _schnell_c1180:
+            _, _copy_chars = _ssz1162([], _copy_chars, _cdauer1162,
+                                      _tempo1162("copy"))
         _vert510 = []
         _wab510 = 0
         for _s510, _grp510 in enumerate(kopier_schritte(
                 _copy_auftr, _t1je510, _orig510)):
             _wmax510 = _wab510
+            if _schnell_c1180:
+                _grp510, _ = _ssz1162(_grp510, [], _cdauer1162,
+                                      _tempo1162("copy"))
             for cid, welle, liste in science_verteilen(_grp510, _copy_chars):
                 welle += _wab510
                 _wmax510 = max(_wmax510, welle)
                 _vert510.append((cid, welle, liste, _s510))
             _wab510 = _wmax510
+        _cp1054 = science_dauer(
+            [(_c, _w, _l) for _c, _w, _l, _s in _vert510],
+            lambda _b, _c: (_sek1161(_b, _c, "copy")
+                            * _auf[_b]["kopien"] * _auf[_b]["runs_je_kopie"]),
+            mit_char=True,
+            slots=dict(_copy_chars),
+            # emm1058: dasselbe T1-Original traegt nur EINEN Kopierjob zur
+            # Zeit - die Folge-Welle wartet auf DIESES Original, nicht auf
+            # den laengsten Job der Welle davor.
+            kette=lambda _b: _t1je510.get(_b) or None)
+        self._bd_science_dauer["copy"] = _cp1054
+        if _k is not None and _cp1054 > 0:
+            _k.setText(3, "≈" + self._fmt_dur(_cp1054))
+            _k.setToolTip(3, _zeit_tip1036)
         for cid, welle, liste, _s510 in _vert510:
             _cap = dict(_copy_chars).get(cid, 0) or max(1, slots)
             ci, _wsuf, _cn = _char_zeile(_k, cid, welle,
                                          sum(n for _b, n in liste), _cap, "copy")
             for bp, _n in liste:
-                info = needs[bp]
+                info = _nk[bp]
                 a = _auf[bp]
+                _zb1123 = bool(info.get("zusatz"))
                 _t1 = int(info.get("t1") or 0)
                 _t1nm = _name(_t1)
                 _basis1 = (_t1nm[:-len(" Blueprint")]
                            if _t1nm.endswith(" Blueprint") else _t1nm)
-                _dauer = (float(info.get("cpr") or 0)
+                _dauer = (_sek1161(bp, cid, "copy")
                           * a["kopien"] * a["runs_je_kopie"])
                 z = QTreeWidgetItem([_t1nm, str(a["kopien"]), "",
                                      ("≈" + self._fmt_dur(_dauer)) if _dauer else "",
                                      _txt("Copy job"), ""])
                 z.setTextAlignment(1, Qt.AlignCenter)
+                if _zb1123:
+                    z.setText(4, _txt("Copy job") + " · "
+                              + _txt("extra copies for building"))
+                    z.setForeground(4, QColor(theme.CYAN))
+                    z.setToolTip(4, _txt(
+                        "Extra copies so that the T1 item is built on "
+                        "several slots at once. Start this copy job AFTER "
+                        "the copies for the invention. The original "
+                        "builds one share itself."))
                 if _s510:
                     # emm510: Spalte "Stage" sagt WARUM dieser Job wartet.
                     _kap510 = max(1, int(_orig510.get(_t1, 0) or 0))
@@ -9484,27 +12274,46 @@ class BauplanTabs:
                 # haengt das Suffix selbst an (sonst stuende es doppelt da).
                 z.setData(0, Qt.UserRole + 8, _basis1)
                 z.setData(0, Qt.UserRole + 7, 1)
-                _haken(z, f"copy|{cid}|{_t1}{_wsuf}")
-                ci.addChild(z)
-                _pk519 = _punkt(_t1, 5, _cnames.get(int(cid)))
-                _setze_punkt(z, _pk519)
+                # DER NAME DER ZEILE IST DER KNOPF - AUCH BEI COPYING UND
+                # INVENTION (emm1308; Nutzer 07.12.2026: "jeder Blueprint,
+                # ERZ Reaction name soll der Amber knopf sein. beim
+                # draufklicken auf den namen wird schon kopiert", und am
+                # 08.12.2026 auf meine Frage, ob der Klick hier die
+                # T1-Blaupause kopieren soll: "Ja, T1 kopieren"). Hinterlegt
+                # ist jetzt der GANZE Name der T1-Blaupause - genau das, was
+                # der Klick (und Strg+C) kopiert; `_bp_name_for` haengt an
+                # eine Zeile mit Namens-Knopf nichts mehr an (emm1305). Der
+                # eigene Knopf "Copy T1 Blueprint" ist weg.
+                if _t1nm and not _t1nm.startswith("#"):
+                    z.setData(0, Qt.UserRole + 8, _t1nm)
+                    z.setData(0, ROLLE_NAMENSKNOPF, "an")
                 # de_scan6: aus - interner Haken-Schluessel, nie sichtbar
-                _zz = _zeilen_zustand(_t1, 5, _cnames.get(int(cid)),
-                                      f"copy|{cid}|{_t1}{_wsuf}", _pk519)
+                _hk1123 = (f"copy|{cid}|{_t1}|bau{_wsuf}" if _zb1123
+                           else f"copy|{cid}|{_t1}{_wsuf}")
                 # de_scan6: an
-                if _zz == "erledigt" and _geliefert(_t1, 5):
+                _haken(z, _hk1123)
+                ci.addChild(z)
+                _pk519 = _punkt(_t1, 5, _cnames.get(int(cid)),
+                                genau=(a["kopien"], a["runs_je_kopie"]))
+                _setze_punkt(z, _pk519)
+                _rest_setzen1313(z, 5)
+                if _pk519 and _fremd1168[0]:
+                    z.setToolTip(0, _txt(
+                        "ESI: this exact job (same job runs and runs per copy) is with {name}, not with the character of this row.").format(name=_fremd1168[0]))
+                # de_scan6: aus - interner Haken-Schluessel, nie sichtbar
+                _gz1264 = (not _pk519) and _geliefert_zeile(_t1, 5, cid, 1)
+                _zz = _zeilen_zustand(_t1, 5, _cnames.get(int(cid)),
+                                      _hk1123, _pk519, gel=_gz1264)
+                # de_scan6: an
+                if _gz1264:
                     _setze_punkt(z, "geliefert")
                 _k_zust.append(_zz)
                 _k_zeilen += [z, ci]
+                _aus1244k = False       # entschieden nach der Schleife
                 # de_scan6: aus - "Job Runs"/"Runs/Copy" sind die EVE-
                 # Feldnamen im Kopierfenster und bleiben in jeder
                 # Sprachfassung englisch (wie in der Invention-Karte).
-                _knopf_zeile(z, ([
-                    _knopf(_txt("Copy T1 Blueprint"),
-                           _txt("Click copies {name} – search for it in the "
-                                "industry window.").format(name=_t1nm),
-                           lambda _c=False, _v=_t1nm: self._copy_bp_name_value(_v))]
-                    if _t1nm and not _t1nm.startswith("#") else []) + [
+                _kn1254 = [
                     _knopf(f"Job Runs: {a['kopien']}",
                            _txt("Click copies {r} – paste it into the "
                                 "field in game.").format(r=a["kopien"]),
@@ -9514,11 +12323,21 @@ class BauplanTabs:
                            _txt("Click copies {r} – paste it into the "
                                 "field in game.").format(r=a["runs_je_kopie"]),
                            lambda _c=False, _v=a["runs_je_kopie"], _n=_t1nm:
-                           self._copy_runs_value(_v, _n))])
+                           self._copy_runs_value(_v, _n))]
+                _sc_merken1254(_t1, 5, ci, _kn1254,
+                               bool(_pk519) or _gz1264,
+                               _hk1123 in checked,
+                               z=z, zust=_k_zust, cid=cid, brauch=1)
+                _knopf_zeile(z, _kn1254,
+                    aus=_aus1244k)
                 # de_scan6: an
             # Charakterzeilen ZU wie bei den Bau-Stufen; der Nutzer-Klapp
             # gewinnt (emm400-Gedaechtnis).
             ci.setExpanded(bool(klapp_vorher.get(f"char|copy|{cid}{_wsuf}", False)))
+        _sc_fremde1265(5)              # emm1265: vor dem Stufen-Abschluss
+        if _k is not None and _sc_rest1313[5] is not None:      # emm1313
+            _k.setData(3, ROLLE_REST, _sc_rest1313[5])
+            self._sched_rest_breite(tbl)
         if _k is not None:
             _k_st = _abschluss(_k, _k_zust, _k_zeilen)
             _k.setExpanded(bool(klapp_vorher.get("stufe|copying",
@@ -9534,16 +12353,61 @@ class BauplanTabs:
                     else _txt("Invention attempts. Relics, datacores and "
                               "decryptors are on the shopping list \u2013 one "
                               "relic per attempt.")) + _sc_tip)
-        _in1036 = sum(int((_v1036 or {}).get("inv_secs") or 0)
-                      for _v1036 in needs.values())
-        if _in1036 > 0:
-            _i.setText(3, "≈" + self._fmt_dur(_in1036))
-            _i.setToolTip(3, _zeit_tip1036)
         _inv_auftr = [(bp, int(_auf[bp].get("kopien") or 0))
                       for bp, _i2 in _sortiert if _auf[bp].get("kopien")]
         _inv_chars = _chars("bau_invention_chars") or [(0, max(1, slots))]
         _i_zust, _i_zeilen = [], []
-        for cid, welle, liste in science_verteilen(_inv_auftr, _inv_chars):
+        if _schnell_i1180:
+            _inv_auftr, _inv_chars = _ssz1162(
+                _inv_auftr, _inv_chars,
+                lambda _b: (float((needs.get(_b) or {}).get("ipa") or 0)
+                            * int(_auf[_b].get("runs_je_kopie") or 1)),
+                _tempo1162("inv"))
+        # (emm1346) NUR WER DEN INVENTION-JOB STARTEN DARF, BEKOMMT IHN -
+        # dieselbe Pflicht-Tabelle und dieselbe Regel wie die
+        # Erfolgschance (emm1337, `_inv_pflicht_skills`): ohne geladene
+        # Skills bleibt ein Charakter drin ("wissen wir nicht").
+        _erl1346 = {}
+        _sk1346 = self.settings.get("bau_char_skills") or {}
+        for _bp1346, _n1346 in _inv_auftr:
+            try:
+                _t1_1346 = int((needs.get(_bp1346) or {}).get("t1") or 0)
+            except (TypeError, ValueError):
+                _t1_1346 = 0
+            _rq1346 = self._inv_pflicht_skills(_t1_1346) if _t1_1346 else {}
+            if not _rq1346:
+                continue
+            _ok1346 = {_c for _c, _s in _inv_chars
+                       if not industry.skills_fehlen(
+                           _rq1346, _sk1346.get(str(_c)))}
+            if len(_ok1346) < len(_inv_chars):
+                _erl1346[_bp1346] = _ok1346
+        _vert1054 = science_verteilen(_inv_auftr, _inv_chars,
+                                      erlaubt=_erl1346)
+        _in1054 = science_dauer(
+            _vert1054,
+            lambda _b, _c: (_sek1161(_b, _c, "inv")
+                            * int(_auf[_b].get("runs_je_kopie") or 1)),
+            mit_char=True,
+            slots=dict(_inv_chars))
+        self._bd_science_dauer["inv"] = _in1054
+        # DIE EINGABEN BEIDER STUFEN MERKEN (emm1099): "Build in parallel"
+        # rechnet daraus die Forschungszeit mit anderen Charakteren -
+        # ueber dieselben Helfer (`forschung_zeit`).
+        self._bd_forschung_eingabe = _fes1099(
+            [(bp, _t1je510.get(bp),
+              float((needs.get(bp) or {}).get("cpr") or 0)
+              * _auf[bp]["kopien"] * _auf[bp]["runs_je_kopie"])
+             for bp, _n1099 in _copy_auftr if bp > 0],     # ohne Zusatzkopien
+            _orig510,
+            [(bp, _n1099, float((needs.get(bp) or {}).get("ipa") or 0)
+              * int(_auf[bp].get("runs_je_kopie") or 1))
+             for bp, _n1099 in _inv_auftr],
+            _copy_chars, _inv_chars)
+        if _in1054 > 0:
+            _i.setText(3, "≈" + self._fmt_dur(_in1054))
+            _i.setToolTip(3, _zeit_tip1036)
+        for cid, welle, liste in _vert1054:
             _cap = dict(_inv_chars).get(cid, 0) or max(1, slots)
             ci, _wsuf, _cn = _char_zeile(_i, cid, welle,
                                          sum(n for _b, n in liste), _cap, "inv")
@@ -9551,10 +12415,13 @@ class BauplanTabs:
                 info = needs[bp]
                 a = _auf[bp]
                 _rpk = int(a.get("runs_je_kopie") or 1)
-                _dauer = float(info.get("ipa") or 0) * _rpk
+                _dauer = _sek1161(bp, cid, "inv") * _rpk
                 _nm2 = _name(bp)
                 z = QTreeWidgetItem([
-                    _nm2, str(_rpk),
+                    # (emm1179, Nutzer 02.12.2026: "3x10 steht bei Runs 10
+                    # aber es sind doch eigentlich 30?") GESAMT-RUNS der
+                    # Zeile wie in den Bau-Stufen; je Job steht am Knopf.
+                    _nm2, str(int(n_jobs) * _rpk),
                     "", ("≈" + self._fmt_dur(_dauer)) if _dauer else "",
                     _txt("{n} job(s)").format(n=n_jobs), ""])
                 z.setTextAlignment(1, Qt.AlignCenter)
@@ -9566,11 +12433,15 @@ class BauplanTabs:
                 ci.addChild(z)
                 _pk519i = _punkt(bp, 8, _cnames.get(int(cid)), n_jobs)
                 _setze_punkt(z, _pk519i)
+                _rest_setzen1313(z, 8)
                 # de_scan6: aus - interner Haken-Schluessel, nie sichtbar
+                _gz1264i = (not _pk519i) and _geliefert_zeile(
+                    bp, 8, cid, n_jobs)
                 _zz = _zeilen_zustand(bp, 8, _cnames.get(int(cid)),
-                                      f"inv|{cid}|{bp}{_wsuf}", _pk519i)
+                                      f"inv|{cid}|{bp}{_wsuf}", _pk519i,
+                                      gel=_gz1264i)
                 # de_scan6: an
-                if _zz == "erledigt" and _geliefert(bp, 8):
+                if _gz1264i:
                     _setze_punkt(z, "geliefert")
                 _i_zust.append(_zz)
                 _i_zeilen += [z, ci]
@@ -9579,12 +12450,12 @@ class BauplanTabs:
                 # inventen moechte"): ins Invention-Fenster kommt die T1-Kopie.
                 _t1_inv = _name(int(info.get("t1") or 0)) if info.get("t1") else ""
                 _kn = []
+                # (emm1308) DER NAME IST DER KNOPF: die Zeile zeigt die
+                # T2-Blaupause, der Klick kopiert die T1-Blaupause - die sucht
+                # man im Invention-Fenster. Der Tooltip nennt sie beim Namen.
                 if _t1_inv and not _t1_inv.startswith("#"):
-                    _kn.append(_knopf(
-                        _txt("Copy T1 Blueprint"),
-                        _txt("Click copies {name} – search for it in the "
-                             "industry window.").format(name=_t1_inv),
-                        lambda _c=False, _v=_t1_inv: self._copy_bp_name_value(_v)))
+                    z.setData(0, Qt.UserRole + 8, _t1_inv)
+                    z.setData(0, ROLLE_NAMENSKNOPF, "an")
                 _kn += [_knopf(f"{n_jobs}× {_rpk}",
                               _txt("{n} invention job(s) with {r} runs each "
                                    "– click copies {r}.").format(
@@ -9605,11 +12476,186 @@ class BauplanTabs:
                         _txt("Click copies the decryptor name – the one "
                              "chosen on the Invention tab."),
                         lambda _c=False, _v=_dec_nm: self._copy_bp_name_value(_v)))
+                _sc_merken1254(bp, 8, ci, _kn,
+                               bool(_pk519i) or _gz1264i,
+                               f"inv|{cid}|{bp}{_wsuf}" in checked,
+                               z=z, zust=_i_zust, cid=cid, brauch=n_jobs)
                 _knopf_zeile(z, _kn)
             ci.setExpanded(bool(klapp_vorher.get(f"char|inv|{cid}{_wsuf}", False)))
+        _sc_fremde1265(8)              # emm1265: vor Sperre und Abschluss
+        if _sc_rest1313[8] is not None:                         # emm1313
+            _i.setData(3, ROLLE_REST, _sc_rest1313[8])
+            self._sched_rest_breite(tbl)
+        # (emm1254) JETZT, wo alle Zeilen des Blocks bekannt sind.
+        _sc_anz1254 = {}
+        for _t5, _a5, _c5, _k5, _p5, _h5 in _sc_zeilen1254:
+            _sc_anz1254[(_t5, _a5)] = _sc_anz1254.get((_t5, _a5), 0) + 1
+        for _ix5, (_t5, _a5, _c5, _k5, _p5, _h5) in enumerate(_sc_zeilen1254):
+            # (emm1264) `_p5` traegt jetzt die ganze ESI-Entscheidung der
+            # Zeile: eigener Punkt (laeuft/bereit) ODER geliefert von
+            # ihrem Charakter - dieselbe, die den gruenen Punkt gesetzt hat.
+            _esi5 = bool(_p5)
+            if _esi5:
+                _knoepfe_sperren(_k5)      # nur bei ESI-Beleg, nie beim Hand-Haken
+            # (emm1308) DER NAMENS-KNOPF FOLGT DERSELBEN SPERRE: mit
+            # ESI-Beleg "aus" (kein Rahmen, kein Klick - wie die Bau-Zeilen
+            # seit emm1244/emm1306); sonst sagt der Tooltip, WAS der Klick
+            # kopiert - bei Invention steht in der Zeile ja die T2-Blaupause.
+            _z5 = (_sc_mehr1265[_ix5][0] if _ix5 < len(_sc_mehr1265) else None)
+            if _z5 is not None and _z5.data(0, ROLLE_NAMENSKNOPF) is not None:
+                if _esi5:
+                    _z5.setData(0, ROLLE_NAMENSKNOPF, "aus")
+                else:
+                    _tip5 = _txt("Click copies {name} – search for it in the "
+                                 "industry window.").format(
+                                     name=_z5.data(0, Qt.UserRole + 8))
+                    _z5.setToolTip(0, (_z5.toolTip(0) + "\n\n"
+                                       if _z5.toolTip(0) else "") + _tip5)
+            _ci_zust1244.setdefault(id(_c5), (_c5, []))[1].append(
+                bool(_esi5 or _h5))
+        for _ci1244, _zl1244 in _ci_zust1244.values():
+            if (_zl1244 and all(_zl1244)
+                    and _ci1244.data(0, Qt.CheckStateRole) is not None):
+                _ci1244.setCheckState(0, Qt.Checked)
+                # ... und als AUTOMATISCH gemerkt (Klick uebernimmt, s.
+                # `_on_sched_check`).
+                _ka1254 = _ci1244.data(0, Qt.UserRole + 6)
+                if _ka1254 is not None and _ka1254 not in checked:
+                    self._bd_char_auto_haken.add(_ka1254)
         _i_st = _abschluss(_i, _i_zust, _i_zeilen)
         _i.setExpanded(bool(klapp_vorher.get("stufe|invention",
                                              _i_st != "erledigt")))
+        self._science_kopf_setzen()
+
+    def _bauzeit_vorlaeufig(self, plan):
+        """Der ERSTE Kopfzeilen-Aufruf eines Run-planner-Laufs (emm1229) -
+        `_fill_bauplan_schedule` hat `_bd_bauzeit_s` davor geleert. Kommt
+        der Science-Block noch, bleibt der letzte gueltige Stand DIESES
+        Fensters stehen (`_bd_bauzeit_merk`), bis er den neuen setzt."""
+        _vorl1229 = self._science_steht_aus(plan)
+        _merk1229 = getattr(self, "_bd_bauzeit_merk", None)
+        if (_vorl1229 and _merk1229 and _merk1229[1] is not None
+                and _merk1229[0] is getattr(self, "_bd_dialog", None)):
+            self._bd_bauzeit_s = _merk1229[1]
+            self._bd_gesamtzeit_s = _merk1229[1]
+        self._science_kopf_setzen(vorlaeufig=_vorl1229)
+
+    def _science_steht_aus(self, plan=None):
+        """Zeichnet der Science-Block dieses Laufs noch etwas (emm1223)?
+        Dieselbe Frage wie am Anfang von `_science_block`: gibt es
+        Blaupausen mit Invention-Versuchen. Der Invention-Reiter leert
+        diese Liste bei jedem Aufbau und fuellt sie erst danach wieder -
+        deshalb zaehlt auch ein Plan MIT Invention-Kosten (emm1229)."""
+        try:
+            if float((plan or {}).get("inv_cost") or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+        for _b, _i in (getattr(self, "_bd_invention_needs", None) or {}).items():
+            try:
+                if int((_i or {}).get("attempts") or 0) > 0:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    def _science_kopf_setzen(self, vorlaeufig=False):
+        """Kopfzeile des Runplaners: Bau-Durchlauf + ECHTE Dauer von Copying
+        und Invention (emm1054, `_bd_science_dauer` aus `_science_block`).
+        Laeuft nach jedem Zeichnen der Science-Bloecke - auch nach dem
+        Regler im Invention-Reiter.
+
+        `vorlaeufig` (emm1223, GEMESSEN an der Messzeile "plan time:" vom
+        03.12.2026): der Run planner setzt die Kopfzeile ZWEIMAL je Lauf -
+        erst ohne Copying/Invention (der Science-Block kommt 2'900 Zeilen
+        spaeter), dann mit. Im Protokoll standen je Lauf zwei Zeilen, bei
+        seinem Plan 28,3 d und 31,3 d: dazwischen trugen die Karte "Build
+        time" und `bauzeit_s` im gespeicherten Plan die Zahl OHNE die
+        Wartezeit. Der erste Aufruf ist deshalb vorlaeufig: steht schon
+        eine Bauzeit da, bleibt sie, bis der Science-Block die richtige
+        setzt. Ohne Invention ist nichts vorlaeufig."""
+        from ..sprache import t as _txt
+        hdr = getattr(self, "_bd_sched_hdr", None)
+        basis = getattr(self, "_bd_sched_hdr_basis", None)
+        if hdr is None or basis is None:
+            return
+        d = getattr(self, "_bd_science_dauer", None) or {}
+        bits = []
+        if d.get("copy"):
+            bits.append(_txt("Copying \u2248{d}").format(d=self._fmt_dur(d["copy"])))
+        if d.get("inv"):
+            bits.append(_txt("Invention \u2248{d}").format(d=self._fmt_dur(d["inv"])))
+        # GESAMTZEIT MIT COPYING/INVENTION (emm1082): sie laufen neben Fuel,
+        # Reaktionen und Komponenten her; die Endprodukte starten erst, wenn
+        # auch die T2-Kopien da sind (`plan_gesamtzeit`). Dieselbe Zahl geht
+        # in die Zeile "Build time" der Rezeptstruktur.
+        from .mw_helpers import plan_gesamtzeit
+        teile = getattr(self, "_bd_sched_teile", None)
+        extra = ""
+        if teile:
+            gesamt, warte = plan_gesamtzeit(teile["pre"], teile["end"],
+                                            d.get("copy"), d.get("inv"))
+            basis = _txt(
+                "Total (rough): {tot}   \u00b7   Reactions {react} \u2192 "
+                "Components {comp} \u2192 End product {end}").format(
+                tot=self._fmt_dur(gesamt), react=self._fmt_dur(teile["react"]),
+                comp=self._fmt_dur(teile["comp"]),
+                end=self._fmt_dur(teile["end"])) + (
+                getattr(self, "_bd_sched_hdr_zusatz", "") or "")
+            self._bd_sched_hdr_basis = basis
+            if vorlaeufig and getattr(self, "_bd_bauzeit_s", None) is not None:
+                hdr.setText(basis)
+                return
+            self._bd_gesamtzeit_s = gesamt
+            self._bd_science_warte_s = warte
+            self._bd_bauzeit_s = gesamt
+            if not vorlaeufig:            # emm1229: gueltiger Stand je Fenster
+                self._bd_bauzeit_merk = (getattr(self, "_bd_dialog", None),
+                                         gesamt)
+            # MESSZEILE (emm1218) - nur Protokoll. Nutzer 03.12.2026: "nur
+            # den Plan aufgemacht jetzt sinds ploetzlich 42 Tage, aber
+            # warum" - woraus sich die Zahl zusammensetzte, stand nirgends.
+            # Geschrieben wird nur, wenn sich etwas geaendert hat.
+            try:
+                _mz1218 = (int(gesamt or 0), int(teile["pre"] or 0),
+                           int(teile["end"] or 0), int(d.get("copy") or 0),
+                           int(d.get("inv") or 0), int(warte or 0))
+                if _mz1218 != getattr(self, "_bd_zeit_messzeile", None):
+                    self._bd_zeit_messzeile = _mz1218
+                    self._log_step(
+                        "plan time: total %ds | before end %ds | end %ds | "
+                        "copying %ds | invention %ds | waiting for science %ds"
+                        % _mz1218)
+            except Exception as _e1218:
+                self._log_exception("Plan time log line", str(_e1218))
+            self._bd_bauzeit_zeigen()
+            # EINE ZAHL FUER KARTE UND FENSTER (emm1105): bei einem
+            # gleichzeitig gebauten Plan gilt ab dem Oeffnen die Zeit des
+            # Fensters - s. `_parallel_zeit_aus_fenster`.
+            try:
+                self._merge_zeit_merken(gesamt)        # emm1116
+            except Exception as _mz1116:
+                self._log_exception("Merge: window time", str(_mz1116))
+            try:
+                self._parallel_zeit_aus_fenster(gesamt, warte)
+            except Exception as _pz1105:
+                self._log_exception("Build in parallel: window time",
+                                    str(_pz1105))
+            if bits and warte > 0:
+                extra = ("   \u00b7   \u26a0 " + " + ".join(bits) + _txt(
+                    " take {w} longer than everything before the end "
+                    "products \u2013 the end products wait for the T2 copies "
+                    "(included in the total)").format(w=self._fmt_dur(warte)))
+            elif bits:
+                extra = ("   \u00b7   " + " + ".join(bits) + _txt(
+                    " run alongside \u2013 done before the end products "
+                    "start, so they add no time"))
+        elif bits:
+            extra = "   \u00b7   " + " + ".join(bits)
+        try:
+            hdr.setText(basis + extra)
+        except RuntimeError:
+            pass                      # Kopfzeile schon abgeraeumt (Fenster zu)
 
     def _science_block_auffrischen(self):
         """Science-Bloecke im offenen Runplaner neu zeichnen (emm425), damit
@@ -9639,6 +12685,30 @@ class BauplanTabs:
             pass                      # Baum schon abgeraeumt (Fenster zu)
         except Exception as _e:
             self._log_exception("Runplaner: Science auffrischen", str(_e))
+
+    def _science_jetzt(self):
+        """Steht ein entprelltes Neuzeichnen des Science-Blocks aus? Dann
+        JETZT (emm1230) - gerufen am Ende jeder Neuberechnung.
+
+        GEMESSEN (Schrittprotokoll 03.12.2026, "Auto build plan: most
+        profit"): das Ergebnisfenster zeigte 29 d 12 h 28 m, der Kopf
+        dahinter 27 d 6 h 17 m. `rebuild()` fuellt erst den Run planner
+        (sein Science-Block rechnet mit den Invention-Angaben des VORIGEN
+        Laufs) und danach den Invention-Reiter, der die neuen Angaben
+        schreibt und das Neuzeichnen 150 ms SPAETER bestellt. Auto build
+        plan rechnet aber Lauf um Lauf, ohne die Ereignisschleife zu drehen
+        - der Zeitgeber kam nie dran, und jede abgelesene Bauzeit stammte
+        von den Decryptoren einen Schritt davor. Genau damit verglich
+        "fastest that still pays" die Decryptoren."""
+        _tm = getattr(self, "_science_timer", None)
+        try:
+            if _tm is not None and _tm.isActive():
+                _tm.stop()
+                self._science_block_auffrischen()
+                return True
+        except RuntimeError:
+            pass
+        return False
 
     def _science_spaeter(self):
         """Entprellt: die Karte rechnet beim Aufbau/Auto-Decryptor oft
@@ -9699,7 +12769,7 @@ class BauplanTabs:
             _erl = {_t: max(0, _g - int((rest_runs or {}).get(_t, _g)))
                     for _t, _g in _br.items()}
             _bed = _mwh_offener_bedarf(_br, (plan or {}).get("build_mats") or {},
-                                       _erl)
+                                       _erl, (plan or {}).get("mengen_regel"))
             return _mwh_zusammenlegen(_bed, self._bestand_je_charakter())
         except Exception as _zl_e:
             self._log_exception("Zusammenlegen", str(_zl_e))
@@ -9848,6 +12918,14 @@ class BauplanTabs:
                                or {}).get(_t7) or []))
                 _beleg7 = int(_sicher740.get(_t7, 0) or 0) + _lauf7
                 _n7w = int(_n7)
+                # (emm1165, Regel 9 - zweites Vorkommen): ein Haken ohne
+                # Item-Zaehler steht nicht im Haken-Stand; er zaehlt nur das
+                # Belegte, sonst laege sein Output unbelegt "im Ofen".
+                if (getattr(self, "_haken_stand_jetzt", None) is not None
+                        and _t7 not in _stand748):
+                    from .mw_helpers import haken_ohne_zaehler as _hoz1165
+                    _n7w = _hoz1165({_t7: _n7w}, _stand748,
+                                    {_t7: _beleg7}).get(_t7, 0)
                 if _t7 in _wirk748:
                     _n7w = min(_n7w, int(_wirk748[_t7] or 0))
                     try:
@@ -9859,10 +12937,21 @@ class BauplanTabs:
                         _beleg7 = max(_beleg7, int(_stand748[_t7][2]))
                     except (KeyError, IndexError, TypeError, ValueError):
                         pass
-                _ohne7 = min(_n7w, _br_n.get(_t7, _n7w)) - _beleg7
-                if _ohne7 > 0:
-                    _ofen_n[_t7] = (_ofen_n.get(_t7, 0)
-                                    + _ohne7 * _je_n[_t7])
+                # HAKEN SIND NUR NOCH ANZEIGE (emm1167). Nutzer 01.12.2026: "lol
+                # dabei sollen gruene hacken nur rein optisch sein das sage ich schon
+                # lange" - zuerst am 24.10. (emm652, damals zurueckgenommen, weil ein
+                # frisch gestarteter Job kurz als "fehlt" erschiene). AUSLOESER: sein
+                # "Merged"-Plan zaehlte 6'584 Runs Linear Shield Emitter als gebaut, nur
+                # wegen eines beim Zusammenfuehren mitgenommenen Hakens vom 28.11. - das
+                # Material fehlte auf der Einkaufsliste vom 29.11. Fuer die RECHNUNG
+                # zaehlt ab jetzt allein ESI (geliefert + laufend). Preis, ihm gesagt:
+                # nach dem Start eines Jobs steht sein Material bis ESI ihn meldet
+                # (Job-Cache 5 min) wieder auf der Liste. Die Einkaufsliste kann dadurch
+                # nur GROESSER werden (Regel 3).
+                # ZWEITES VORKOMMEN (Regel 9): abgehakte Runs OHNE ESI-Beleg
+                # legten ihren Output "in den Ofen" (emm740) - entfaellt.
+                # `_n7w`/`_beleg7` bleiben fuer die Messung stehen.
+                _ = (_n7w, _beleg7)
             if not _erl_n:
                 return {}, {}
             # SCHLUESSEL AUF int (emm672): ein GESPEICHERTER Plan kommt
@@ -9880,7 +12969,8 @@ class BauplanTabs:
                 except (TypeError, ValueError):
                     continue
             return _mwh_nachlauf_runs(_br_n, _bm_n,
-                                      _je_n, _erl_n, stock, _ofen_n)
+                                      _je_n, _erl_n, stock, _ofen_n,
+                                      regel=(plan or {}).get("mengen_regel"))
         except Exception as _nl_e:
             self._log_exception("Nachlauf-Runs", str(_nl_e))
             return {}, {}
@@ -9919,6 +13009,12 @@ class BauplanTabs:
                 return []
             _anteil = [(int(_m), -(-int(_q or 0) // _ges) * int(R))
                        for _m, _q in _mats]
+            # (emm1187) rechnet der Plan je Job, braucht die Zeile, was
+            # `menge_fuer_runs` sagt - sonst wartete sie auf Material, das
+            # der Plan nie gekauft hat.
+            _zr1187 = industry.plan_mats_fuer_runs(plan, tid, R)
+            if _zr1187 is not None and (plan or {}).get("mengen_regel"):
+                _anteil = [(int(_m), int(_q)) for _m, _q in _zr1187]
             _br = {}
             for _k, _v in _br_src.items():
                 try:
@@ -10028,7 +13124,8 @@ class BauplanTabs:
                                         for _m, _q in (_v_g or [])]
                 except (TypeError, ValueError):
                     continue
-            _bed = _mwh_offener_bedarf(_br, _bm_g, _erl)
+            _bed = _mwh_offener_bedarf(_br, _bm_g, _erl,
+                                       (plan or {}).get("mengen_regel"))
             # ECHTER BESTAND, nicht der Einfrier-Merge (emm671) - sonst
             # unterdrueckt die Deckung eine Warnung mit Material, das es
             # laengst nicht mehr gibt. Dieser Block ist von heute (emm664)
@@ -10224,14 +13321,36 @@ class BauplanTabs:
         Zeile leer - lieber nichts als eine Zahl von vorhin."""
         from ..sprache import t as _txt
         lbl = getattr(self, "_bd_bauzeit_lbl", None)
-        if lbl is None:
-            return
         s = getattr(self, "_bd_bauzeit_s", None)
         try:
-            lbl.setText(_txt("Build time: {tot} (as set in the Run planner)").format(
-                tot=self._fmt_dur(s)) if s else "")
+            if lbl is None:
+                raise RuntimeError
+            _w1082 = float(getattr(self, "_bd_science_warte_s", 0) or 0)
+            lbl.setText((_txt("Build time: {tot} (as set in the Run planner)").format(
+                tot=self._fmt_dur(s))
+                + (_txt(" \u2013 incl. {w} waiting for copying + invention").format(
+                    w=self._fmt_dur(_w1082)) if _w1082 > 0 else "")) if s else "")
         except RuntimeError:
             self._bd_bauzeit_lbl = None       # Fenster schon zu
+        # DIE KARTE OBEN (emm1090): nur die Zeit, die Erklaerung im Tooltip.
+        karte = getattr(self, "_bd_zeit_karte", None)
+        if karte is None:
+            return
+        try:
+            _w1090 = float(getattr(self, "_bd_science_warte_s", 0) or 0)
+            karte.setText(self._fmt_dur(s) if s else "\u2013")
+            _tip = _txt(
+                "The same total time the Run planner shows - for the "
+                "characters and slots ticked there. Change them in the Run "
+                "planner and this card follows.")
+            if s and _w1090 > 0:
+                _tip += "\n" + _txt(
+                    "Includes {w} waiting for copying + invention.").format(
+                        w=self._fmt_dur(_w1090))
+            karte.setToolTip(_tip)
+            karte.chip.setToolTip(_tip)
+        except RuntimeError:
+            self._bd_zeit_karte = None        # Fenster schon zu
 
     def _fill_bauplan_schedule(self, plan, names, type_id, qty, hdr, sub, tbl, bp_tbl=None,
                                bp_warn_lbl=None):
@@ -10241,10 +13360,16 @@ class BauplanTabs:
         # Rechnung: erst leeren (kein Charakter / nichts zu bauen -> keine
         # Zeit), unten mit der Gesamtzeit fuellen.
         self._bd_bauzeit_s = None
+        self._bd_gesamtzeit_s = None                 # emm1082
+        # (emm1099) unbekannt, bis `_science_block` gelaufen ist - nie
+        # die Forschungs-Jobs eines FRUEHEREN Fensters speichern.
+        self._bd_forschung_eingabe = None
+        self._bd_sched_teile = None
         self._bd_bauzeit_zeigen()
         mfg_sel = set(self.settings.get("bau_build_chars", []) or [])
+        end_sel = set(self.settings.get("bau_end_chars", []) or [])   # emm1128
         react_sel = set(self.settings.get("bau_reaction_chars", []) or [])
-        all_sel = mfg_sel | react_sel
+        all_sel = mfg_sel | end_sel | react_sel
         if not all_sel:
             hdr.setText(_txt("Tick characters in the setup (\u201eFor building\u201c / "
                              "\u201eFor reactions\u201c) + \u201eLoad skills\u201c, then the run "
@@ -10275,6 +13400,16 @@ class BauplanTabs:
         skills_map = self.settings.get("bau_char_skills", {}) or {}
         cmap = {c["character_id"]: (c.get("character_name") or str(c["character_id"]))
                 for c in store.list_characters()}
+        # EIN NICHT (MEHR) VERKNUEPFTER CHARAKTER HEISST SO (emm1311, Nutzer
+        # 08.12.2026 mit Bild: "sehe ich im Runplaner teilweise nur zahlen
+        # statt charakter namne, oder habe ich ein charakter vergessen zu
+        # relinken?"). GEMESSEN: die Nummer war ein Charakter, der in den
+        # gemerkten Bau-Rollen stand, aber nicht mehr verknuepft war - seine
+        # Jobs sieht Eve MoMa nicht mehr. Die nackte Nummer sagte das nicht.
+        for _cid1311 in all_sel:
+            if _cid1311 not in cmap:
+                cmap[_cid1311] = _txt("{id} \u2013 not linked").format(
+                    id=_cid1311)
         sched_chars = []
         for cid in all_sel:
             mx = slots_map.get(str(cid)) or [1, 1]
@@ -10323,6 +13458,7 @@ class BauplanTabs:
                                 # "Skills laden" frei? Steuert nichts mehr.
                                 "frei_slots": tuple(fr) if fr else (),
                                 "can_mfg": cid in mfg_sel, "can_react": cid in react_sel,
+                                "can_end": cid in end_sel,
                                 "mfg_time": (industry.skill_time_factor(sk, False)
                                             * self._char_implant_mfg_mult(cid)),
                                 "react_time": industry.skill_time_factor(sk, True),
@@ -10395,6 +13531,7 @@ class BauplanTabs:
                     else:
                         _hval.clear()
                         _hval.update(_hneu)
+        _ohne_struktur1222 = []
         for _tid, runs in plan.get("build_runs", {}).items():
             if runs < 1:
                 continue
@@ -10412,6 +13549,14 @@ class BauplanTabs:
                 _tid, _groups, recipes.reaction_products, type_id,
                 mfg_struct=_s_item or _mfg_struct,
                 react_struct=_s_item or _react_struct)
+            # SELBSTPRUEFUNG (emm1222): rechnet dieser Job OHNE Struktur?
+            if (_s_item or (_react_struct if activity == industry.REACTION
+                            else _mfg_struct)) is None:
+                _ohne_struktur1222.append((
+                    names.get(_tid, f"#{_tid}"),
+                    self._bau_stufe_fuer_item(
+                        _tid, recipes.reaction_products, _stage_map_rp,
+                        type_id)))
             # WEG A: der Job heisst nach dem, was er baut - "Unrefined Hexite",
             # nicht "Hexite" (Nutzer 19.09.2026: "erst muss man Unrefined
             # Hexite bauen, danach reprocessen"). Eigene Stufe "unrefined".
@@ -10428,6 +13573,10 @@ class BauplanTabs:
                          "te_factor": _tef,
                          "reaction_tier": (_stage_map_rp.get(_tid, 2)
                                           if activity == industry.REACTION else None)})
+        try:
+            self._bd_selbstpruefung_struktur(_ohne_struktur1222, len(jobs))
+        except Exception as _e1222:
+            self._log_exception("Self-check: structures", str(_e1222))
         if bp_tbl is not None:
             try:
                 # Für den Blueprints-Tab NICHT den kostenoptimierten Plan nehmen
@@ -10455,6 +13604,11 @@ class BauplanTabs:
                     set(self._bd_enden(type_id, recipes) or ()) | {type_id})
                 _bp_build_runs = industry.full_build_chain(
                     type_id, qty, recipes, _force_opts)
+                # (emm1225) wo der Plan selbst baut, gelten SEINE Runs -
+                # dieselbe Zahl wie im Run planner.
+                from .mw_helpers import bp_runs_wie_plan as _brp1225
+                _bp_build_runs = _brp1225(_bp_build_runs,
+                                          (plan or {}).get("build_runs"))
                 # NAMEN NACHLADEN (Nutzer: "sind noch Zahlen statt Item-
                 # namen"). `names` wird nur fuer PLAN-Items aufgeloest
                 # (build_runs/buy/stock_used). full_build_chain enthaelt aber
@@ -10651,6 +13805,90 @@ class BauplanTabs:
         # Begruendung und Messung stehen bei `bp_stand_packen` in
         # mw_helpers.py.
         _cap_item, _rcap_item = self._bp_stand_fuer_plan(plan, type_id)
+        # NUR WER DIE PFLICHT-SKILLS HAT (emm1068) - s. `_skill_erlaubt`.
+        _erl1068 = self._skill_erlaubt(jobs, sched_chars)
+        # (emm1287) WEM FEHLEN SKILLS? - als Warnzeichen hinter dem Namen in
+        # der Karte "Build characters" (dort, wo die Rollen gesetzt werden).
+        try:
+            _hw1287 = getattr(self, "_char_skill_hinweise", None)
+            if _hw1287 is not None:
+                from .mw_helpers import skill_luecken_je_char
+                _hw1287(skill_luecken_je_char(
+                    jobs, sched_chars,
+                    getattr(self, "_bd_skill_req", None) or {},
+                    industry.skills_fehlen,
+                    lambda _a1287: _a1287 == industry.REACTION,
+                    getattr(getattr(self, "_bd_recipes", None),
+                            "product_to_bp", None) or {}))
+        except Exception as _e1287:
+            self._log_exception("Runplaner: skill hints", str(_e1287))
+        # GLEICHZEITIG GEBAUTE PLAENE (emm1094): erst die Eingabe mit dem
+        # VOLLEN Besitz merken (daraus verteilt "Build in parallel"), dann
+        # die Stueckzahlen auf die eigene Zuteilung bzw. auf den Rest
+        # kuerzen, den andere Plaene nicht reserviert haben.
+        try:
+            from .mw_helpers import planer_eingabe_schlank as _pes1094
+            self._bd_planer_eingabe = _pes1094(jobs, sched_chars, {
+                "te_factor": te, "mfg_bp": _cap("component"),
+                "react_bp": _cap("reaction"), "end_bp": _cap("end"),
+                "fuel_ids": {j["tid"] for j in jobs if j.get("is_fuel")},
+                "per_item_cap": _cap_item, "per_item_chars": _erl1068,
+                "per_item_runs_cap": _rcap_item})
+            _cap_item = self._parallel_cap_fuer_plan(_cap_item)
+        except Exception as _pe1094:
+            self._log_exception("Build in parallel: planner input", str(_pe1094))
+        # FESTGESCHRIEBEN (emm1096): ein gleichzeitig gebauter Plan rechnet
+        # mit den Eingaben vom "Distribute" - Skills, Slots, Blaupausen-
+        # Besitz und Jobs anderer Plaene aendern seine Zuteilung nicht mehr.
+        # Die Jobs (Runs, Fortschritt) bleiben die des Fensters; die Zahl
+        # der T2-Kopien (`end_bp`) folgt weiter den echten Kopien.
+        self._bd_planer_fest_aktiv = False
+        try:
+            _fest1096 = self._parallel_fest_lauf(jobs, sched_chars)
+        except Exception as _pf1096:
+            _fest1096 = None
+            self._log_exception("Build in parallel: fixed input", str(_pf1096))
+        if _fest1096 is not None:
+            jobs, sched_chars, _fk1096 = _fest1096
+            te = _fk1096["te_factor"]
+            _cap_item = _fk1096["per_item_cap"]
+            _erl1068 = _fk1096["per_item_chars"]
+            _rcap_item = _fk1096["per_item_runs_cap"]
+            # AUCH DIE STUFEN-VORGABEN (gemessen: mit den live gelesenen
+            # zeigte das Fenster 97,2 h, gemerkt waren 106,2 h - zwei Zahlen
+            # fuer denselben festen Plan). Jetzt eine Quelle.
+            _stufen1096 = {"component": _fk1096["mfg_bp"],
+                           "reaction": _fk1096["react_bp"],
+                           "end": _fk1096["end_bp"]}
+            _cap = lambda key, default=1, _d=_stufen1096: int(_d.get(key, default))
+            self._bd_planer_fest_aktiv = True
+        # AUCH EIN FESTGEHALTENER STAND (eingefroren, emm681 / "Distribute",
+        # emm1096) traegt den alten Deckel aus den Invention-Kopien -
+        # hier faellt er fuer alle drei Wege weg (emm1113).
+        try:
+            from .mw_helpers import runs_cap_ohne_t1 as _rc1113
+            _rcap_item = _rc1113(
+                _rcap_item, getattr(recipes, "product_to_bp", None),
+                self._inv_t1_bps(),
+                enden={j["tid"] for j in jobs if j.get("is_end")},
+                activity_max_runs=getattr(recipes, "activity_max_runs", None))
+        except Exception as _e1113:
+            self._log_exception("Run planner: runs cap", str(_e1113))
+        # ZUSATZKOPIEN (emm1123): die GRUNDLAGE des Vorschlags ist die
+        # Eingabe OHNE sie (mit dem bereinigten Runs-Deckel von oben);
+        # angewandt wird der Vorschlag des letzten Laufs erst danach.
+        try:
+            _pe1123 = getattr(self, "_bd_planer_eingabe", None)
+            if isinstance(_pe1123, dict) and _fest1096 is None:
+                _pe1123["per_item_runs_cap"] = {
+                    str(int(a)): int(b) for a, b in (_rcap_item or {}).items()}
+            for _zt, _zz in (self._zusatz_aktiv() or {}).items():
+                _cap_item = dict(_cap_item or {})
+                _rcap_item = dict(_rcap_item or {})
+                _cap_item[int(_zt)] = int(_zz["k"])
+                _rcap_item[int(_zt)] = int(_zz["runs"])
+        except Exception as _e1123:
+            self._log_exception("Run planner: extra copies", str(_e1123))
         res = industry.schedule_build(
             jobs, sched_chars, te_factor=te,
             mfg_bp=_cap("component"), react_bp=_cap("reaction"), end_bp=_cap("end"),
@@ -10659,9 +13897,63 @@ class BauplanTabs:
             stage_ziel=self._runplan_ziel_sekunden(),
             fuel_ids={j["tid"] for j in jobs if j.get("is_fuel")},
             per_item_cap=_cap_item,
+            per_item_chars=_erl1068,
             # RUNS JE JOB DECKELN (Nutzer 19.09.2026: "17 Stueck mit einem
             # Blueprint ... gibts maximal 10 runs"): BPC-Runs / SDE-Limit.
             per_item_runs_cap=_rcap_item)
+        # REGLER JE STUFE (emm1171): der erste Lauf oben ist IMMER "so schnell
+        # wie moeglich" und liefert die Mindest- und Hoechstdauer je Stufe.
+        # Steht ein Regler rechts von links, folgt ein zweiter Lauf mit der
+        # Zieldauer - der Planer fasst dann Runs auf weniger Slots zusammen
+        # und fuellt die schnellsten Charaktere zuerst. Ein festgeschriebener
+        # Plan ("Build in parallel -> Distribute") bleibt, wie er ist.
+        self._bd_regler_grenzen = (dict(res.get("stage_min_times") or {}),
+                                   dict(res.get("stage_max_times") or {}))
+        # (emm1172) DIESELBE RECHNUNG FUER DIE VORSCHAU BEIM ZIEHEN: der
+        # Planer mit genau den Eingaben dieses Fuellens, nur die Zieldauer
+        # wechselt. Nichts wird gezeichnet.
+        self._bd_regler_planen = (
+            lambda _ziel, _j=jobs, _c=sched_chars, _te=te,
+            _m=_cap("component"), _r=_cap("reaction"), _e=_cap("end"),
+            _ci=_cap_item, _pc=_erl1068, _rc=_rcap_item:
+            industry.schedule_build(
+                _j, _c, te_factor=_te, mfg_bp=_m, react_bp=_r, end_bp=_e,
+                stage_ziel=_ziel,
+                fuel_ids={_x["tid"] for _x in _j if _x.get("is_fuel")},
+                per_item_cap=_ci, per_item_runs_cap=_rc, per_item_chars=_pc))
+        try:
+            from .mw_helpers import regler_ziel_sekunden as _rzs1171
+            _zs1171 = ({} if self._bd_planer_fest_aktiv else _rzs1171(
+                self._runplan_ziel_jetzt().get("regler"),
+                *self._bd_regler_grenzen))
+            if _zs1171:
+                res = industry.schedule_build(
+                    jobs, sched_chars, te_factor=te,
+                    mfg_bp=_cap("component"), react_bp=_cap("reaction"),
+                    end_bp=_cap("end"), stage_ziel=_zs1171,
+                    fuel_ids={j["tid"] for j in jobs if j.get("is_fuel")},
+                    per_item_cap=_cap_item,
+                    per_item_runs_cap=_rcap_item, per_item_chars=_erl1068)
+            # REGLER LINKS = WIRKLICH DAS SCHNELLSTE (emm1192): fuer Stufen
+            # OHNE Reglerstellung ein paar kleine Zieldauern probieren und
+            # die kuerzeste echte Stufendauer nehmen (s.
+            # `planer_schnellste`). Nie fuer einen festgeschriebenen Plan.
+            self._bd_schnell_ziel = {}
+            if not self._bd_planer_fest_aktiv:
+                from .mw_helpers import planer_schnellste as _ps1192
+                _roh1192 = self._bd_regler_planen
+                res, _zv1192 = _ps1192(_roh1192, _zs1171,
+                                       *self._bd_regler_grenzen, basis=res)
+                self._bd_schnell_ziel = {_k: _v for _k, _v in _zv1192.items()
+                                         if _k not in _zs1171}
+                # Die Vorschau beim Ziehen rechnet mit DENSELBEN Proben fuer
+                # die uebrigen Stufen - sonst spraenge die Gesamtdauer.
+                self._bd_regler_planen = (
+                    lambda _z, _r=_roh1192, _s=dict(self._bd_schnell_ziel):
+                    _r({**{_k: _v for _k, _v in _s.items()
+                           if _k not in (_z or {})}, **(_z or {})} or None))
+        except Exception as _e1171:
+            self._log_exception("Run planner: stage slider", str(_e1171))
         # PLANER-DIAGNOSE (Nutzer 25.09.2026: "ich habe 19 Blueprints und
         # nicht nur 11, as fast as possible nutzt nicht alle" und "stelle ich
         # 23 h ein, dauert die Reaktion 15 h 26 m"). Beides laesst sich von
@@ -10682,6 +13974,7 @@ class BauplanTabs:
         # was lief). _bd_runplan_auto traegt nur den Tooltip-Zusatz und wird
         # hier bei JEDEM Aufbau neu bestimmt (transient, nichts Gespeichertes).
         self._bd_runplan_auto = {}
+        self._bd_char_auto_haken = set()      # emm1244, nur fuer diesen Aufbau
         self._bd_runplan_delivered = {}
         # NUR DAS SICHER ZUGEORDNETE (Befund 21.09.2026): dieselbe Zahl
         # steuerte bisher die ANZEIGE und den RESTBEDARF. Die beiden haben
@@ -10823,6 +14116,12 @@ class BauplanTabs:
                 # grosse Einkaufsliste als eine zu kleine.
                 self._bd_runplan_delivered_sicher = {}
                 self._log_exception("Runplaner: sichere Liefer-Karte", str(_se))
+            # OFFENE RUNS FUER "REDISTRIBUTE THE REST" MERKEN (emm1099).
+            try:
+                self._parallel_rest_merken()
+            except Exception as _pr1099:
+                self._log_exception("Build in parallel: open runs",
+                                    str(_pr1099))
             # NUTZER-ENTSCHEIDUNG (Sitzung 8): "nur ich darf streichen" -
             # Haekchen setzt AUSSCHLIESSLICH der Nutzer (das fruehere
             # Auto-Abhaken ist raus). ESI blendet stattdessen voll gedeckte
@@ -10844,6 +14143,13 @@ class BauplanTabs:
             # etwas.
         stt = res["stage_times"]; tot = res["total_seconds"]
         self._bd_last_sched_seconds = tot        # für den Bau-Kalender merken
+        # (emm1193) WANN KOENNEN DIE ENDPRODUKTE STARTEN? Alles vor der
+        # End-Stufe - die Frist fuer "Auto-distribute invention jobs".
+        try:
+            self._bd_vor_enden_s = max(
+                0.0, float(tot or 0) - float((stt or {}).get("end") or 0))
+        except (TypeError, ValueError):
+            self._bd_vor_enden_s = 0.0
         # Frisches Ergebnis auch für "Bauplan speichern" merken, damit der
         # Kalender-Nachfüll-Plan sofort dieselben Zuteilungen zeigt wie hier
         # im Runplaner-Tab - nicht erst nach dem nächsten (zeitversetzten)
@@ -10855,26 +14161,50 @@ class BauplanTabs:
         react_total = (stt.get("unrefined", 0) + stt.get("reaction_1", 0)
                        + stt.get("reaction_2", 0))
         # Nutzer-Frage "wo steht die Gesamtzeit?": Bau-Durchlauf stand hier,
-        # Invention nur im anderen Tab, Kopierzeit NIRGENDS. Jetzt eine Zeile:
-        _needs_t = getattr(self, "_bd_invention_needs", None) or {}
-        _inv_s = sum(int(i.get("inv_secs") or 0) for i in _needs_t.values())
-        _cp_s = sum(int(i.get("copy_secs") or 0) for i in _needs_t.values())
-        _extra_t = ""
-        if _inv_s or _cp_s:
-            _bits_t = []
-            if _cp_s:
-                _bits_t.append(_txt("Copying \u2248{d}").format(d=self._fmt_dur(_cp_s)))
-            if _inv_s:
-                _bits_t.append(_txt("Invention \u2248{d}").format(d=self._fmt_dur(_inv_s)))
-            _extra_t = ("   \u00b7   " + _txt("plus ") + " + ".join(_bits_t)
-                        + _txt(" (rough, sequential \u2013 runs parallel to the build)"))
-        hdr.setText(_txt("Total (rough): {tot}   \u00b7   Reactions {react} \u2192 "
-                         "Components {comp} \u2192 End product {end}").format(
+        # Invention nur im anderen Tab, Kopierzeit NIRGENDS. Jetzt eine Zeile.
+        # emm1054: Copying/Invention haengt `_science_kopf_setzen` an - mit
+        # der ECHTEN Dauer aus der Slot-Verteilung, die erst `_science_block`
+        # (weiter unten) kennt. Vorher: Summe aller Jobs nacheinander.
+        self._bd_sched_hdr = hdr
+        # (emm1082) Die Gesamtzeit steht erst fest, wenn Copying/Invention
+        # bekannt sind (`_science_kopf_setzen`): sie laufen NEBEN allem vor
+        # den Endprodukten her und zaehlen nur, wenn sie laenger dauern.
+        # Deshalb merkt sich die Kopfzeile ihre TEILE statt eines fertigen
+        # Satzes.
+        self._bd_sched_teile = {
+            "pre": max(0.0, float(tot or 0) - float(stt.get('end', 0) or 0)),
+            "end": float(stt.get('end', 0) or 0),
+            "react": react_total, "comp": stt.get('component', 0)}
+        self._bd_sched_hdr_zusatz = ""
+        self._bd_sched_hdr_basis = _txt(
+            "Total (rough): {tot}   \u00b7   Reactions {react} \u2192 "
+            "Components {comp} \u2192 End product {end}").format(
             tot=self._fmt_dur(tot), react=self._fmt_dur(react_total),
             comp=self._fmt_dur(stt.get('component', 0)),
-            end=self._fmt_dur(stt.get('end', 0))) + _extra_t)
-        self._bd_bauzeit_s = tot                     # emm955
-        self._bd_bauzeit_zeigen()
+            end=self._fmt_dur(stt.get('end', 0)))
+        # (emm1068) Items, fuer die KEIN angekreuzter Charakter die
+        # Pflicht-Skills hat: die Zeile bleibt im Plan (sonst wuerde die
+        # Arbeit verschwiegen), die Kopfzeile sagt es.
+        self._bd_skill_ohne = list((res or {}).get("skill_ohne") or [])
+        if self._bd_skill_ohne:
+            self._bd_sched_hdr_zusatz = "   \u00b7   \u26a0 " + _txt(
+                "{n} item(s): no ticked character has the required skills "
+                "(Tools \u2192 Skills)").format(n=len(self._bd_skill_ohne))
+            self._bd_sched_hdr_basis += self._bd_sched_hdr_zusatz
+        self._bd_science_dauer = {}
+        # setzt auch `_bd_bauzeit_s` (emm955) - seit emm1082 MIT der
+        # Wartezeit auf Copying/Invention, sobald der Science-Block sie kennt.
+        # VORLAEUFIG, solange der Science-Block dieses Laufs noch kommt
+        # (emm1223): sonst stand bis dahin die Zeit OHNE Copying/Invention
+        # im Kopf und im gespeicherten Plan.
+        # NACHGEBESSERT (emm1229): dieser Lauf hat `_bd_bauzeit_s` oben
+        # GELEERT - emm1223 fragte "steht schon eine Bauzeit da?" und bekam
+        # im echten Fenster immer Nein (gemessen 03.12.2026 19:01, weiter
+        # zwei Messzeilen je Lauf; mein Test hatte den Wert von Hand
+        # gesetzt statt den echten Weg zu gehen). Der letzte GUELTIGE Stand
+        # DIESES Fensters wird deshalb gemerkt (`_bd_bauzeit_merk`) und
+        # hier zurueckgelegt, bis der Science-Block den neuen setzt.
+        self._bauzeit_vorlaeufig(plan)
         # WARUM DIESE ZEITEN JETZT STEHENBLEIBEN (emm681). Der Nutzer hat
         # beobachtet, dass sich die Verteilung waehrend des Bauens aendert
         # ("Aber der Plan sollte nicht staendig neu verteilen"). Beim
@@ -11516,6 +14846,18 @@ class BauplanTabs:
                         _b0.clicked.connect(
                             lambda _c=False, _v=_menge0, _n=_erz_nm0:
                             self._copy_runs_value(_v, _n))
+                        # DER NAME IST DER KNOPF (emm1304, loest "Copy name"
+                        # aus emm1303 vom selben Tag ab - Nutzer: "jeder
+                        # Blueprint, ERZ Reaction name soll der Amber knopf
+                        # sein"). Amber, solange die Zeile offen ist; grau
+                        # (aber weiter klickbar, sein Entscheid 07.12.2026
+                        # "Nein, grau lassen"), sobald sie gedeckt oder
+                        # abgehakt ist.
+                        _row0.setData(0, ROLLE_NAMENSKNOPF,
+                                      "grau" if _ged820e else "an")
+                        _row0.setToolTip(0, (_row0.toolTip(0) + "\n\n"
+                                             if _row0.toolTip(0) else "")
+                                         + _txt("Click on the name copies it."))
                         _cl0.addWidget(_b0)
                         _cl0.addStretch()
                         _h0 = self._knopf_hoehe_fest(_cw0)
@@ -11696,6 +15038,16 @@ class BauplanTabs:
             stage_item.setToolTip(0, _txt("This phase only starts once the previous one is "
                                           "completely finished \u2013 never at the same time."))
             tbl.addTopLevelItem(stage_item)
+            # DER REGLER DIESER STUFE (emm1171) - in der Titelzeile, Spalte
+            # "Blueprints" (dort steht bei einer Stufe nie etwas). Der Baum
+            # wird bei jedem Fuellen neu gebaut, der Regler also auch; er
+            # stellt sich aus der gemerkten Stellung wieder ein. Beim ZIEHEN
+            # zeigt die Zeile die Zieldauer, verteilt wird beim LOSLASSEN -
+            # ein Neuaufbau unter der Maus wuerde den Griff abreissen.
+            try:
+                self._runplan_regler_bauen(tbl, stage_item, stage)
+            except Exception as _e1171:
+                self._log_exception("Run planner: slider widget", str(_e1171))
             # ZIELZEIT DIESER STUFE (Nutzer 24.09.2026). Das Feld sitzt in der
             # Runs-Spalte der Stufenzeile - dort steht bei einer Stufe nie
             # etwas, und es steht DIREKT neben der Dauer, die es beeinflusst.
@@ -11746,6 +15098,8 @@ class BauplanTabs:
             # Bis hierher zaehlte `_zustand is not None` AUCH "laeuft" als
             # erledigt - eine Stufe mit laufenden Jobs bekam den Haken.
             _stage_laeuft = 0
+            _stage_rest1313 = None       # (start, ende) des Jobs, der zuletzt fertig wird
+            _rest_benutzt1317 = set()    # job_ids, deren Restzeit schon an einer Zeile steht
             # FERTIG, ABER NOCH NICHT ABGELIEFERT (emm433, Nutzer: "wenn die
             # Vorstufen komplett abgeschlossen sind ... (Bereit zum
             # ausliefern)", danach "(Erledigt)" und alles grau).
@@ -11796,8 +15150,11 @@ class BauplanTabs:
             # verbraucht haben (`haken_nachtragen`). Vorher nahm sich die
             # erste Zeile der Liste beides - blauer Punkt und fremder Haken.
             from .mw_helpers import (budget_eigene_zuerst as _mwh_eigen,
-                                     haken_nachtragen as _mwh_haken)
+                                     haken_nachtragen as _mwh_haken,
+                                     lauf_jobs_je_zeile as _mwh_laufz1307,
+                                     haken_ungedeckt as _mwh_hkung1307)
             _zeilen_b, _zeilen_h = [], []
+            _zeilen_j1307 = []
             for _cid_v, _welle_v, _al_v in _eintraege:
                 _wsuf_v = f"|w{_welle_v}" if _welle_v > 1 else ""
                 _cn_v = cmap.get(_cid_v, str(_cid_v))
@@ -11805,6 +15162,13 @@ class BauplanTabs:
                     _t_v = int(_a_v["tid"])
                     _zeilen_b.append(((_cid_v, _welle_v, _t_v), _t_v,
                                       int(_a_v["runs"]), _cn_v))
+                    # (emm1307) dieselbe Zeile samt ihrer Job-Aufteilung -
+                    # fuer die Frage, WELCHE laufenden Jobs sie markieren.
+                    _zeilen_j1307.append((
+                        (_cid_v, _welle_v, _t_v), _t_v, int(_a_v["runs"]),
+                        _cn_v, self._bp_teile(
+                            int(_a_v["runs"]), _a_v.get("jobs"),
+                            _a_v.get("max_runs"), _a_v.get("parts"))[1]))
                     _zeilen_h.append((f"{stage}|{_cid_v}|{_a_v['tid']}{_wsuf_v}",
                                       f"{stage}|{_t_v}", int(_a_v.get("runs") or 0)))
             _lauf_je_char = {}
@@ -11815,11 +15179,26 @@ class BauplanTabs:
                         _m_l[str(_j_l["char"])] = (_m_l.get(str(_j_l["char"]), 0)
                                                    + int(_j_l.get("runs") or 0))
             _tids_v = {z[1] for z in _zeilen_b}
+            # JEDER JOB MARKIERT GENAU EINE ZEILE - UND DIESE BEKOMMT DIE
+            # DECKUNG (emm1307, s. `lauf_jobs_je_zeile`): erst die Jobs auf
+            # die Zeilen verteilen, dann nehmen sich genau diese Zeilen ihre
+            # laufenden Runs zuerst. Haken ("DONE per ESI" / "building") und
+            # Punkt stehen damit an DERSELBEN Zeile.
+            _lauf_zeile1307 = _mwh_laufz1307(
+                _zeilen_j1307, getattr(self, "_bd_active_jobs_map", None) or {})
             _gedeckt_v, _rest_neu_v = _mwh_eigen(
-                _zeilen_b, {_tb: _rest_budget.get(_tb, 0) for _tb in _tids_v}, _lauf_je_char)
+                _zeilen_b, {_tb: _rest_budget.get(_tb, 0) for _tb in _tids_v}, _lauf_je_char,
+                zuerst={_sk7: sum(int(_j7.get("runs") or 0) for _j7 in _js7)
+                        for _sk7, _js7 in _lauf_zeile1307.items()})
             for _t_v in _tids_v:
                 _rest_budget[_t_v] = _rest_neu_v.get(_t_v, 0)
             _haken_neu = set(_mwh_haken(_zeilen_h, _checked_set, _rest_erl))
+            # (emm1307) Items mit einer abgehakten Zeile, die ESI nicht
+            # deckt - dort (und nicht an einer gedeckten Zeile) steht die
+            # Haken-Warnung.
+            _hk_ungedeckt1307 = _mwh_hkung1307(
+                _zeilen_b, [_zh7[0] for _zh7 in _zeilen_h],
+                set(_checked_set) | set(_haken_neu), _gedeckt_v)
             for cid, _welle, alist in _eintraege:
                 ms, rs = cslots.get(cid, (1, 1))
                 cap = rs if slot_kind == "rs" else ms
@@ -11840,18 +15219,18 @@ class BauplanTabs:
                 # Fehlerklasse wie das "Rig:"-Praefix: die Beschriftung log,
                 # die Rechnung nicht.
                 if jobs_sum > cap:
-                    slot_txt = _txt("{n} starts on {cap} slots \u00b7 waves").format(
+                    slot_txt = _txt("{n} starts on {cap} slots \u00b7 rounds").format(
                         n=jobs_sum, cap=cap)
                 else:
                     slot_txt = _txt("{n}/{cap} slots").format(n=jobs_sum, cap=cap)
                 citem = QTreeWidgetItem([
                     cmap.get(cid, str(cid))
-                    + ("  \u00b7  " + _txt("wave {n}").format(n=_welle) if _welle > 1 else ""),
+                    + ("  \u00b7  " + _txt("round {n}").format(n=_welle) if _welle > 1 else ""),
                     "", slot_txt, "", ""])
                 if _welle > 1:
                     citem.setToolTip(0, _txt(
                         "Second listing of this character: start these copies once "
-                        "the first wave has freed the slots (e.g. the next day)."))
+                        "the first round has freed the slots (e.g. the next day)."))
                 # BESETZTE SLOTS: seit Sitzung 11 plant das Tool mit dem
                 # MAXIMUM (Nutzer-Entscheid: "die besetzten slots sollen
                 # ignoriert werden") - der Plan laeuft ueber Tage, die jetzt
@@ -11898,7 +15277,7 @@ class BauplanTabs:
                     citem.setToolTip(2, _txt(
                         "More starts ({jobs}) than simultaneous slots ({cap}) \u2013 you "
                         "start the surplus ones as soon as a slot frees up (next "
-                        "wave). The stage time already includes this waiting."
+                        "round). The stage time already includes this waiting."
                     ).format(jobs=jobs_sum, cap=cap)
                         + (_txt("\n({cap} = FREE slots at the last \u201eLoad skills\u201c, "
                                 "maximum {max} per skills.)").format(cap=cap, max=cap_max)
@@ -11913,7 +15292,11 @@ class BauplanTabs:
                 _c_items = 0
                 _c_zustand = 0
                 _c_laeuft = 0
-                for a in sorted(alist, key=lambda x: -x["runs"]):
+                _c_nachlauf1254 = 0      # Zeilen mit "+n to run" (emm1254)
+                _nachlauf_offen1254 = False
+                # (emm1164) laengster Job oben, kuerzester unten.
+                from .mw_helpers import zeilen_nach_dauer as _znd1164
+                for a in _znd1164(alist):
                     njobs = a.get("jobs", 1) or 1
                     R_plan = int(a["runs"])
                     # Vom Rest-Budget dieses Items abknabbern (siehe oben).
@@ -12223,6 +15606,14 @@ class BauplanTabs:
                     # Zeilen-Zusaetzen nachvollziehbar bleibt.
                     _hs = (_haken_stand or {}).get(_tid_a)
                     _warn_haken = bool(_hs and _hs[0] == "unbestaetigt")
+                    # NICHT AN EINER ZEILE, DIE ESI GERADE DECKT (emm1307,
+                    # s. `haken_ungedeckt`): gruener Punkt und "ESI does not
+                    # confirm this" auf derselben Zeile widersprechen sich.
+                    # Die Warnung wandert an die abgehakte Zeile, der die
+                    # Deckung fehlt; gibt es keine, bleibt sie hier.
+                    if (_warn_haken and _weg >= R_plan
+                            and _tid_a in _hk_ungedeckt1307):
+                        _warn_haken = False
                     # NACHLAUF-RUN (emm646): die geplanten Runs sind
                     # aufgebraucht, die naechste Stufe braucht aber mehr.
                     # ABSICHTLICH an derselben Zeile und in derselben Stufe
@@ -12286,7 +15677,18 @@ class BauplanTabs:
                     # Haken-Block (emm690, Begruendung dort): dort erst ist
                     # durchgestrichen, was durchgestrichen wird.
                     if R > 0 and not _schon_erledigt:
-                        _bl = self._startblocker_fuer_zeile(plan, _tid_a, R)
+                        # DIE RUNS DER KNOEPFE, NICHT NUR DIE DES PLANS
+                        # (emm1205). Seit emm740 stehen die Nachlauf-Runs IN
+                        # den Kopier-Knoepfen (`R + _nl_knopf740`); der
+                        # Blocker pruefte weiter nur R. NACHGESTELLT mit den
+                        # Zahlen vom 02.12.2026 (Fernite Carbide: 12 Plan-Runs
+                        # offen + 7 Nachlauf = Knopf 19, Fernite Alloy 1'298
+                        # im Hangar): fuer 12 Runs reicht es (1'176) - kein
+                        # Hinweis; der Job mit 19 Runs brauchte 1'850 und
+                        # startete nicht.
+                        _R_knopf1205 = R + _nl_knopf740
+                        _bl = self._startblocker_fuer_zeile(plan, _tid_a,
+                                                            _R_knopf1205)
                         if _bl:
                             _b0 = max(_bl, key=lambda x: x["braucht"] - x["da"])
                             _bis = ""
@@ -12727,6 +16129,13 @@ class BauplanTabs:
                     # "add"-Text gilt (dann kommt wirklich etwas dazu).
                     _nl_z747 = _nl_rp if _nl_marker_zeile else 0
                     _add747 = _nl_z747 + _hk_off_zeile
+                    # (emm1254) eine gedeckte Zeile, an der noch Runs
+                    # NACHZUFAHREN sind, ist nicht fertig: ihre Knoepfe
+                    # bleiben bedienbar und ihr Charakter wird nicht
+                    # automatisch abgehakt (Befund der Durchsicht).
+                    _nachlauf_offen1254 = bool(_add747 > 0 and _schon_erledigt)
+                    if _nachlauf_offen1254:
+                        _c_nachlauf1254 += 1
                     if _add747 > 0 and _schon_erledigt:
                         try:
                             _nj_nl = max(1, min(int(njobs or 1), _add747))
@@ -12773,14 +16182,16 @@ class BauplanTabs:
                         except Exception as _nl_e:
                             self._log_exception("Nachlauf-Zeile", str(_nl_e))
                     _cname_here = cmap.get(cid, str(cid))
-                    _active_all = (getattr(self, "_bd_active_jobs_map", None)
-                                  or {}).get(a["tid"]) or []
                     # NUR die Einträge, die zu DIESEM Charakter gehören - sonst
                     # markierte ein einzelner laufender Job (z.B. bei Elrasier)
                     # fälschlich JEDE Zeile desselben Items bei ALLEN anderen
                     # Charakteren als "läuft gerade" mit, obwohl nur einer es
                     # wirklich tut.
-                    _active = [j for j in _active_all if j.get("char") == _cname_here]
+                    # ... UND NUR DIE JOBS DIESER ZEILE (emm1307): hat der
+                    # Charakter das Item in mehreren Runden, markierten seine
+                    # Jobs bisher JEDE passende Zeile. Jetzt gehoert jeder Job
+                    # genau einer Zeile (`lauf_jobs_je_zeile`, oben verteilt).
+                    _active = list(_lauf_zeile1307.get((cid, _welle, _tid_a)) or ())
                     # DIESELBE ZUORDNUNG WIE BEIM LAUF-PUNKT (Sitzung 16):
                     # sonst sagen Punkt und "(building)" Verschiedenes - genau
                     # der Widerspruch, den der Nutzer gesehen hat.
@@ -12837,20 +16248,71 @@ class BauplanTabs:
                     if _active:
                         _ready = [j for j in _active if j.get("status") == "ready"]
                         _running = [j for j in _active if j.get("status") != "ready"]
+                        # (emm1313) RESTZEIT: der laufende Job dieser Zeile,
+                        # der zuletzt fertig wird - gezeichnet rechts in der
+                        # Spalte "Time" (`mw_basis.RestZeichner`).
+                        _rs1313 = _rest_jobs1313(_running, self._iso_job_ts)
+                        if _rs1313:
+                            iit.setData(3, ROLLE_REST, _rs1313)
+                            _rest_benutzt1317.update(
+                                _j.get("job_id") for _j in _running)
+                            # AUCH AN DER CHARAKTER-ZEILE (emm1314, sein Bild:
+                            # "Im Runplaner ist noch kein Fortschritssbalken"
+                            # - die Charaktere standen zugeklappt, der Balken
+                            # sass eine Ebene tiefer): dort der Job, der bei
+                            # diesem Charakter in dieser Runde zuletzt fertig
+                            # wird.
+                            _cr1314 = citem.data(3, ROLLE_REST)
+                            if not _cr1314 or _rs1313[1] > _cr1314[1]:
+                                citem.setData(3, ROLLE_REST, _rs1313)
+                            if (_stage_rest1313 is None
+                                    or _rs1313[1] > _stage_rest1313[1]):
+                                _stage_rest1313 = _rs1313      # emm1315
                         if _ready and not _running:
+                            # (emm1317) "READY" IM BALKEN: an dieser Zeile ist
+                            # nur noch abzuliefern (sein Wort: "oder besser,
+                            # 'Ready'"). Nur an der Job-Zeile - Charakter und
+                            # Stufe zeigen weiter den LAUFENDEN Job.
+                            _rb1317 = _rest_jobs1313(_ready, self._iso_job_ts,
+                                                     mit_bereit=True)
+                            if _rb1317:
+                                iit.setData(3, ROLLE_REST, _rb1317)
+                                _rest_benutzt1317.update(
+                                    _j.get("job_id") for _j in _ready)
                             # Fertig, aber noch nicht abgeliefert: grün markieren -
                             # der Output existiert schon, er muss nur ins Lager.
-                            _green = QColor(theme.GREEN)
-                            for c in range(tbl.columnCount()):
-                                iit.setForeground(c, _green)
                             _who = ", ".join(f"{j.get('runs') or '?'} Runs"
                                              for j in _ready)
-                            iit.setToolTip(0, _txt(
-                                "\u2705 DONE per ESI at {name} ({who}) - only DELIVER in "
-                                "game now. It can then take up to 1 h until ESI updates "
-                                "the stock (CCP cache)."
-                            ).format(name=_cname_here, who=_who))
-                            iit.setText(0, "\u2705 " + iit.text(0))
+                            _rdy1307 = sum(int(j.get("runs") or 0) for j in _ready)
+                            # VOLL, wenn die Jobs die Zeile decken - oder
+                            # der Rest der Zeile schon geliefert ist (dann
+                            # ist an ihr nichts mehr offen).
+                            if _rdy1307 >= _pl_runs9 or _weg >= R_plan:
+                                _green = QColor(theme.GREEN)
+                                for c in range(tbl.columnCount()):
+                                    iit.setForeground(c, _green)
+                                iit.setToolTip(0, _txt(
+                                    "\u2705 DONE per ESI at {name} ({who}) - only DELIVER in "
+                                    "game now. It can then take up to 1 h until ESI updates "
+                                    "the stock (CCP cache)."
+                                ).format(name=_cname_here, who=_who))
+                                iit.setText(0, "\u2705 " + iit.text(0))
+                            else:
+                                # NUR EIN TEIL DER ZEILE IST FERTIG (emm1307):
+                                # kein gruener Haken auf einer Zeile, an der
+                                # noch Runs zu starten sind - die Zahl sagt,
+                                # wie viel abholbereit ist.
+                                def _z1307(_v):
+                                    return f"{int(_v):,}".replace(",", "'")
+                                iit.setToolTip(0, _txt(
+                                    "{n} of {m} runs of this line are DONE per "
+                                    "ESI at {name} ({who}) - deliver them in "
+                                    "game. The rest of the line is still open."
+                                ).format(n=_z1307(_rdy1307), m=_z1307(_pl_runs9),
+                                         name=_cname_here, who=_who))
+                                iit.setText(0, iit.text(0) + " " + _txt(
+                                    "({n}/{m} runs ready to deliver)").format(
+                                        n=_z1307(_rdy1307), m=_z1307(_pl_runs9)))
                         else:
                             # "WIRD GEBAUT" (Nutzer-Wunsch Sitzung 12).
                             #
@@ -12984,7 +16446,10 @@ class BauplanTabs:
                     # Doppel-Wahrheit, die der Nutzer gemeldet hat.
                     _pr = industry.plan_mats_pro_run(plan, a["tid"])
                     if _pr is not None:
-                        _zut = [(m, pr * int(R)) for m, pr in _pr]
+                        # (emm1187) aus dem Plan MIT seiner Mengenregel
+                        _zut = (industry.plan_mats_fuer_runs(
+                                    plan, a["tid"], int(R))
+                                or [(m, pr * int(R)) for m, pr in _pr])
                     elif bp:
                         bp_id, activity, _oq = bp
                         mfac = (1 - me_pct / 100.0) if activity == industry.MANUFACTURING else 1.0
@@ -13079,6 +16544,26 @@ class BauplanTabs:
                             iit.setIcon(0, icons.bestand_punkt())
                         else:
                             iit.setIcon(0, icons.lauf_punkt())
+                            # (emm1317) JEDE ZEILE MIT BLAUEM PUNKT BEKOMMT
+                            # IHREN BALKEN: der Punkt kommt aus dem Budget des
+                            # Items, die Jobs einer Zeile ueber den Charakter -
+                            # laeuft der Job bei einem anderen, hatte die
+                            # Zeile keine Restzeit (`rest_fuer_zeile`).
+                            if not iit.data(3, ROLLE_REST):
+                                _rs1317, _ids1317 = _rest_zeile1317(
+                                    (getattr(self, "_bd_active_jobs_map", None)
+                                     or {}).get(_tid_a) or [],
+                                    _cname_here, int(a.get("runs") or 0),
+                                    _rest_benutzt1317, self._iso_job_ts)
+                                if _rs1317:
+                                    _rest_benutzt1317.update(_ids1317)
+                                    iit.setData(3, ROLLE_REST, _rs1317)
+                                    _cr1317 = citem.data(3, ROLLE_REST)
+                                    if not _cr1317 or _rs1317[1] > _cr1317[1]:
+                                        citem.setData(3, ROLLE_REST, _rs1317)
+                                    if (_stage_rest1313 is None
+                                            or _rs1317[1] > _stage_rest1313[1]):
+                                        _stage_rest1313 = _rs1317
                             # UNSICHERE ZUORDNUNG BENENNEN (Nutzer, Sitzung
                             # 16): bauen zwei Plaene dasselbe Zwischen-
                             # produkt, beansprucht es jeder - dann laesst
@@ -13252,7 +16737,8 @@ class BauplanTabs:
                         # alles andere (fertig/laeuft/bestand/
                         # nicht_noetig) = nichts mehr zu tun. Genau das
                         # ist die Frage, die die Knoepfe beantworten.
-                        _ged820 = (_zustand is not None)
+                        _ged820 = (_zustand is not None
+                                   and not _nachlauf_offen1254)
                         _bp_rand820 = theme.MUTED if _ged820 else theme.AMBER_DIM
                         _bp_text820 = theme.MUTED if _ged820 else theme.AMBER
                         _bp_tip820 = ("\n" + _txt(
@@ -13280,10 +16766,30 @@ class BauplanTabs:
                             # als EINEN Job je Charakter; "ja benennen um auf
                             # Jobs und Runs"). Jede Blaupause hier ist ein
                             # gleichzeitiger Job.
-                            _kopf = QPushButton(
-                                _txt("{n} jobs").format(n=njobs))
-                            _kopf.setCursor(Qt.PointingHandCursor)
-                            _kopf.setMinimumHeight(24)
+                            # NOCH EINMAL UMBENANNT (emm1176, Nutzer
+                            # 02.12.2026: "irgendwie verwirrt das immer noch
+                            # nenne den button bitte (Anzahl) Copy BP") - der
+                            # Knopf sagt jetzt, was er TUT: den Namen der
+                            # Blaupause kopieren; die Zahl bleibt die Zahl
+                            # der gleichzeitigen Jobs.
+                            # DER NAME SELBST IST DER KNOPF (emm1304, Nutzer
+                            # 07.12.2026: "jeder Blueprint, ERZ Reaction name
+                            # soll der Amber knopf sein. beim draufklicken auf
+                            # den namen wird schon kopiert, somit braucht es
+                            # bei den anderen wie component endprodukte
+                            # reactoions usw, gar kein Copy BP knopf mehr").
+                            # Der Knopf "n Copy BP" ist weg; die Zeile traegt
+                            # `ROLLE_NAMENSKNOPF`, gezeichnet und geklickt
+                            # wird ueber `mw_basis.NamensKnopf`. Die Zahl der
+                            # gleichzeitigen Jobs steht weiter vor jeder
+                            # Run-Zahl ("10x").
+                            # GEDECKT = GESPERRT (emm1244, Nutzer 04.12.2026:
+                            # "Sobald ESI alle jobs getracket und zugewiesen
+                            # hat gruener Dot/blauer dott darf ich die kopier
+                            # Buttons nicht mehr benutzen duerfen") gilt auch
+                            # fuer den Namen: "aus" = grau und ohne Klick.
+                            iit.setData(0, ROLLE_NAMENSKNOPF,
+                                        "aus" if _ged820 else "an")
                             # DIE NICHT VERPLANTEN KOPIEN STEHEN NUR IM
                             # TOOLTIP (emm538, Nutzer: "nur bei mouse over
                             # nicht fix irgendwo hin hauen") - wer 1 Original
@@ -13291,41 +16797,32 @@ class BauplanTabs:
                             # nur ein Job geplant ist.
                             _aus538 = (getattr(self, "_bd_bp_kopien_aus", None)
                                        or {}).get(a.get("tid"))
-                            _kopf.setToolTip(
-                                _txt("Click copies the blueprint name:")
-                                + f"\n{_bp_nm}"
+                            # (emm1306, sein Bild 08.12.2026: derselbe
+                            # Tooltip sagte "Click on the name copies ..."
+                            # UND "nothing left to copy or start here") -
+                            # der Klick-Satz steht nur noch an einer Zeile,
+                            # deren Name wirklich klickbar ist.
+                            _tip1304 = (
+                                ("" if _ged820 else
+                                 _txt("Click on the name copies the blueprint "
+                                      "name:") + f"\n{_bp_nm}")
                                 + (("\n" + _txt(
                                     "Only {b} original(s) planned - {k} started "
                                     "copy(ies) are left out: a job on a small copy "
                                     "would not start in game.").format(
                                         b=_aus538[0], k=_aus538[1]))
                                    if _aus538 else "")
-                                + _bp_tip820)
-                            # GERAHMT WIE DIE RUN-ZAHLEN (Nutzer,
-                            # 15.09.2026: "alle anderen blueprints die da
-                            # vorkommen" sollen denselben kleinen Rahmen
-                            # tragen). Vorher war der Rahmen erst beim
-                            # Darueberfahren da - man sah dem Knopf nicht an,
-                            # dass er ueberhaupt einer ist.
-                            _kopf.setStyleSheet(
-                                f"QPushButton{{background:{theme.PANEL2}; "
-                                f"border:1px solid {_bp_rand820}; "
-                                f"color:{_bp_text820}; border-radius:{theme.RAD_KLEIN}; "
-                                f"padding:0px 8px;}}"
-                                f"QPushButton:hover{{border-color:"
-                                f"{theme.AMBER}; background:{theme.PANEL};}}")
-                            # AUCH DER NAME-KNOPF MERKT DIE ZUORDNUNG
+                                + _bp_tip820).lstrip("\n")
+                            iit.setToolTip(0, (iit.toolTip(0) + "\n\n"
+                                               if iit.toolTip(0) else "")
+                                           + _tip1304)
+                            # AUCH DER NAMENS-KNOPF MERKT DIE ZUORDNUNG
                             # (emm402): je Kopien-Groesse ein Klick - wie
                             # die amber Runs-Knoepfe daneben.
                             iit.setData(0, Qt.UserRole + 9,
                                         [(int(a.get("tid") or 0), int(_r9),
                                           a.get("activity") in (9, 11))
                                          for _r9, _a9 in _gruppen])
-                            _kopf.clicked.connect(
-                                lambda _c=False, _nm=_bp_nm, _it9=iit: (
-                                    self._copy_bp_name_value(_nm),
-                                    self._runplan_klick_bei_kopie([_it9])))
-                            _cl.addWidget(_kopf)
                             for _r, _anz in _gruppen:
                                 _mal = QLabel(f"{_anz}\u00d7")
                                 _mal.setStyleSheet(
@@ -13364,6 +16861,7 @@ class BauplanTabs:
                                         self._copy_runs_value(_v, _n),
                                         self._run_klick_merken(
                                             _t, _v, _ak in (9, 11))))
+                                _b.setEnabled(not _ged820)     # emm1244
                                 _cl.addWidget(_b)
                                 _rl1038 = QLabel(_txt("runs each"))
                                 _rl1038.setStyleSheet(f"color:{_bp_text820};")
@@ -13408,8 +16906,22 @@ class BauplanTabs:
                     # ganzen Charakter auf einmal: der Sammel-Haken zieht die
                     # Positionen mit, und genau darueber gibt die
                     # Reservierung ihr Material frei.
-                    if citem.data(0, Qt.CheckStateRole) is None:
-                        citem.setCheckState(0, Qt.Unchecked)
+                    # MOMA HAKT DEN CHARAKTER SELBST AB (emm1244, Nutzer
+                    # 04.12.2026: "MoMa darf einen Hacken selber setzen, und
+                    # zwar wenn alle Items eines Charakters in Bauschleife
+                    # oder fertig sind ESI getracket hat. Dann darf MoMa die
+                    # Charaktername Checkbox abhacken"). ERSETZT fuer die
+                    # Charakterzeile den Entscheid vom 21.09.2026 ("leer, nie
+                    # vorgehakt"). Der Haken wird bei jedem Aufbau aus dem
+                    # ESI-Stand ABGELEITET, nicht gespeichert - faellt ein
+                    # Job weg, ist er beim naechsten Aufbau wieder leer.
+                    # (emm1254) nicht, solange an einer Position noch Runs
+                    # nachzufahren sind ("+n to run").
+                    if not _c_nachlauf1254:
+                        if citem.checkState(0) != Qt.Checked:
+                            citem.setCheckState(0, Qt.Checked)
+                            _apply_struck(citem)
+                            self._bd_char_auto_haken.add(_ckey_char)
                     citem.setIcon(0, icons.lauf_punkt() if _c_laeuft
                                   else icons.gruener_punkt())
                     # TOOLTIP AUF DEM PUNKT (emm697, Nutzer 25.10.2026: "ich
@@ -13501,6 +17013,14 @@ class BauplanTabs:
             from .mw_helpers import stufe_status
             _stufe_status = stufe_status(_stufe_abgedeckt, _stage_laeuft,
                                          _stage_bereit)
+            # (emm1313) DIE GANZE STUFE: fertig, wenn ihr laengster laufender
+            # Job fertig ist - der Kopf zeigt dessen Restzeit, seit emm1315
+            # MIT dessen Start, also mit Balken (sein Bild vom Stufen-Kopf:
+            # "das ist kein Fortschritsbalken wie in Industry Jobs, das ist
+            # einfach eine Zahl").
+            if _stage_rest1313 is not None:
+                stage_item.setData(3, ROLLE_REST, _stage_rest1313)
+                self._sched_rest_breite(tbl)
             if _stufe_abgedeckt:
                 if _stufe_fertig:
                     stage_item.setText(0, f"\u2713  {label}" + (
@@ -13704,4 +17224,11 @@ class BauplanTabs:
             self._science_block(tbl, names, _klapp_vorher)
         except Exception as _sb_e:
             self._log_exception("Runplaner: Science-Block", str(_sb_e))
+        # ZUSATZKOPIEN (emm1123): jetzt stehen Planer- UND Forschungs-
+        # Eingabe dieses Laufs - Vorschlag pruefen, bei Aenderung einmal
+        # neu aufbauen.
+        try:
+            self._zusatz_pruefen()
+        except Exception as _zp_e:
+            self._log_exception("Runplaner: extra copies", str(_zp_e))
         tbl.blockSignals(False)

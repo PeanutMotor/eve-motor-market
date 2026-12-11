@@ -292,11 +292,19 @@ def _migrate_contract_prices_mean() -> None:
 
 # ---- characters -------------------------------------------------------------
 def upsert_character(cid: int, name: str) -> None:
+    """Charakter verknuepfen ODER neu verknuepfen. `added_at` bleibt der
+    Zeitpunkt des ERSTEN Verknuepfens; `linked_at` (emm1311, Nutzer
+    08.12.2026 nach einem Abend Neu-Verlinken: "im character relinking
+    Fenster bitte anzeigen WANN ein charakter verlinkt/ relinkt wurde")
+    ist der Zeitpunkt des LETZTEN - er wandert bei jedem Login mit."""
+    _tx_spalten_nachruesten()
+    _jetzt = time.time()
     with _conn() as c:
         c.execute(
-            "INSERT INTO characters(character_id,character_name,added_at) "
-            "VALUES(?,?,?) ON CONFLICT(character_id) DO UPDATE SET character_name=?",
-            (cid, name, time.time(), name),
+            "INSERT INTO characters(character_id,character_name,added_at,linked_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(character_id) DO UPDATE SET "
+            "character_name=?, linked_at=?",
+            (cid, name, _jetzt, _jetzt, name, _jetzt),
         )
 
 
@@ -373,11 +381,110 @@ def save_transactions(cid: int, txs: list) -> None:
         )
 
 
+# ---- Eigenbedarf (emm1266) --------------------------------------------------
+# Nutzer 05.12.2026: "manchmal kauft man einfach Schiffe die man fliegen will.
+# und nicht zum handeln, deswegen MoMa soll nur gebautes oder gehandeltes
+# tracken" - und zum Weg: "per rechtsklick ... im transaktionen tab ...
+# mehrere Selectieren". Eine als Eigenbedarf gekennzeichnete Transaktion
+# bleibt gespeichert und sichtbar, zaehlt aber nirgends als Handel:
+# `get_transactions` liefert sie in der Vorgabe NICHT (EINE Stelle fuer
+# Profits, Einstand, Order update - Regel 9); nur wer `mit_eigen=True`
+# verlangt (Transactions-Reiter, Export, Namensaufloesung), bekommt sie.
+# EIGENE TABELLE statt einer Spalte: `transactions` bleibt unangetastet, und
+# ein erneutes Einlesen (INSERT OR IGNORE) kann die Marke nicht verlieren.
+_eigen_init_fuer = set()
+
+
+def init_eigenbedarf() -> None:
+    _p = config.db_path()
+    if _p in _eigen_init_fuer:
+        return
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS tx_eigenbedarf (
+                   transaction_id INTEGER, character_id INTEGER, ts REAL,
+                   PRIMARY KEY (transaction_id, character_id))""")
+    _eigen_init_fuer.add(_p)
+
+
+def eigenbedarf_vorhanden() -> bool:
+    """Gibt es ueberhaupt eine Eigenbedarf-Marke? (emm1271) Billige Frage,
+    damit das Portfolio die gebauten Lots nur dann zusammenstellt, wenn
+    sie gebraucht werden."""
+    init_eigenbedarf()
+    with _conn() as c:
+        return c.execute(
+            "SELECT 1 FROM tx_eigenbedarf LIMIT 1").fetchone() is not None
+
+
+def eigenbedarf_setzen(schluessel, an=True) -> int:
+    """Transaktionen als Eigenbedarf kennzeichnen (`an=True`) oder die Marke
+    zuruecknehmen. `schluessel` = [(transaction_id, character_id)].
+    -> Anzahl wirklich geaenderter Zeilen."""
+    init_eigenbedarf()
+    n = 0
+    with _conn() as c:
+        for _tx, _cid in (schluessel or ()):
+            try:
+                _k = (int(_tx), int(_cid))
+            except (TypeError, ValueError):
+                continue
+            if an:
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO tx_eigenbedarf"
+                    "(transaction_id, character_id, ts) VALUES (?,?,?)",
+                    (_k[0], _k[1], time.time()))
+            else:
+                cur = c.execute(
+                    "DELETE FROM tx_eigenbedarf WHERE transaction_id=? "
+                    "AND character_id=?", _k)
+            n += max(0, cur.rowcount or 0)
+    return n
+
+
+def eigenbedarf_mengen(cid=None, bau=None, paar=None) -> dict:
+    """{type_id: Stueck}, die als Eigenbedarf noch DA sind - das Portfolio
+    zieht diese Menge vom gezeigten Bestand ab.
+
+    (emm1268) Der Abzug baut sich von selbst ab, sobald so ein Stueck
+    verkauft wird (`market.eigenbedarf_rest`). Gelesen werden nur die
+    Transaktionen der Items, die ueberhaupt eine Marke tragen - ohne
+    Eigenbedarf ist das eine leere Abfrage.
+
+    (emm1270) `bau` (gebaute Lots) und `paar` (Handels-Paar) gehen an die
+    Rechnung weiter. Dafuer werden die Transaktionen ALLER Charaktere zu
+    diesen Items gelesen (die gebauten Stueck und die Kaeufe des Paares
+    gehoeren nicht einem Charakter) - `cid` waehlt nur noch, WESSEN
+    Eigenbedarf zurueckkommt."""
+    from . import market as _market
+    init_eigenbedarf()
+    with _conn() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT t.*, (e.transaction_id IS NOT NULL) AS eigen "
+            "FROM transactions t" + _EIGEN_JOIN
+            + "WHERE t.type_id IN ("
+            "SELECT t2.type_id FROM tx_eigenbedarf e2 "
+            "JOIN transactions t2 ON t2.transaction_id=e2.transaction_id "
+            "AND t2.character_id=e2.character_id)")]
+    return _market.eigenbedarf_rest(
+        rows, bau=bau, paar=paar,
+        nur_char=(None if cid in (None, "all") else cid))
+
+
+_EIGEN_JOIN = (" LEFT JOIN tx_eigenbedarf e ON e.transaction_id=t.transaction_id"
+               " AND e.character_id=t.character_id ")
+
+
 def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
-                     limit=None) -> list:
+                     limit=None, mit_eigen=False) -> list:
     """Filtered transaction rows, newest first. `since` = ISO date string,
     `is_buy` = True/False, `name_like` = item-name substring, `limit` caps the
-    number of rows returned so the UI never has to render tens of thousands."""
+    number of rows returned so the UI never has to render tens of thousands.
+
+    `mit_eigen` (emm1266): in der Vorgabe fehlen die als EIGENBEDARF
+    gekennzeichneten Transaktionen - sie sind kein Handel. Jede Zeile traegt
+    `eigen` (0/1)."""
+    init_eigenbedarf()
     where = []
     params = []
     if cid not in (None, "all"):
@@ -386,11 +493,14 @@ def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
         where.append("t.date>=?"); params.append(since)
     if is_buy is not None:
         where.append("t.is_buy=?"); params.append(1 if is_buy else 0)
-    join = ""
+    if not mit_eigen:
+        where.append("e.transaction_id IS NULL")
+    join = _EIGEN_JOIN
     if name_like:
-        join = "LEFT JOIN type_names n ON n.type_id=t.type_id"
+        join += "LEFT JOIN type_names n ON n.type_id=t.type_id"
         where.append("n.name LIKE ?"); params.append(f"%{name_like}%")
-    sql = "SELECT t.* FROM transactions t " + join
+    sql = ("SELECT t.*, (e.transaction_id IS NOT NULL) AS eigen "
+           "FROM transactions t" + join)
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY t.date DESC"
@@ -402,7 +512,11 @@ def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
 
 def transaction_stats(cid=None, since=None, is_buy=None, name_like=None) -> dict:
     """Aggregate counts/sums in SQL (fast even for very large tables), so the
-    summary never loads every row into memory."""
+    summary never loads every row into memory.
+
+    (emm1266) `n`/`total` zaehlen ALLE Zeilen der Liste; `bought`/`sold`
+    summieren nur den HANDEL, `eigen` nennt die Zahl der Eigenbedarf-Zeilen."""
+    init_eigenbedarf()
     where = []
     params = []
     if cid not in (None, "all"):
@@ -411,22 +525,26 @@ def transaction_stats(cid=None, since=None, is_buy=None, name_like=None) -> dict
         where.append("t.date>=?"); params.append(since)
     if is_buy is not None:
         where.append("t.is_buy=?"); params.append(1 if is_buy else 0)
-    join = ""
+    join = _EIGEN_JOIN
     if name_like:
-        join = "LEFT JOIN type_names n ON n.type_id=t.type_id"
+        join += "LEFT JOIN type_names n ON n.type_id=t.type_id"
         where.append("n.name LIKE ?"); params.append(f"%{name_like}%")
     wsql = (" WHERE " + " AND ".join(where)) if where else ""
     with _conn() as c:
         row = c.execute(
             "SELECT COUNT(*) n, "
-            "COALESCE(SUM(CASE WHEN t.is_buy=1 THEN t.unit_price*t.quantity END),0) bought, "
-            "COALESCE(SUM(CASE WHEN t.is_buy=0 THEN t.unit_price*t.quantity END),0) sold "
-            "FROM transactions t " + join + wsql, params).fetchone()
+            "COALESCE(SUM(CASE WHEN t.is_buy=1 AND e.transaction_id IS NULL "
+            "THEN t.unit_price*t.quantity END),0) bought, "
+            "COALESCE(SUM(CASE WHEN t.is_buy=0 AND e.transaction_id IS NULL "
+            "THEN t.unit_price*t.quantity END),0) sold, "
+            "COALESCE(SUM(CASE WHEN e.transaction_id IS NOT NULL "
+            "THEN 1 ELSE 0 END),0) eigen "
+            "FROM transactions t" + join + wsql, params).fetchone()
     # "total" war früher eine zweite COUNT-Abfrage mit exakt denselben Filtern
     # und damit immer identisch zu n - der Schlüssel bleibt für die UI erhalten
     # (Vergleich gegen die Anzeige-Obergrenze), die Abfrage aber nicht.
     return {"n": row["n"], "bought": row["bought"], "sold": row["sold"],
-            "total": row["n"]}
+            "total": row["n"], "eigen": int(row["eigen"] or 0)}
 
 
 # ---- type names -------------------------------------------------------------
@@ -1465,6 +1583,17 @@ def fresh_history_type_ids(region: int = 10000002, max_age_h: float = 24) -> set
     return {r["type_id"] for r in rows}
 
 
+def history_alter_map(region: int = 10000002) -> dict:
+    """{type_id: Zeitpunkt des letzten Historien-Abrufs} dieser Region -
+    EINE Abfrage statt einer je Item (emm1348, `scanner.abruf_mischen`:
+    was am laengsten nicht dran war, kommt zuerst). Ein Item ohne Eintrag
+    wurde nie abgerufen."""
+    with _conn() as c:
+        return {int(r["type_id"]): float(r["updated_at"]) for r in c.execute(
+            "SELECT type_id, updated_at FROM history_meta "
+            "WHERE region=? AND updated_at IS NOT NULL", (region,))}
+
+
 def history_age_seconds(type_id: int, region: int = 10000002):
     import time
     with _conn() as c:
@@ -1527,6 +1656,10 @@ def _tx_spalten_nachruesten() -> None:
         if cols and "tx_backfill_done" not in cols:
             c.execute("ALTER TABLE characters ADD COLUMN "
                       "tx_backfill_done INTEGER DEFAULT 0")
+        # `linked_at` (emm1311): wann der Charakter ZULETZT (neu) verknuepft
+        # wurde. Leer bei allen, die vor dieser Fassung verknuepft wurden.
+        if cols and "linked_at" not in cols:
+            c.execute("ALTER TABLE characters ADD COLUMN linked_at REAL")
 
 
 def oldest_transaction_id(character_id: int):
@@ -1626,6 +1759,146 @@ def doctrine_verlauf(doctrine: str, hub: str, limit: int = 60) -> list:
             "ORDER BY ts DESC LIMIT ?",
             (str(doctrine), str(hub), max(1, int(limit)))).fetchall()
     return [(float(r[0]), float(r[1])) for r in reversed(rows)]
+
+
+def order_issued_bekannt() -> dict:
+    """{order_id: `issued`, wie es die Intervall-Uhr des Order update
+    zuletzt gemerkt hat} (emm1334) - fuer den Mengen-Abgleich: ist dieses
+    Datum AELTER als das heutige `issued` der Order, liegt es naeher an
+    ihrem Einstellen (EVE setzt `issued` bei jeder Preisaenderung neu)."""
+    with _conn() as c:
+        rows = c.execute("SELECT order_id, last_issued FROM order_intervall "
+                         "WHERE last_issued IS NOT NULL").fetchall()
+    return {int(r[0]): r[1] for r in rows if r[1]}
+
+
+def init_order_erst_issued():
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS order_erst_issued (
+                   order_id  INTEGER PRIMARY KEY,
+                   issued    TEXT,
+                   ts        REAL)""")
+
+
+ORDER_ERST_ISSUED_TAGE = 400
+
+
+def order_erst_issued_alle() -> dict:
+    """{order_id: das AELTESTE `issued`, das je fuer diese Order gesehen
+    wurde} (emm1336) - der Bezugspunkt des Mengen-Abgleichs Order <->
+    Kauf. Gemerkt wird NUR dieses Datum, keine Entscheidung (siehe
+    `market.order_bezugsdaten`)."""
+    init_order_erst_issued()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT order_id, issued FROM order_erst_issued").fetchall()
+    return {int(r[0]): r[1] for r in rows if r[1]}
+
+
+def order_erst_issued_merken(daten, ts=None) -> int:
+    """Das erste Datum je Order merken - ein AELTERES ersetzt das
+    gemerkte, ein juengeres nie. Was laenger als ORDER_ERST_ISSUED_TAGE
+    nicht mehr beruehrt wurde, wird aufgeraeumt. -> Anzahl geschriebener."""
+    if not daten:
+        return 0
+    init_order_erst_issued()
+    import time as _t
+    _jetzt = float(ts if ts is not None else _t.time())
+    n = 0
+    with _conn() as c:
+        c.execute("DELETE FROM order_erst_issued WHERE ts < ?",
+                  (_jetzt - ORDER_ERST_ISSUED_TAGE * 86400.0,))
+        for _oid, _iso in daten.items():
+            try:
+                _z = (int(_oid), str(_iso), _jetzt)
+            except (TypeError, ValueError):
+                continue
+            if not _z[1]:
+                continue
+            n += c.execute(
+                "INSERT INTO order_erst_issued (order_id, issued, ts) "
+                "VALUES (?,?,?) ON CONFLICT(order_id) DO UPDATE SET "
+                "issued=excluded.issued, ts=excluded.ts "
+                "WHERE excluded.issued < order_erst_issued.issued",
+                _z).rowcount
+    return n
+
+
+def order_erst_issued_loeschen(order_ids) -> int:
+    """Gemerkte erste Daten einzelner Orders vergessen. -> Anzahl."""
+    _ids = [int(_i) for _i in (order_ids or [])]
+    if not _ids:
+        return 0
+    init_order_erst_issued()
+    with _conn() as c:
+        return sum(c.execute("DELETE FROM order_erst_issued WHERE "
+                             "order_id=?", (_i,)).rowcount for _i in _ids)
+
+
+def sell_orders_seit(seit_iso: str) -> list:
+    """Die eigenen SELL-Orders (offen UND geschlossen) ab `seit_iso`
+    (emm1336), Felder wie `offene_sell_orders` - als MITBEWERBER im
+    Mengen-Abgleich: eine inzwischen verkaufte Order hat ihren Kauf
+    behalten; verschwaende sie aus der Rechnung, bekaeme die naechste
+    gleich grosse Order deren Kauf zugeordnet."""
+    init_order_history()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT order_id, character_id, type_id, location_id, price, "
+            "issued, volume_total, volume_remain, is_buy_order, state "
+            "FROM order_history WHERE is_buy_order=0 AND issued>=?",
+            (str(seit_iso),))]
+
+
+def offene_sell_orders() -> list:
+    """Die eigenen OFFENEN Sell-Orders aller Charaktere (emm1326):
+    [{"order_id", "character_id", "type_id", "location_id", "price",
+    "issued", "volume_total", "volume_remain", "is_buy_order"}] - fuer den
+    Mengen-Abgleich Order <-> Kauf (`market.order_kauf_abgleich`)."""
+    init_order_history()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT order_id, character_id, type_id, location_id, price, "
+            "issued, volume_total, volume_remain, is_buy_order "
+            "FROM order_history WHERE state='open' AND is_buy_order=0")]
+
+
+def kauf_orders_seit(seit_iso: str) -> list:
+    """Die eigenen KAUF-Orders (offen und geschlossen) ab `seit_iso`
+    (emm1326): [{"character_id", "type_id", "location_id", "price",
+    "issued", "volume_total", "volume_remain"}] - fuer die Broker Fee, die
+    der Kaeufer auf seine Kauf-Order gezahlt hat
+    (`market.kaufgebuehr_je_order`; `volume_remain` seit emm1336: nur die
+    gefuellten Stueck tragen die Gebuehr)."""
+    init_order_history()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT character_id, type_id, location_id, price, issued, "
+            "volume_total, volume_remain, state FROM order_history WHERE is_buy_order=1 "
+            "AND issued>=?", (str(seit_iso),))]
+
+
+def broker_buchungen_seit(seit_iso: str) -> list:
+    """Wallet-Buchungen der Art `brokers_fee` ab `seit_iso` (emm1324):
+    [{"character_id", "date", "amount"}] - fuer die Ableitung der Broker Fee
+    je Spielerstruktur (`market.broker_fee_je_struktur`)."""
+    init_journal()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT character_id, date, amount FROM wallet_journal "
+            "WHERE ref_type='brokers_fee' AND date>=?", (str(seit_iso),))]
+
+
+def orders_seit(seit_iso: str) -> list:
+    """Eigene Orders (offen und geschlossen), die ab `seit_iso` eingestellt
+    oder zuletzt geaendert wurden (emm1324): [{"character_id",
+    "location_id", "price", "issued", "volume_total"}]."""
+    init_order_history()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT character_id, location_id, price, issued, volume_total "
+            "FROM order_history WHERE issued>=?", (str(seit_iso),))]
 
 
 def init_order_history():
@@ -2086,6 +2359,27 @@ def job_zuordnung_umhaengen(job_id, plan_id):
         return cur.rowcount > 0
 
 
+def job_zuordnung_plan_wechsel(job_ids, von_plan, zu_plan) -> int:
+    """Zuordnungen `job_ids` von einem Plan auf einen anderen umschreiben
+    - NUR die Plan-Nummer; Quelle und Zeit bleiben (emm1116, "Merge build
+    plans": die Jobs der alten Plaene gehoeren dem verschmolzenen, und
+    "Unmerge" gibt sie zurueck). Nur Zeilen, die noch `von_plan` gehoeren.
+    -> Anzahl geaenderter Zeilen."""
+    init_job_zuordnung()
+    n = 0
+    with _conn() as c:
+        for j in (job_ids or ()):
+            try:
+                cur = c.execute(
+                    "UPDATE job_zuordnung SET plan_id=? "
+                    "WHERE job_id=? AND plan_id=?",
+                    (str(zu_plan), int(j), str(von_plan)))
+                n += cur.rowcount
+            except (TypeError, ValueError):
+                continue
+    return n
+
+
 def job_zuordnung_fuer_plan(plan_id) -> dict:
     """{job_id: {plan_id, type_id, runs, quelle, ts}} dieses Plans."""
     if plan_id is None:
@@ -2141,6 +2435,390 @@ def job_zuordnung_loeschen(plan_id) -> int:
         cur = c.execute("DELETE FROM job_zuordnung WHERE plan_id=?",
                         (str(plan_id),))
         return cur.rowcount
+
+
+# ---- BAUKOSTEN-BASIS JE ITEM (emm1245, Projekt "Bauplan -> Handel") ------
+# Nutzer 04.12.2026: "Wenn ein Item ueber den Bauplan auf die Sellist
+# geschickt wurde, weiss MoMa dann auch den Einkaufspreis". Sell list,
+# Order update und Profits kennen den Einkauf nur aus WALLET-Kaeufen - ein
+# gebautes Item hat dort 0. Diese Tabelle ist die Bruecke: je Item und Plan
+# die Stueckkosten aus dem Bauplan, so wie sie beim Schicken dastanden.
+# In der Datenbank, nicht in den Einstellungen (settings.json wird bei
+# jedem Speichern komplett neu geschrieben) - Muster wie job_zuordnung.
+# `in_liste` = steht die Zeile in der Sell list; die Kostenbasis selbst
+# bleibt auch danach stehen (Stufe 2: Order update und Profits lesen sie).
+def init_bau_kostenbasis():
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS bau_kostenbasis (
+                   type_id   INTEGER NOT NULL,
+                   plan_id   TEXT NOT NULL,
+                   plan_name TEXT,
+                   name      TEXT,
+                   qty       INTEGER,
+                   cost_unit REAL,
+                   sell_unit REAL,
+                   in_liste  INTEGER DEFAULT 1,
+                   ts        REAL,
+                   PRIMARY KEY (type_id, plan_id))""")
+        # emm1250: stammen die Kosten aus einem EINGEFRORENEN Plan (Einkauf
+        # fest) oder aus der Schaetzung zu Marktpreisen? Nachtraeglich
+        # dazugekommen - eine Tabelle von vor emm1250 bekommt die Spalte.
+        _sp = {r[1] for r in c.execute("PRAGMA table_info(bau_kostenbasis)")}
+        if "frozen" not in _sp:
+            c.execute("ALTER TABLE bau_kostenbasis "
+                      "ADD COLUMN frozen INTEGER DEFAULT 0")
+
+
+def bau_kostenbasis_setzen(plan_id, plan_name, zeilen, ts=None,
+                           eingefroren=False, runde=0.0) -> int:
+    """Die Endprodukte EINES Plans eintragen (und in die Sell list stellen).
+    `zeilen` = [(type_id, name, qty, cost_unit, sell_unit)]. Dasselbe Item
+    desselben Plans wird ERSETZT (nochmal schicken = neuer Stand), andere
+    Plaene bleiben daneben stehen. Zeilen ohne Menge oder ohne Kosten
+    werden ausgelassen - eine Kostenbasis 0 hiesse "geschenkt".
+    -> Anzahl eingetragener Zeilen.
+
+    (emm1270, Befund der Durchsicht) DER ERSTE ZEITPUNKT BLEIBT: Menge und
+    Kosten sind beim nochmaligen Schicken der neue Stand, der Zeitstempel
+    nicht. Die Gewinn-Rechnung zaehlt nur Verkaeufe NACH dem Schicken - mit
+    einem frischen Stempel fielen alle Verkaeufe seit dem ersten Klick
+    wieder aus Profits (gemessen: 320 ISK -> keine Zeile).
+
+    (emm1282) AUSSER DER PLAN WURDE NEU GEBAUT: `runde` = wann der Plan
+    JETZT eingefroren wurde. Stammt der alte Klick aus einem Durchgang, der
+    schon erledigt und gemerkt ist (`bau_durchgang`), beginnt der Zeitpunkt
+    neu - sonst traegt der zweite Bau den Zeitpunkt des ersten."""
+    if plan_id is None:
+        return 0
+    init_bau_kostenbasis()
+    init_bau_durchgang()
+    _ts = float(ts if ts is not None else time.time())
+    n = 0
+    with _conn() as c:
+        for tid, name, qty, cost_unit, sell_unit in zeilen or []:
+            try:
+                tid, qty = int(tid), int(qty)
+                cost_unit = float(cost_unit)
+                sell_unit = float(sell_unit or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if tid <= 0 or qty <= 0 or cost_unit <= 0:
+                continue
+            _ts_z = _ts
+            _alt = c.execute(
+                "SELECT ts FROM bau_kostenbasis WHERE type_id=? AND plan_id=?",
+                (tid, str(plan_id))).fetchone()
+            try:
+                if _alt is not None and float(_alt[0] or 0) > 0:
+                    _ts_z = min(_ts, float(_alt[0]))
+            except (TypeError, ValueError):
+                pass
+            # (emm1282) der alte Klick gehoert zu einem erledigten Durchgang
+            if _ts_z != _ts and _klick_aus_fertigem_durchgang(
+                    c, plan_id, tid, _ts_z, runde):
+                _ts_z = _ts
+            c.execute(
+                "INSERT OR REPLACE INTO bau_kostenbasis "
+                "(type_id,plan_id,plan_name,name,qty,cost_unit,sell_unit,"
+                "in_liste,ts,frozen) VALUES (?,?,?,?,?,?,?,1,?,?)",
+                (tid, str(plan_id), str(plan_name or ""), str(name or ""),
+                 qty, cost_unit, sell_unit, _ts_z, 1 if eingefroren else 0))
+            n += 1
+    return n
+
+
+def bau_kostenbasis_alle(nur_liste=False) -> list:
+    """[{type_id, plan_id, plan_name, name, qty, cost_unit, sell_unit,
+    in_liste, ts}] - aelteste zuerst. `nur_liste`: nur was in der Sell
+    list steht."""
+    init_bau_kostenbasis()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT type_id,plan_id,plan_name,name,qty,cost_unit,sell_unit,"
+            "in_liste,ts,frozen FROM bau_kostenbasis "
+            + ("WHERE in_liste=1 " if nur_liste else "")
+            + "ORDER BY ts, plan_id, type_id").fetchall()
+    return [{"type_id": int(r["type_id"]), "plan_id": r["plan_id"],
+             "plan_name": r["plan_name"] or "", "name": r["name"] or "",
+             "qty": int(r["qty"] or 0),
+             "cost_unit": float(r["cost_unit"] or 0.0),
+             "sell_unit": float(r["sell_unit"] or 0.0),
+             "in_liste": bool(r["in_liste"]), "ts": r["ts"],
+             "frozen": bool(r["frozen"])} for r in rows]
+
+
+def bau_kostenbasis_aus_liste(type_id=None) -> int:
+    """Ein Item aus der Sell list nehmen - die Kostenbasis bleibt. Ohne
+    Angabe ALLE (emm1250: "Clear list" der Verkaufsliste)."""
+    init_bau_kostenbasis()
+    with _conn() as c:
+        if type_id is None:
+            cur = c.execute("UPDATE bau_kostenbasis SET in_liste=0 "
+                            "WHERE in_liste=1")
+        else:
+            cur = c.execute("UPDATE bau_kostenbasis SET in_liste=0 "
+                            "WHERE type_id=? AND in_liste=1", (int(type_id),))
+        return cur.rowcount
+
+
+def bau_kostenbasis_loeschen(plan_id=None, type_id=None) -> int:
+    """Eintraege ganz entfernen: eines Plans, eines Items oder beides.
+    Ohne Angabe passiert NICHTS (kein versehentliches Leeren)."""
+    if plan_id is None and type_id is None:
+        return 0
+    init_bau_kostenbasis()
+    _wo, _arg = [], []
+    if plan_id is not None:
+        _wo.append("plan_id=?"); _arg.append(str(plan_id))
+    if type_id is not None:
+        _wo.append("type_id=?"); _arg.append(int(type_id))
+    with _conn() as c:
+        cur = c.execute("DELETE FROM bau_kostenbasis WHERE "
+                        + " AND ".join(_wo), tuple(_arg))
+        return cur.rowcount
+
+
+# ---- GESCHAETZTE KOSTEN ARCHIVIERTER PLAENE (emm1275) ---------------------
+# Nutzer 05.12.2026: "Archivierte nicht gefrorene Plaene zaehlen auch,
+# Archiviert ist abgeschlossen". Ein nie eingefrorener Plan traegt keine
+# Kosten - sie werden EINMAL geschaetzt (dieselbe Rechnung wie die
+# Plan-Karte, zu den Preisen dieses Tages) und hier gemerkt: ein
+# archivierter Plan aendert sich nicht mehr, und die Zahl soll nicht mit
+# jedem Markt-Scan wandern.
+# ---- EIGENBEDARF JE ITEM (emm1288) ----------------------------------------
+# Nutzer 06.12.2026: "ich will im Portfolio auch rechtsklick own use not a
+# trade machen koennen damit dass Item verschwinden aus Portfolio" - und eine
+# Liste, um sie zurueckzuholen, die sich selbst leert, "wenn das Item 3 Monate
+# lang nicht im Besitz auftaucht". Die Marke haengt am ITEM (nicht an einer
+# Transaktion wie `tx_eigenbedarf`): viele dieser Items haben gar keinen
+# Einkauf (Schiffe aus Vertraegen, Geschenke, gebaut).
+def init_item_eigen():
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS item_eigen (
+                   type_id    INTEGER PRIMARY KEY,
+                   name       TEXT,
+                   ts         REAL,
+                   gesehen_ts REAL)""")
+
+
+def item_eigen_setzen(type_id, name="", ts=None) -> int:
+    """Ein Item als Eigenbedarf merken (im Portfolio ausgeblendet). Steht es
+    schon da, bleibt der erste Zeitpunkt. -> 1 wenn neu, sonst 0."""
+    init_item_eigen()
+    try:
+        tid = int(type_id)
+    except (TypeError, ValueError):
+        return 0
+    if tid <= 0:
+        return 0
+    _ts = float(ts if ts is not None else time.time())
+    with _conn() as c:
+        cur = c.execute(
+            "INSERT OR IGNORE INTO item_eigen (type_id,name,ts,gesehen_ts) "
+            "VALUES (?,?,?,?)", (tid, str(name or ""), _ts, _ts))
+        return max(0, cur.rowcount or 0)
+
+
+def item_eigen_alle() -> list:
+    """[{type_id, name, ts, gesehen_ts}] - nach Name geordnet."""
+    init_item_eigen()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT type_id,name,ts,gesehen_ts FROM item_eigen "
+            "ORDER BY name COLLATE NOCASE, type_id").fetchall()
+    return [{"type_id": int(r[0]), "name": r[1] or "",
+             "ts": float(r[2] or 0.0), "gesehen_ts": float(r[3] or 0.0)}
+            for r in rows]
+
+
+def item_eigen_gesehen(type_ids, ts=None) -> int:
+    """Diese Items lagen gerade im Besitz - Zeitpunkt merken. -> Anzahl."""
+    init_item_eigen()
+    _ts = float(ts if ts is not None else time.time())
+    n = 0
+    with _conn() as c:
+        for tid in type_ids or ():
+            try:
+                cur = c.execute(
+                    "UPDATE item_eigen SET gesehen_ts=? WHERE type_id=?",
+                    (_ts, int(tid)))
+            except (TypeError, ValueError):
+                continue
+            n += max(0, cur.rowcount or 0)
+    return n
+
+
+def item_eigen_loeschen(type_ids) -> int:
+    """Items aus der Eigenbedarf-Liste nehmen (sie stehen dann wieder im
+    Portfolio). -> Anzahl."""
+    init_item_eigen()
+    n = 0
+    with _conn() as c:
+        for tid in type_ids or ():
+            try:
+                cur = c.execute("DELETE FROM item_eigen WHERE type_id=?",
+                                (int(tid),))
+            except (TypeError, ValueError):
+                continue
+            n += max(0, cur.rowcount or 0)
+    return n
+
+
+# ---- BAU-DURCHGAENGE (emm1282) --------------------------------------------
+# Nutzer 06.12.2026: "die darf man nur einmal benutzen, es sei denn ich baue
+# wieder aber dafuer wuerde ich ja einen Bauplan entfreiren um material
+# einzukaufen und dann wieder einfreiren, dann bauen". Je Plan gab es genau
+# EINEN Stand - ein zweiter Bau ueberschrieb den ersten (nachgestellt: ein
+# Durchgang ging in Profits verloren). Hier steht jeder ERLEDIGTE Durchgang:
+# ein Durchgang = ein Einfrieren (`runde` = Zeitpunkt des Einfrierens).
+def init_bau_durchgang():
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS bau_durchgang (
+                   plan_id   TEXT NOT NULL,
+                   runde     REAL NOT NULL,
+                   type_id   INTEGER NOT NULL,
+                   qty       INTEGER,
+                   cost_unit REAL,
+                   ts        REAL,
+                   plan_name TEXT,
+                   PRIMARY KEY (plan_id, runde, type_id))""")
+
+
+def bau_durchgang_merken(zeilen) -> int:
+    """Erledigte Durchgaenge merken. `zeilen` = [{plan_id, runde, type_id,
+    qty, cost_unit, ts, plan_name}]. Derselbe Durchgang (Plan, Runde, Item)
+    wird ERSETZT - Menge und Kosten sind der neue Stand, der FRUEHERE
+    Zeitpunkt bleibt (wie bei `bau_kostenbasis_setzen`). -> Anzahl."""
+    init_bau_durchgang()
+    n = 0
+    with _conn() as c:
+        for zeile in zeilen or []:
+            try:
+                pid, runde = str(zeile["plan_id"]), float(zeile["runde"])
+                tid, qty = int(zeile["type_id"]), int(zeile["qty"])
+                cost, ts = float(zeile["cost_unit"]), float(zeile["ts"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if tid <= 0 or qty <= 0 or cost <= 0 or runde <= 0 or ts <= 0:
+                continue
+            _alt = c.execute(
+                "SELECT ts FROM bau_durchgang WHERE plan_id=? AND runde=? "
+                "AND type_id=?", (pid, runde, tid)).fetchone()
+            try:
+                if _alt is not None and 0 < float(_alt[0] or 0) < ts:
+                    ts = float(_alt[0])
+            except (TypeError, ValueError):
+                pass
+            c.execute(
+                "INSERT OR REPLACE INTO bau_durchgang "
+                "(plan_id,runde,type_id,qty,cost_unit,ts,plan_name) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (pid, runde, tid, qty, cost, ts,
+                 str(zeile.get("plan_name") or "")))
+            n += 1
+    return n
+
+
+def bau_durchgang_alle() -> list:
+    """[{plan_id, runde, type_id, qty, cost_unit, ts, plan_name}] - alle
+    gemerkten Durchgaenge, aelteste zuerst."""
+    init_bau_durchgang()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT plan_id,runde,type_id,qty,cost_unit,ts,plan_name "
+            "FROM bau_durchgang ORDER BY ts, plan_id, runde, type_id"
+        ).fetchall()
+    return [{"plan_id": str(r[0]), "runde": float(r[1] or 0.0),
+             "type_id": int(r[2]), "qty": int(r[3] or 0),
+             "cost_unit": float(r[4] or 0.0), "ts": float(r[5] or 0.0),
+             "plan_name": r[6] or ""} for r in rows]
+
+
+def bau_durchgang_loeschen(plan_id) -> int:
+    """Alle gemerkten Durchgaenge EINES Plans vergessen. -> Anzahl."""
+    if plan_id is None:
+        return 0
+    init_bau_durchgang()
+    with _conn() as c:
+        return c.execute("DELETE FROM bau_durchgang WHERE plan_id=?",
+                         (str(plan_id),)).rowcount
+
+
+def _klick_aus_fertigem_durchgang(c, plan_id, type_id, alt_ts, runde) -> bool:
+    """Gehoert ein ALTER "Sell list"-Klick (Zeitpunkt `alt_ts`) zu einem
+    Durchgang, der schon erledigt und gemerkt ist? Dann beginnt der Klick des
+    NEUEN Durchgangs (`runde` = jetziges Einfrieren, 0 = nicht eingefroren)
+    seinen Zeitpunkt neu. Dieselbe Regel wie
+    `mw_helpers.klick_aus_fertigem_durchgang` (dort fuer das Lesen)."""
+    try:
+        _r, _a = float(runde or 0.0), float(alt_ts or 0.0)
+        if _r > 0 and _a >= _r:
+            return False                # der Klick liegt im jetzigen Durchgang
+        # (emm1283, Befund der Durchsicht) auch am GEMERKTEN ZEITPUNKT
+        # erkennen: der Klick kann VOR dem Einfrieren seines Durchgangs
+        # liegen (erst geklickt, dann eingefroren) - dann traegt der
+        # gemerkte Durchgang genau diesen frueheren Zeitpunkt.
+        return c.execute(
+            "SELECT 1 FROM bau_durchgang WHERE plan_id=? AND type_id=? "
+            "AND runde>0 AND runde<>? "
+            "AND (runde<=? OR (ts>0 AND ts<=?)) LIMIT 1",
+            (str(plan_id), int(type_id), _r, _a, _a)).fetchone() is not None
+    except Exception:
+        return False
+
+
+def init_bau_archiv_kosten():
+    with _conn() as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS bau_archiv_kosten (
+                   plan_id   TEXT NOT NULL,
+                   type_id   INTEGER NOT NULL,
+                   qty       INTEGER,
+                   cost_unit REAL,
+                   ts        REAL,
+                   PRIMARY KEY (plan_id, type_id))""")
+
+
+def bau_archiv_kosten_setzen(plan_id, zeilen, ts=None) -> int:
+    """Die geschaetzten Stueckkosten EINES archivierten Plans merken.
+    `zeilen` = [(type_id, qty, cost_unit)]; ersetzt den alten Stand des
+    Plans. -> Anzahl."""
+    if plan_id is None:
+        return 0
+    init_bau_archiv_kosten()
+    _ts = float(ts if ts is not None else time.time())
+    n = 0
+    with _conn() as c:
+        c.execute("DELETE FROM bau_archiv_kosten WHERE plan_id=?",
+                  (str(plan_id),))
+        for zeile in zeilen or []:
+            try:
+                tid, qty, cost = int(zeile[0]), int(zeile[1]), float(zeile[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if tid <= 0 or qty <= 0 or cost <= 0:
+                continue
+            c.execute("INSERT OR REPLACE INTO bau_archiv_kosten "
+                      "(plan_id,type_id,qty,cost_unit,ts) VALUES (?,?,?,?,?)",
+                      (str(plan_id), tid, qty, cost, _ts))
+            n += 1
+    return n
+
+
+def bau_archiv_kosten_alle() -> dict:
+    """{plan_id: [(type_id, qty, cost_unit)]} - alles Gemerkte."""
+    init_bau_archiv_kosten()
+    aus = {}
+    with _conn() as c:
+        for r in c.execute("SELECT plan_id,type_id,qty,cost_unit FROM "
+                           "bau_archiv_kosten ORDER BY plan_id, type_id"):
+            aus.setdefault(str(r["plan_id"]), []).append(
+                (int(r["type_id"]), int(r["qty"] or 0),
+                 float(r["cost_unit"] or 0.0)))
+    return aus
 
 
 def init_run_klicks():

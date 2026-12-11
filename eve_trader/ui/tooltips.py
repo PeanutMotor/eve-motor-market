@@ -18,6 +18,7 @@ lesbar (HTML-Zeichen werden maskiert, Zeilenumbrueche bleiben).
 BREITE: Qt bricht nur Rich-Text um, und auch dann ohne Obergrenze. Die
 Tabelle mit fester Breite ist der verlaessliche Weg, sie zu setzen.
 """
+import re as _re
 from html import escape as _escape
 
 from PySide6.QtWidgets import QWidget
@@ -29,10 +30,59 @@ BREITE_PX = 320
 SCHRIFT_PX = 13         # aus der Skala des Themes (11/13/15/19)
 
 
+# ---- EIN SCHON GERAHMTER TOOLTIP IN EINEM NEUEN TEXT (emm1289) -------------
+# Nutzer-Bild 06.12.2026: im Tooltip stand "<qt><table width='320'><tr><td
+# style=..." im Klartext. `toolTip()` liefert den Text MIT dem Rahmen von
+# unten zurueck; wer ihn in einen neuen Text einbaut ("Hinweis\n\n" +
+# w.toolTip(), an ueber zehn Stellen auch w.toolTip() + "\n" + ...), reichte
+# damit HTML als reinen Text herein - es wurde maskiert und angezeigt, oder
+# der alte Rahmen wurde ein zweites Mal umrahmt. EINE STELLE: der eigene
+# Rahmen wird vor dem Einrahmen wieder herausgenommen.
+_FUSS = "</td></tr></table></qt>"
+_KOPF = _re.compile(
+    "<qt><table width='[0-9]+'><tr><td style=[^>]*>", _re.S)
+
+
+def _ohne_rahmen(text):
+    """Den eigenen Rahmen aus einem Text nehmen -> [(war_gerahmt, Stueck)]
+    in der alten Reihenfolge, oder None, wenn kein Rahmen darin steht. Was
+    im Rahmen stand, ist schon Rich-Text; was daneben steht, ist reiner
+    Text. Verschachtelte Rahmen (zweimal umrahmt) werden mit aufgeloest."""
+    if "<qt><table width='" not in text or _FUSS not in text:
+        return None
+    teile, pos, tiefe = [], 0, 0
+    while pos < len(text):
+        m = _KOPF.search(text, pos)
+        f = text.find(_FUSS, pos)
+        k = m.start() if m else -1
+        if k == -1 and f == -1:
+            break
+        if k != -1 and (f == -1 or k < f):
+            if k > pos:
+                teile.append((tiefe > 0, text[pos:k]))
+            tiefe += 1
+            pos = m.end()
+        else:
+            if f > pos:
+                teile.append((tiefe > 0, text[pos:f]))
+            tiefe = max(0, tiefe - 1)
+            pos = f + len(_FUSS)
+    if pos < len(text):
+        teile.append((tiefe > 0, text[pos:]))
+    return teile
+
+
 def _einheitlich(text):
     """Text in die gemeinsame Form bringen. Leer bleibt leer (= Tooltip aus)."""
     if not text:
         return text
+    # (emm1289) ein schon gerahmter Tooltip steckt im Text: Rahmen heraus,
+    # der reine Text daneben wird maskiert - danach ist es EIN Rich-Text.
+    _teile1289 = _ohne_rahmen(text)
+    if _teile1289 is not None:
+        text = "<span>" + "".join(
+            _s if _rich else _escape(_s).replace("\n", "<br>")
+            for _rich, _s in _teile1289) + "</span>"
     if text.lstrip().startswith("<") and "</" in text:
         inhalt = text                     # schon Rich-Text - nur einrahmen
     else:

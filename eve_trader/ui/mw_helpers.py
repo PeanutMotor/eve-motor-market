@@ -225,6 +225,82 @@ class MainWindowHelpers:
         # damit kein Job mehr Runs bekommt, als seine Blaupause kann.
         return bpo + kopien, 0
 
+    def _bau_plan_snapshot(self, hub_a=None, cache=None):
+        """DIE PREISLISTE, MIT DER EIN BAUPLAN RECHNET (emm1194). Quelle =
+        Kauf-Hub des Plans ("Buy from"), sonst der Hub des Hauptfensters -
+        NIE einfach die zuletzt gescannte Quelle (s. `plan_preis_quelle`).
+        `cache` {quelle: Zeilen} spart beim Plan-Karten-Lauf das doppelte
+        Lesen. Merkt die benutzte Quelle in `_bd_preis_quelle_zuletzt`."""
+        from .. import store as _st
+        _c = cache if cache is not None else {}
+
+        def _zeilen(src):
+            if src not in _c:
+                try:
+                    _c[src] = _st.get_snapshot(src) or []
+                except Exception:
+                    _c[src] = []
+            return _c[src]
+        try:
+            _hub = _st.get_hub_source()
+        except Exception:
+            _hub = None
+        src = plan_preis_quelle(hub_a, _hub, lambda q: bool(_zeilen(q)))
+        self._bd_preis_quelle_zuletzt = src
+        if src:
+            return _zeilen(src)
+        return _st.get_snapshot() or []
+
+    def _bestand_bezahlt(self, plan=None):
+        """Gilt verbrauchter BESTAND als schon bezahlt? (emm1198, Nutzer
+        02.12.2026: "Bestand ist ja nur etwas, was ich frueher schonmal fuer
+        einen Bauplan gebraucht habe und einfach uebrig blieb ... nochmal
+        verrechnen, habe ich es quasi 2x bezahlt" und "in meinem Fall gilt
+        Bestand immer als schon bezahlt, da ich selbst nicht Erze abbaue").
+
+        EINE Quelle fuer Fenster, Oeffnen-Weg und Plan-Karte:
+        -> opts["stock_at_market"] = not self._bestand_bezahlt().
+        Aendert NUR den Posten "Bestand" in den Baukosten - Mengen,
+        Einkaufsliste und Bauen/Kaufen bleiben gleich.
+
+        JE BAUPLAN (emm1199, Nutzer 02.12.2026: "Die Schalter-Einstellung
+        soll sich bitte auch je Bauplan speichern"):
+        * mit `plan` (gespeicherter Plan, Plan-Karte): dessen Feld
+          "stock_paid";
+        * ohne `plan` (offenes Fenster): `_bd_stock_paid`, gesetzt beim
+          Oeffnen des Plans und vom Haken;
+        * wo beides fehlt (neuer Plan, alter Plan ohne Feld): AUS.
+          (emm1200, Nutzer 02.12.2026: "nein, neue Plaene starten immer auf
+          Off".) Es gibt KEINE globale Einstellung mehr - ein gemerkter
+          Wert, der still mitrechnet, waere Regel 7a."""
+        if plan is not None:
+            return bool(plan.get("stock_paid", False))
+        return bool(getattr(self, "_bd_stock_paid", False))
+
+    def _je_job_standard(self, recipes=None):
+        """DIE MENGENREGEL, MIT DER MOMA BAUPLAENE RECHNET (emm1189, Nutzer
+        02.12.2026: "die Materialien sollen doch immer richtig gerundet
+        werden ... ich haette es gerne immer gerundet, wenn man mehr
+        Material kaufen will als noetig kann man in der einkaufsliste den
+        % Buffer benutzen"). EINE Quelle fuer Bauplan-Fenster UND
+        Plan-Karte - zwei Regeln waeren wieder "Karte gegen Fenster".
+
+        -> opts["je_job"]: Slots aller Bau-Charaktere je Aktivitaet
+        (`je_job_regel`) + Runs je Kopie fuer Items, von denen NUR Kopien im
+        Blaupausen-Bestand liegen. Ohne einen einzigen Bau-Charakter -> None
+        (alte Rundung je Run: es gibt keine Slot-Zahl, auf die sich die
+        Reserve stuetzen koennte)."""
+        regel = je_job_regel(getattr(self, "settings", None) or {}, None)
+        if not any(int(v or 0) > 0 for v in regel["jobs"].values()):
+            return None
+        _rec = recipes if recipes is not None else getattr(
+            self, "_bd_recipes", None)
+        caps = je_job_caps(getattr(self, "_bd_owned_bp_cache", None),
+                           getattr(_rec, "product_to_bp", None))
+        if caps:
+            regel["runs_cap"] = caps
+        return regel
+
     @staticmethod
     def _bpc_runs_by_tid(owned_bp, build_runs, product_to_bp):
         """{type_id: Runs der KLEINSTEN eigenen BPC} fuer Items, die der Plan
@@ -905,8 +981,15 @@ class MainWindowHelpers:
         _erf = MainWindowHelpers._erfundene_enden(self, end_tid)
         _cache = getattr(self, "_bd_owned_bp_cache", None)
         if _cache:
+            # emm1113: Kopien einer T1-Blaupause, aus der der Plan ERFINDET,
+            # sind verplant (wie bei der Stueckzahl, emm535) - sie deckeln
+            # den Bau des T1-Bauteils nicht. s. `runs_cap_ohne_t1`.
+            _t1_1113 = (getattr(self, "_inv_t1_bps", None)
+                        or (lambda: set()))() or set()
             for t, _m in self._bpc_runs_by_tid(_cache, _runs, _p2b).items():
                 if t in _erf:
+                    continue
+                if t != end_tid and (_p2b.get(t) or (None,))[0] in _t1_1113:
                     continue
                 out[t] = min(out.get(t, _m), _m)
         # MULTI-BAUPLAN, SCHRITT 4: "Runs/BPC" je ENDPRODUKT. `_bd_bp["end"]`
@@ -983,6 +1066,26 @@ class MainWindowHelpers:
             self._bd_bp_kopien_aus = _ign538
         for stage_dict in (getattr(self, "_bd_stage_bp_esi", None) or {}).values():
             out.update(stage_dict)
+        # LUECKENHAFTE BLAUPAUSENLISTE (emm1241, Nutzer 03.12.2026: "Build
+        # time ist wieder auf 42 Tage gesprungen"). GEMESSEN: ESI lieferte
+        # eine Stunde lang 511 statt 1'693 Blaupausen - die 11 Fusion-
+        # Thruster-Originale lagen im Hangar-Container, die Liste kannte 0.
+        # Der BESTAND (anderer ESI-Abruf) kannte sie. Kennt er mehr
+        # ORIGINALE als die Liste (frei + im Job), gilt die Differenz dazu.
+        self._bd_bp_aus_bestand = {}
+        try:
+            _orig1241 = bp_originale_im_bestand(
+                getattr(self, "_assets_struct", None))
+            if _orig1241:
+                _pl1241 = (getattr(self, "_bd_plan_ref", None) or {}).get("plan") or {}
+                out, self._bd_bp_aus_bestand = bp_deckel_ergaenzen(
+                    out, _pl1241.get("build_runs"),
+                    getattr(getattr(self, "_bd_recipes", None),
+                            "product_to_bp", None),
+                    _cache, getattr(self, "_bd_bp_im_job", None), _orig1241,
+                    getattr(self, "_bd_bp_woanders", None))
+        except Exception:
+            self._bd_bp_aus_bestand = {}
         # MULTI-BAUPLAN, SCHRITT 4b: Kopien JE ENDPRODUKT. Die Stufen-Zahl
         # `end_bp` gilt fuer alle Enden gemeinsam - beim Buendel beschreibt
         # sie mehrere verschiedene Produkte mit EINER Zahl.
@@ -1130,7 +1233,7 @@ class MainWindowHelpers:
 
     @staticmethod
     @staticmethod
-    def belegte_runs_seit(zuordnung, stock_seen_ts):
+    def belegte_runs_seit(zuordnung, stock_seen_ts, seit_ts=None):
         """{type_id: Runs} aus der Job-Zuordnung eines Plans - NUR Eintraege,
         die ESI im Bestand schon gesehen hat.
 
@@ -1157,6 +1260,18 @@ class MainWindowHelpers:
             _grenze = float(stock_seen_ts)
         except (TypeError, ValueError):
             return {}
+        # (emm1346, Befund der unabhaengigen Gegenpruefung) NUR SEIT DEM
+        # EINFRIEREN (`seit_ts`): die Zuordnungen eines Plans bleiben in
+        # der Tabelle, auch nach "Done". Wird er fuer einen ZWEITEN BAU neu
+        # eingefroren, galten die Jobs des ersten sofort wieder als Beleg -
+        # ausgefuehrt belegt: 1000 von 1000 Zutaten frei, ohne dass ein Run
+        # gebaut war. Der Run planner filtert laengst so ("ein Job aus
+        # einem FRUEHEREN Durchlauf ist kein Fortschritt dieses
+        # Durchlaufs"); die Reservierung tat es nicht (Regel 9).
+        try:
+            _seit1346 = None if seit_ts is None else float(seit_ts)
+        except (TypeError, ValueError):
+            _seit1346 = None
         aus = {}
         for _e in (zuordnung or {}).values():
             try:
@@ -1166,6 +1281,8 @@ class MainWindowHelpers:
             except (TypeError, ValueError, AttributeError):
                 continue
             if _r <= 0 or _ts > _grenze:
+                continue
+            if _seit1346 is not None and _ts < _seit1346:
                 continue
             aus[_t] = aus.get(_t, 0) + _r
         return aus
@@ -1291,6 +1408,12 @@ class MainWindowHelpers:
         if not erledigt:
             return out
         _mats = (plan or {}).get("build_mats") or {}
+        # (emm1186) RECHNET DER PLAN JE JOB, bleibt reserviert, was die
+        # RESTLICHEN Runs brauchen (`menge_fuer_runs`: ein Job + Reserve) -
+        # freigegeben wird nur der Rest der Plan-Menge. Der Anteil gaebe
+        # die Reserve mit frei, die der Rest in mehreren Jobs noch braucht.
+        from ..industry import menge_fuer_runs as _mfr1186
+        _regel1186 = (plan or {}).get("mengen_regel")
         for _tid, _fertig in erledigt.items():
             _ges = geplant.get(_tid, 0)
             if _ges <= 0:
@@ -1300,6 +1423,16 @@ class MainWindowHelpers:
                 _m = int(_m)
                 if _m not in out:
                     continue
+                if _regel1186:
+                    _rest1186 = max(0, int(_ges) - int(_fertig))
+                    _bleibt1186 = (_mfr1186(_regel1186, _tid, _m, _rest1186)
+                                   if _rest1186 > 0 else 0)
+                    if _bleibt1186 is not None:
+                        _weg = max(0, int(_q) - int(_bleibt1186))
+                        out[_m] = max(0, out[_m] - _weg)
+                        if out[_m] == 0:
+                            out.pop(_m, None)
+                        continue
                 # AUFRUNDEN (emm793, Audit 31.10.2026): int() liess den
                 # Anspruch je Material bis zu 1 Stueck GROESSER als die
                 # physisch verbliebene Eigenmenge - zusammen mit dem
@@ -1960,14 +2093,79 @@ class MainWindowHelpers:
             # alle fuenf zusammen um; die Aufrufer einzeln abzuklemmen
             # laesst frisch gestartete Runs minutenlang als "fehlt"
             # erscheinen. Begruendung in MEMORY.md/CLAUDE.md emm652.
-            return MainWindowHelpers._reserve_map_mitlaufend(
+            _aus1339 = MainWindowHelpers._reserve_map_mitlaufend(
                 _plan, _basis, p.get("checked_runplan_ts") or {},
                 p.get("assignments") or [],
                 MainWindowHelpers.bestand_gesehen_bis(p),
                 belegt=MainWindowHelpers._belegt_fuer_plan(p),
                 haken_runs=p.get("checked_runplan_runs"))
+            # (emm1339) INVENTION-MATERIAL FAELLT RAUS, WENN DIE INVENTION
+            # DURCH IST - s. `_inv_frei_fuer_plan`.
+            for _m1339, _q1339 in MainWindowHelpers._inv_frei_fuer_plan(
+                    p, _plan).items():
+                _r1339 = int(_aus1339.get(_m1339, 0) or 0) - int(_q1339)
+                if _r1339 > 0:
+                    _aus1339[_m1339] = _r1339
+                else:
+                    _aus1339.pop(_m1339, None)
+            return _aus1339
         except Exception:
             return rm
+
+    @staticmethod
+    def _inv_frei_fuer_plan(p, plan, belegt=None):
+        """{Material: Menge} an Invention-Material, das ein eingefrorener
+        Plan NICHT mehr beansprucht (emm1339, Nutzer 10.12.2026 auf den
+        Befund "ein Plan haelt Decryptoren und Datacores reserviert, auch
+        wenn seine Invention laengst durch ist": "anfassen").
+
+        GEMESSEN an seinen Plaenen: "Merged: RD-Market Stats ..." hielt
+        274 Symmetry Decryptor fest, das einzige Item dazu (Small Core
+        Defense Field Extender II) war 357/357 gebaut - der Rigs-Plan
+        bekam sie vom Hangar abgezogen. Die mitlaufende Reservierung
+        (`_reserve_map_mitlaufend`) gibt nur ZUTATEN aus `build_mats`
+        frei; Invention-Material steht dort nicht.
+
+        REGEL, BEWUSST ALLES-ODER-NICHTS: ein Material wird erst frei,
+        wenn JEDES erfundene Item des Plans, das es braucht, FERTIG gebaut
+        ist - belegt durch ESI-Jobs dieses Plans (`_belegt_fuer_plan`,
+        dieselbe Quelle und dieselbe ESI-Verzugs-Sperre wie bei den
+        Zutaten; ein Hand-Haken gibt nichts frei, emm750). Wer das
+        T2-Item gebaut hat, braucht keine Kopie mehr dafuer. ANTEILIG
+        waere falsch: wer Glueck hatte, hat fuer die halbe Menge weniger
+        als die Haelfte verbraucht - der Rest braucht dann mehr, als
+        noch reserviert waere (Regel 3).
+
+        Wer ein Material braucht, sagt `inv_material_nutzer` aus den
+        Rezepten (Datacores je Blaupause) und der Decryptor-Wahl des
+        Plans. Ohne Rezepte, ohne Beleg oder bei Fehlern: nichts frei."""
+        try:
+            _ids = inv_material_ids(plan)
+            if not _ids:
+                return {}
+            if belegt is None:
+                belegt = MainWindowHelpers._belegt_fuer_plan(p)
+            if not belegt:
+                return {}
+            from .. import industry as _ind1339
+            _rec = _ind1339.recipes_cached()
+            _p2b = getattr(_rec, "product_to_bp", None) or {}
+            _ifb = getattr(_rec, "invention_for_bpc", None) or {}
+            _erf, _dcs = {}, {}
+            for _t, _r in ((plan or {}).get("build_runs") or {}).items():
+                if int(_r or 0) <= 0:
+                    continue
+                _bp = (_p2b.get(int(_t)) or (None,))[0]
+                if _bp is None or _bp not in _ifb:
+                    continue
+                _erf[int(_t)] = _bp
+                _dcs[_bp] = {int(_d) for _d, _q in (_ifb[_bp][3] or ())}
+            if not _erf:
+                return {}
+            return inv_material_frei(plan, belegt, inv_material_nutzer(
+                _ids, _erf, _dcs))
+        except Exception:
+            return {}
 
     @staticmethod
     def _belegt_fuer_plan(p):
@@ -1978,7 +2176,9 @@ class MainWindowHelpers:
             return MainWindowHelpers.belegte_runs_seit(
                 _st.job_zuordnung_fuer_plan(p.get("id")),
                 # emm638: derselbe, juengste Stand wie oben.
-                MainWindowHelpers.bestand_gesehen_bis(p))
+                MainWindowHelpers.bestand_gesehen_bis(p),
+                # emm1346: nur Jobs DIESES Durchlaufs.
+                seit_ts=((p or {}).get("frozen") or {}).get("ts"))
         except Exception:
             return {}
 
@@ -2008,7 +2208,7 @@ class MainWindowHelpers:
         return agg, labels
 
     @staticmethod
-    def _reservierende_plaene(settings, exclude_plan_id):
+    def _reservierende_plaene(settings, exclude_plan_id, mit_plan=False):
         """[(Plan-Name, Anspruch)] der Plaene, die DIESEM Plan Material
         wegnehmen - die EINE Stelle mit den Filterregeln (Schloss, eigener
         Plan, Bau-Rang, Buendel-Mitglied, Anspruch).
@@ -2083,8 +2283,79 @@ class MainWindowHelpers:
             rm = MainWindowHelpers.plan_anspruch_mitlaufend(p)
             if not rm:
                 continue
-            out.append((str(p.get("label") or p.get("item_name") or "?"), rm))
+            # (emm1209) `mit_plan=True`: der Plan selbst kommt als drittes
+            # Feld mit - fuer Leser, die mehr als den Anspruch brauchen
+            # (offener Eigenbau), aber DIESELBE Auswahl (Regel 9).
+            _lab1209 = str(p.get("label") or p.get("item_name") or "?")
+            out.append((_lab1209, rm, p) if mit_plan else (_lab1209, rm))
         return out
+
+    @staticmethod
+    def eigenbau_offen(p):
+        """{type_id: Stueck}, die ein EINGEFRORENER Plan selbst noch baut -
+        also der Teil seines Anspruchs, der noch gar nicht existieren KANN
+        (emm1209, 03.12.2026).
+
+        `_plan_reserve_map` nimmt `build_made` bewusst in den Anspruch auf
+        ("die Reservierung darauf zeigt ins Leere", solange nicht gebaut
+        ist). Die Warnung "Claims exceed the stock" (emm793) rechnete
+        diesen Teil aber als FEHLEND. GEMESSEN an seinem Plan "Merged":
+        Deflection Shield Emitter Anspruch 10'776 = 3'952 aus Bestand +
+        6'824 Eigenbau, Hangar 3'952 - gemeldet als Luecke 6'824; bei allen
+        10 Materialien war Luecke == Eigenbau.
+
+        Fertig ist ein Run erst, wenn ESI die Lieferung DIESEM Plan belegt
+        (`_belegt_fuer_plan`, dieselbe Quelle wie die mitlaufende
+        Reservierung). ABGERUNDET - die Entlastung darf lieber zu klein
+        sein (Regel 3). Ohne Schnappschuss: nichts (alte Warnung)."""
+        _snap = (((p or {}).get("frozen") or {}).get("plan_snapshot")) or None
+        if not _snap:
+            return {}
+        try:
+            _plan = MainWindowHelpers._plan_snapshot_unpack(_snap)
+        except Exception:
+            return {}
+        _made = _plan.get("build_made") or {}
+        _belegt = MainWindowHelpers._belegt_fuer_plan(p) or {}
+        aus = {}
+        for _t, _r in (_plan.get("build_runs") or {}).items():
+            try:
+                _t, _r = int(_t), int(_r or 0)
+                _m = int(_made.get(_t, 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if _r <= 0 or _m <= 0:
+                continue
+            _fertig1209 = min(_r, max(0, int(_belegt.get(_t, 0) or 0)))
+            _offen = (_m * (_r - _fertig1209)) // _r
+            if _offen > 0:
+                aus[_t] = _offen
+        return aus
+
+    @staticmethod
+    def eigenbau_offen_der_halter(settings, exclude_plan_id, mit_eigenem=False):
+        """{type_id: Stueck} - Summe des offenen Eigenbaus aller Plaene,
+        deren Anspruch DIESEM Plan abgezogen wird; je Plan gedeckelt auf
+        seinen Anspruch (ein Batch-Ueberschuss entlastet niemanden).
+        `mit_eigenem`: der eigene Plan zaehlt mit (wenn auch sein Anspruch
+        in der Warnung mitzaehlt). Dieselbe Auswahl wie der Abzug:
+        `_reservierende_plaene`."""
+        aus = {}
+
+        def _dazu(rm, p):
+            for _t, _q in (MainWindowHelpers.eigenbau_offen(p) or {}).items():
+                _n = min(int((rm or {}).get(_t, 0) or 0), int(_q))
+                if _n > 0:
+                    aus[_t] = aus.get(_t, 0) + _n
+        for _lab, _rm, _p in MainWindowHelpers._reservierende_plaene(
+                settings, exclude_plan_id, mit_plan=True):
+            _dazu(_rm, _p)
+        if mit_eigenem and exclude_plan_id is not None:
+            for _p in (settings or {}).get("bau_saved_plans", []) or []:
+                if _p.get("id") == exclude_plan_id and _p.get("reserve"):
+                    _dazu(MainWindowHelpers.plan_anspruch_mitlaufend(_p), _p)
+                    break
+        return aus
 
     @staticmethod
     def reservierung_je_item(settings, exclude_plan_id):
@@ -2653,7 +2924,7 @@ def job_zuordnen_eindeutig(jobs, plan_runs, is_react, vergeben, umstritten,
     return aus
 
 
-def science_verteilen(auftraege, chars):
+def science_verteilen(auftraege, chars, erlaubt=None):
     """Science-Jobs auf Charaktere verteilen (emm425, Nutzer: "charaktere
     hinzuschalten koennen, wenn die Slots von einem Charakter nicht
     reichen"). Rein.
@@ -2663,35 +2934,248 @@ def science_verteilen(auftraege, chars):
     bis zu `slots` Jobs; sind alle Slots belegt, beginnt die naechste
     Welle (2. Auflistung - startet, sobald Slots frei werden). Charaktere
     mit 0 Slots fallen raus; ohne brauchbare Charaktere -> [].
-    Rueckgabe [(cid, welle, [(schluessel, n)])], nur Eintraege mit Jobs."""
+    Rueckgabe [(cid, welle, [(schluessel, n)])], nur Eintraege mit Jobs.
+
+    `erlaubt` (emm1346) = {schluessel: {cid, ...}}: nur diese Charaktere
+    duerfen den Auftrag nehmen (Pflicht-Skills). Nutzer-Screenshot
+    10.12.2026: Apple Motor bekam Invention-Jobs ohne die Skills dafuer -
+    die Regel aus emm1068 galt nur fuer Fertigung und Reaktion. Ein
+    Auftrag ohne Eintrag ist fuer alle frei; darf ihn NIEMAND der
+    uebergebenen Charaktere, ebenfalls (dann sieht man ihn wenigstens)."""
     ch = [(c, int(s or 0)) for c, s in (chars or []) if int(s or 0) > 0]
     rest = [[k, max(0, int(n or 0))] for k, n in (auftraege or [])]
     rest = [r for r in rest if r[1] > 0]
     if not ch or not rest:
         return []
+    _alle1346 = {c for c, _s in ch}
+    _erl1346 = {}
+    for _k, _e in (erlaubt or {}).items():
+        _e2 = set(_e or ()) & _alle1346
+        if _e2:
+            _erl1346[_k] = _e2
+
+    def _darf(cid, k):
+        _e = _erl1346.get(k)
+        return True if _e is None else cid in _e
     out = []
     welle = 1
     while rest:
+        _vorher1346 = sum(r[1] for r in rest)
         for cid, cap in ch:
             if not rest:
                 break
             frei = cap
             liste = []
-            while rest and frei > 0:
-                k, n = rest[0]
+            i = 0
+            while i < len(rest) and frei > 0:
+                k, n = rest[i]
+                if not _darf(cid, k):
+                    i += 1
+                    continue
                 nimm = min(n, frei)
                 liste.append((k, nimm))
                 frei -= nimm
-                rest[0][1] -= nimm
-                if rest[0][1] <= 0:
-                    rest.pop(0)
+                rest[i][1] -= nimm
+                if rest[i][1] <= 0:
+                    rest.pop(i)
+                else:
+                    i += 1
             if liste:
                 out.append((cid, welle, liste))
+        if sum(r[1] for r in rest) == _vorher1346:
+            break                   # Sicherheitsnetz: nichts mehr verteilbar
         welle += 1
     return out
 
 
-def corp_bp_luecken(cres):
+# ---------------------------------------------------------------------------
+# "SHOW MY SKILLS" (emm1059, Nutzer 27.11.2026: "in moma ein button einfuehren
+# 'Show my Skills', die Liste als neues Fenster oeffnen lassen. Faerbe
+# charaktere ein: gut geskillte gruen, mittel gelb, schlecht rot").
+# Skill-IDs GEMESSEN an seinen geladenen Skills (Name + ID aus dem
+# Namens-Cache, 27.11.2026) - keine aus dem Gedaechtnis.
+SKILL_GRUPPEN = (
+    ("Manufacturing", (3380, 3388, 3387, 24625, 3395, 3397, 3398, 3396, 22242)),
+    ("Reactions", (45746, 45748, 45749)),
+    ("Science", (3402, 3406, 24624)),
+    ("Reprocessing", (3385, 3389)),
+)
+
+
+def skill_note(level):
+    """"gut" (4-5), "mittel" (2-3) oder "schlecht" (0-1) - auch fuer einen
+    Durchschnitt (>= 4 / >= 2 / darunter). None -> None (nicht geladen)."""
+    if level is None:
+        return None
+    try:
+        v = float(level)
+    except (TypeError, ValueError):
+        return None
+    # de_scan4: aus - interne Schluessel, nie sichtbar
+    return "gut" if v >= 4 else ("mittel" if v >= 2 else "schlecht")
+    # de_scan4: an
+
+
+def skill_tabelle(chars, skills_je_char, gruppen):
+    """Zeilen des Skill-Fensters. `chars` = [cid], `skills_je_char` =
+    {str(cid): {str(skill_id): level}} (wie `bau_char_skills`), `gruppen` =
+    [(titel, [skill_id])]. -> (zeilen, schnitt):
+    zeilen = [("gruppe", titel)] bzw. [("skill", skill_id, [level|None je
+    Charakter])]; None = fuer diesen Charakter sind KEINE Skills geladen
+    (das ist nicht "Stufe 0"). schnitt = [Durchschnitt|None je Charakter]
+    ueber alle gezeigten Skills. Jede Skill-ID nur einmal (erste Gruppe)."""
+    geladen = []
+    for c in chars or []:
+        s = (skills_je_char or {}).get(str(c))
+        geladen.append(s if isinstance(s, dict) and s else None)
+    zeilen, gesehen = [], set()
+    summe = [0.0] * len(geladen)
+    anzahl = 0
+    for titel, ids in gruppen or []:
+        block = []
+        for sid in ids or []:
+            try:
+                sid = int(sid)
+            except (TypeError, ValueError):
+                continue
+            if sid in gesehen:
+                continue
+            gesehen.add(sid)
+            werte = []
+            for i, s in enumerate(geladen):
+                if s is None:
+                    werte.append(None)
+                    continue
+                try:
+                    lv = int(s.get(str(sid), s.get(sid, 0)) or 0)
+                except (TypeError, ValueError):
+                    lv = 0
+                werte.append(lv)
+                summe[i] += lv
+            block.append(("skill", sid, werte))
+            anzahl += 1
+        if block:
+            zeilen.append(("gruppe", titel))
+            zeilen.extend(block)
+    schnitt = [None if s is None or not anzahl else summe[i] / anzahl
+               for i, s in enumerate(geladen)]
+    return zeilen, schnitt
+
+
+def inv_jobs_verteilen(auftraege, slots):
+    """"Auto-Verteilen" im Invention-Reiter (emm1055, Nutzer 27.11.2026:
+    "einen Knopf im invention tab um die kopien sinnvoll zu verteilen" -
+    und dann genau: "Der Job der am laengsten dauert mit max aufgeteilten
+    Slots bestimmt die ungefaehre Laenge der anderen ... kurze Jobs bekommen
+    nur 1 Slot ... duerfen aber nicht die Zeit des groessten Jobs
+    ueberschreiten").
+
+    `auftraege` = [(bp, versuche, sek_je_versuch, hoechstens)] - `hoechstens`
+    ist das rechte Ende des Reglers dieser Karte; `slots` = Science-Slots
+    aller Charaktere mit Inv-Haken. -> {bp: Jobs gleichzeitig}.
+    SCHRITT 1 - die ZIELZEIT: jede Blaupause beginnt mit EINEM Job; die
+    uebrigen Slots gehen einer nach dem anderen an die Blaupause, die gerade
+    am LAENGSTEN dauert (ceil(Versuche / Jobs) x Sekunden je Versuch) - bis
+    die Slots aus sind oder die laengste an ihrem Regler-Ende steht. Deren
+    Dauer ist die Zielzeit.
+    SCHRITT 2 - SPARSAM: jede Blaupause bekommt die WENIGSTEN Jobs, mit denen
+    sie die Zielzeit nicht ueberschreitet (kurze bleiben bei 1 Slot).
+    Reichen die Slots nicht einmal fuer je einen Job, bleibt es bei 1 (dann
+    entscheidet der Runplaner ueber die Wellen). Gleichstand: kleinere ID.
+    Rein."""
+    import math
+    liste = []
+    for bp, att, sek, cap in (auftraege or []):
+        try:
+            att, cap = int(att or 0), int(cap or 0)
+            sek = float(sek or 0)
+        except (TypeError, ValueError):
+            continue
+        if att <= 0:
+            continue
+        liste.append((int(bp), att, sek, max(1, min(cap or 1, att))))
+    out = {bp: 1 for bp, _a, _s, _c in liste}
+    if not liste:
+        return out
+    frei = int(slots or 0) - len(liste)
+
+    def _dauer(att, sek, k):
+        return math.ceil(att / k) * sek
+
+    while frei > 0:
+        _d, bp, cap = min((-_dauer(att, sek, out[bp]), bp, cap)
+                          for bp, att, sek, cap in liste)
+        if out[bp] >= cap:
+            break                       # die laengste steht am Regler-Ende
+        out[bp] += 1
+        frei -= 1
+    ziel = max(_dauer(att, sek, out[bp]) for bp, att, sek, cap in liste)
+    for bp, att, sek, cap in liste:
+        k = 1
+        while k < out[bp] and _dauer(att, sek, k) > ziel:
+            k += 1
+        out[bp] = k
+    return out
+
+
+def science_dauer(verteilung, sek_je_job, slots=None, kette=None,
+                  mit_char=False):
+    """ECHTE Dauer einer Science-Stufe aus ihrer Slot-Verteilung (emm1054,
+    Nutzer 27.11.2026: "Invention wird angezeigt 151 Tage ... dafuer haben
+    wir ja mehrere Bauslots"; genauer seit emm1058, Nutzer: "da steht
+    immernoch 13D 18h 40m aber es koennen hoechstens 11T 13h sein wenn ich
+    in die Liste schaue").
+
+    `verteilung` = [(cid, welle, [(schluessel, n_jobs)])] wie von
+    `science_verteilen`; `sek_je_job(schluessel)` -> Sekunden EINES Jobs;
+    `slots` = {cid: Science-Slots} (fehlt ein Charakter: so viele, wie er in
+    seiner ersten Welle Jobs hat); `kette(schluessel)` -> Kennung, deren Jobs
+    NACHEINANDER laufen muessen (Kopieren: dasselbe T1-Original), sonst None.
+    Jeder Job startet, sobald EIN Slot seines Charakters frei ist - und, bei
+    einer Kette, sobald der Job davor fertig ist. Vorher (emm1054) wartete
+    eine ganze Welle auf den LAENGSTEN Job der Welle davor: ein zweiter
+    2-Tage-Kopierjob hing damit hinter einem 11-Tage-Job eines ANDEREN
+    Originals. Rein -> Sekunden bis der letzte Job fertig ist."""
+    import heapq
+    eintr = sorted(enumerate(verteilung or []), key=lambda x: (x[1][1], x[0]))
+    frei = {}                                   # cid -> Heap der Slot-Zeiten
+    for _i, (cid, _w, liste) in eintr:
+        if cid in frei:
+            continue
+        try:
+            cap = int((slots or {}).get(cid) or 0)
+        except (TypeError, ValueError):
+            cap = 0
+        if cap <= 0:
+            cap = sum(max(0, int(n or 0)) for _k, n in (liste or []))
+        frei[cid] = [0.0] * max(1, cap)
+    ketten_ende = {}
+    ende = 0.0
+    for _i, (cid, _w, liste) in eintr:
+        heap = frei[cid]
+        for k, n in (liste or []):
+            # (emm1161) `mit_char`: die Dauer haengt am Charakter, der den
+            # Job faehrt - dann bekommt `sek_je_job` ihn als zweites Argument.
+            try:
+                s = float((sek_je_job(k, cid) if mit_char
+                           else sek_je_job(k)) or 0)
+            except Exception:
+                s = 0.0
+            kid = kette(k) if kette is not None else None
+            for _ in range(max(0, int(n or 0))):
+                start = heapq.heappop(heap)
+                if kid is not None:
+                    start = max(start, ketten_ende.get(kid, 0.0))
+                fertig = start + s
+                heapq.heappush(heap, fertig)
+                if kid is not None:
+                    ketten_ende[kid] = fertig
+                if fertig > ende:
+                    ende = fertig
+    return ende
+
+
+def corp_bp_luecken(cres, ignoriert=()):
     """Welche Corp-Lagen machen den BLAUPAUSEN-BESITZ UNVOLLSTAENDIG?
     EINE Quelle fuer beide Abrufwege (Regel 9): den grossen Lade-Knopf
     (`_bd_fetch_all_owned_blueprints`) und den Bestands-Worker.
@@ -2733,7 +3217,22 @@ def corp_bp_luecken(cres):
     for _r in (cres.get("relink") or []):
         luecken.append(_txt("Corp hangar via {name} (re-link needed)")
                        .format(name=_r))
+    _ign = {str(x) for x in (ignoriert or ())}
     for _o in (cres.get("ohne_rolle") or []):
+        # VOM NUTZER ABGEWAEHLT (emm1077, Nutzer 27.11.2026: "ownership not
+        # loaded for Corp hangar no director Role ... naja ich habe halt
+        # diese blueprints einfach nicht" und "weil das da steht kann ich
+        # auch nicht buy missing Blueprints anklicken"). emm743 machte die
+        # fehlende Rolle zur LUECKE (damals lagen seine Blaupausen wirklich
+        # in einem nicht lesbaren Hangar und standen rot als "fehlt") - das
+        # bleibt die Vorgabe. Sagt er aber AUSDRUECKLICH je Corp "dort liegen
+        # keine Blaupausen", ist es wie `keine_division`: nur noch eine
+        # Lage, der Besitz gilt als vollstaendig, die Kaufliste ist frei.
+        if str(_o) in _ign:
+            lagen.append(_txt("Corp hangar {name} (no Director role \u2013 "
+                              "ignored: you keep no blueprints there)")
+                         .format(name=_o))
+            continue
         # BEKANNTE LUECKE, KEIN ALARM (emm808, Nutzer 01.11.2026: "ich
         # weiss das ich keine direktor rolle habe mit meinen chars ...
         # die meldung ist etwas zu uebertrieben, die braucht es meiner
@@ -2752,6 +3251,328 @@ def corp_bp_luecken(cres):
     if cres.get("keine_division"):
         lagen.append(_txt("Corp hangar (no hangar division ticked)"))
     return luecken, lagen, bekannt
+
+
+# ---------------------------------------------------------------------------
+# SELBSTPRUEFUNG DES BAUPLAN-FENSTERS (emm1222). Nutzer 03.12.2026: "was die
+# funktionalitaet des gesammten Bauplans gewaehrleisten kann, etwas pruefen?
+# nachschauen simulieren ?" An diesem Tag standen zwei Widersprueche im
+# SELBEN Fenster, ohne dass etwas sie meldete: Karte Multi-Hub 13'117 Mio
+# gegen Zeile Material 13'427 Mio, und ein Run planner ohne die Strukturen
+# des Plans (60 statt 28 Tage). Die Testsuiten pruefen einzelne Funktionen an
+# festen Zahlen - diese Pruefungen laufen im ECHTEN Fenster mit den ECHTEN
+# Zahlen des Nutzers, bei jeder Neuberechnung, und schreiben einen
+# Widerspruch ins Schrittprotokoll ("SELF-CHECK ..."). Sie rechnen nichts um
+# und zeigen nichts an. Rein, damit sie ohne Fenster pruefbar sind; die Texte
+# sind Protokollzeilen und deshalb englisch.
+# ---------------------------------------------------------------------------
+SELBST_MAT_TOLERANZ = 0.01      # Plan-Material gegen Hub-Buecher: 1 %
+SELBST_KARTE_TOLERANZ = 0.15    # Karte gegen Fenster: 15 % (andere Preise)
+
+
+def selbstpruefung_geld(plan, total, mat_buch=None, stock_cost=0.0,
+                        multihub=False):
+    """[(code, text), ...] - leer heisst: die Zahlen des Fensters passen
+    zusammen.
+      T1  die Gesamtkosten sind die Summe ihrer Teile (Material + Jobs +
+          Invention + Bestand - Ruecklaeufer); `mat_buch` ist das Material
+          aus den Orderbuechern, wenn das Fenster damit rechnet.
+      M1  nur mit Hub-Buechern (`multihub`): das Material des PLANS weicht
+          mehr als 1 % vom Material ueber die Buecher ab - die
+          Preisfunktion und die Buecher erzaehlen dann zwei Geschichten."""
+    p = plan or {}
+    out = []
+
+    def _f(v):
+        try:
+            return float(v or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    mat, job, inv = _f(p.get("mat_cost")), _f(p.get("job_cost")), _f(p.get("inv_cost"))
+    rueck = _f((p.get("reprocess") or {}).get("ruecklaeufer_wert"))
+    mc = _f(mat_buch) if mat_buch is not None else mat
+    soll = mc + job + inv + _f(stock_cost) - rueck
+    if abs(_f(total) - soll) > max(1.0, abs(soll) * 1e-9):
+        out.append(("T1", "total %.0f is not material %.0f + jobs %.0f + "
+                    "invention %.0f + stock %.0f - returns %.0f (off by %.0f)"
+                    % (_f(total), mc, job, inv, _f(stock_cost), rueck,
+                       _f(total) - soll)))
+    if multihub and mat_buch is not None and mat > 0:
+        ab = (_f(mat_buch) - mat) / mat
+        if abs(ab) > SELBST_MAT_TOLERANZ:
+            out.append(("M1", "plan material %.0f differs from the hub order "
+                        "books %.0f by %+.1f %%" % (mat, _f(mat_buch),
+                                                    ab * 100.0)))
+    return out
+
+
+def selbstpruefung_struktur(ohne, gesamt):
+    """[(code, text)] fuer den Run planner: `ohne` = Namen der Jobs, die
+    OHNE Struktur gerechnet wurden, obwohl eine angelegte Struktur ihre
+    Stufe kann (S1) - dann fehlen Rig- und Rollenbonus in der Zeit."""
+    ohne = [str(n) for n in (ohne or [])]
+    if not ohne:
+        return []
+    return [("S1", "%d of %d run planner job(s) calculated WITHOUT their "
+             "structure (time bonuses missing): %s%s"
+             % (len(ohne), int(gesamt or 0), ", ".join(ohne[:4]),
+                " ..." if len(ohne) > 4 else ""))]
+
+
+STEUER_ZEILEN_MAX = 6
+
+
+def steuer_je_struktur(plan, hoechstens=STEUER_ZEILEN_MAX):
+    """BESITZER-STEUER JE STRUKTUR (emm1233, Nutzer 03.12.2026: "sehe ich
+    irgendwo wieviel Steuern ich bezahle fuer den ganzen Job pro station (die
+    steuer die die Corp verlangt der die Struktur gehoert)").
+
+    Liest NUR, was `production_plan` selbst gemeldet hat (`job_tax_items`
+    {Item: ISK}, `job_tax_wo` {Item: [Struktur-Name, Satz]}, seit emm1234
+    auch `inv_tax_items` / `copy_tax_items` mit `sci_tax_wo`) - keine zweite
+    Rechnung (Regel 8a). Liefert [(name, satz_prozent|None, isk)], groesster
+    Betrag zuerst. Name "" = keine Struktur zugeordnet (Pauschalsatz).
+    Satz None, wenn Items derselben Struktur verschiedene Saetze tragen
+    (verschmolzene Plaene) - lieber kein Satz als ein falscher. Mehr
+    Strukturen als Zeilen: der Rest steht zusammen in der letzten (Name
+    None). Ohne die Angaben (alter eingefrorener Plan, Pauschale statt
+    EIV-Formel): leere Liste."""
+    items = (plan or {}).get("job_tax_items") or {}
+    wo = (plan or {}).get("job_tax_wo") or {}
+    gruppen = {}
+
+    def _dazu(w, betrag):
+        name, satz = "", None
+        if isinstance(w, (list, tuple)) and len(w) >= 2:
+            name = str(w[0] or "")
+            try:
+                satz = round(float(w[1]) * 100.0, 6)
+            except (TypeError, ValueError):
+                satz = None
+        g = gruppen.setdefault(name, [0.0, set()])
+        g[0] += betrag
+        g[1].add(satz)
+
+    for k, v in items.items():
+        try:
+            betrag = float(v or 0.0)
+        except (TypeError, ValueError):
+            continue
+        w = wo.get(k)
+        if w is None:
+            w = wo.get(str(k))
+        _dazu(w, betrag)
+    # INVENTION UND KOPIEREN (emm1234): ihre Steuer steckt in inv_cost; Ort
+    # und Satz gelten je Aktivitaet fuer den ganzen Plan. Liegt die Struktur
+    # auch in der Fertigung vor, zaehlt alles in EINER Zeile zusammen.
+    swo = (plan or {}).get("sci_tax_wo") or {}
+    for art, feld in (("invention", "inv_tax_items"),
+                      ("copy", "copy_tax_items")):
+        try:
+            betrag = sum(float(v or 0.0)
+                         for v in ((plan or {}).get(feld) or {}).values())
+        except (TypeError, ValueError):
+            continue
+        if betrag:
+            _dazu(swo.get(art), betrag)
+    out = [(name, (next(iter(g[1])) if len(g[1]) == 1 else None), g[0])
+           for name, g in gruppen.items()]
+    out.sort(key=lambda z: (-z[2], z[0]))
+    hoechstens = max(1, int(hoechstens or 1))
+    if len(out) > hoechstens:
+        rest = out[hoechstens - 1:]
+        out = out[:hoechstens - 1] + [(None, None, sum(z[2] for z in rest))]
+    return out
+
+
+def selbstpruefung_karte(karte_total, fenster_total):
+    """[(code, text)] fuer die Karte in "My build plans": weicht ihre
+    Rechnung mehr als 15 % vom gemerkten Stand des Fensters ab (K1)?"""
+    try:
+        k, f = float(karte_total or 0), float(fenster_total or 0)
+    except (TypeError, ValueError):
+        return []
+    if k <= 0 or f <= 0:
+        return []
+    ab = (k - f) / f
+    if abs(ab) <= SELBST_KARTE_TOLERANZ:
+        return []
+    return [("K1", "plan card build cost %.0f differs from the window %.0f "
+             "by %+.1f %%" % (k, f, ab * 100.0))]
+
+
+def isk_je_stunde(gewinn, sekunden):
+    """Gewinn je Stunde Bauzeit (emm1231, Nutzer 03.12.2026 zum
+    Ergebnisfenster von "Auto build plan": "wie waere es wenn das popup
+    zusaetzlich noch die ISK per Hour anzeigt"). None ohne Gewinn oder ohne
+    Bauzeit - dann zeigt die Zelle einen Strich statt einer Division durch
+    null. Rein."""
+    try:
+        if gewinn is None:
+            return None
+        s = float(sekunden or 0)
+        if s <= 0:
+            return None
+        return float(gewinn) / (s / 3600.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def char_set_aus_rollen(settings, rollen):
+    """Die Rollen-Verteilung als speicherbarer Satz (emm1228):
+    {Rolle: [Charakter-IDs, sortiert]} fuer die Rollen-Schluessel `rollen`
+    (`bau_end_chars`, `bau_build_chars`, ...). Rein, JSON-fest."""
+    aus = {}
+    for k in (rollen or []):
+        ids = []
+        for c in ((settings or {}).get(k) or []):
+            try:
+                ids.append(int(c))
+            except (TypeError, ValueError):
+                continue
+        aus[str(k)] = sorted(set(ids))
+    return aus
+
+
+def char_set_haken(satz, kaestchen):
+    """Welche Kaestchen ein gespeicherter Satz anhakt (emm1228):
+    {(cid, rolle): bool} fuer jedes vorhandene Kaestchen `kaestchen`
+    [(cid, rolle)]. Charaktere, die nicht (mehr) verknuepft sind, haben kein
+    Kaestchen und fallen damit weg; eine Rolle, die der Satz nicht kennt,
+    wird abgehakt. Rein."""
+    drin = {}
+    for k, ids in (satz or {}).items():
+        s = set()
+        for c in (ids or []):
+            try:
+                s.add(int(c))
+            except (TypeError, ValueError):
+                continue
+        drin[str(k)] = s
+    aus = {}
+    for cid, rolle in (kaestchen or []):
+        try:
+            aus[(cid, rolle)] = int(cid) in drin.get(str(rolle), set())
+        except (TypeError, ValueError):
+            aus[(cid, rolle)] = False
+    return aus
+
+
+def bp_runs_wie_plan(kette, plan_runs):
+    """Runs je Item fuer den Blueprints-Reiter (emm1225): die ganze Kette
+    (`industry.full_build_chain`), aber WO DER PLAN SELBST BAUT, mit SEINEN
+    Runs.
+
+    BEFUND 02.12.2026 (Punkt 2 der Liste "wo noch die alte Rundung je Run
+    steht"): die Kette rechnet jede Stufe mit `material_menge` je Run und
+    ohne Bestand - der Run planner startet aber `plan["build_runs"]` (Menge
+    je Job + Reserve, Bestand abgezogen). Zwei Zahlen fuer dieselbe
+    Blaupause: der Reiter verlangte Runs und Kopien, die der Plan gar nicht
+    faehrt. Stufen, die der Plan NICHT baut (gekauft, ganz aus dem Bestand),
+    behalten die Zahl der Kette - der Reiter soll die ganze Kette zeigen."""
+    aus = {}
+    plan_runs = plan_runs or {}
+    for tid, runs in (kette or {}).items():
+        try:
+            p = int(plan_runs.get(tid) or 0)
+        except (TypeError, ValueError):
+            p = 0
+        aus[tid] = p if p >= 1 else runs
+    return aus
+
+
+def puffer_menge(qty, prozent):
+    """Menge inkl. Material-Puffer, AUFgerundet, mindestens 1 (emm1219).
+
+    EINE Stelle fuer Bauplan und Mengen-Optimierer. Gerundet wird die
+    RECHNERISCHE Menge: 100 Stueck + 10 % sind 110 - `100 * 1.1` ergibt als
+    Kommazahl aber 110.00000000000001, und das blosse Aufrunden machte 111
+    daraus (gemessen: 11'055 solcher Faelle zwischen 1 und 200'000 Stueck
+    bei den ueblichen Puffern, z. B. 50, 90, 100 mit 10 %). Mit ganzen
+    Stueckzahlen und einem Puffer mit hoechstens zwei Nachkommastellen hat
+    die echte Menge hoechstens vier - auf sechs gerundet ist sie exakt."""
+    import math
+    try:
+        q = float(qty or 0)
+        s = float(prozent or 0)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, int(math.ceil(round(q * (1 + s / 100.0), 6))))
+
+
+class Leihsicht:
+    """Eine SICHT auf das Hauptfenster, die den Zustand des offenen
+    Bauplans (`_bd_*`) nur LEIHT (emm1215).
+
+    WOZU (Nutzer 03.12.2026: "All 4 Mainhsip Bauplan dauert ploetzlich
+    doppelt solange", 60 statt 28 Tage): `_bau_saved_plan_quick_estimate`
+    rechnet im HINTERGRUND (Karten in "My build plans", Fortschritt,
+    Funfact) und benutzt dafuer die Rechenwege des Bauplan-Fensters - die
+    lesen ihre Einstellungen aus `self._bd_*`. Die Schaetzung setzte
+    deshalb die Werte IHRES Plans aufs Fenster und legte am Ende die
+    alten zurueck. Wurde waehrenddessen ein Plan geoeffnet, loeschte das
+    Zuruecklegen dessen Strukturen (nachgestellt: Zeitfaktor 0.8 statt
+    0.56 - der Run planner rechnete ohne Sotiyo/Tatara/Rigs), und ein
+    Rebuild des offenen Plans sah waehrend der Schaetzung fremde ME-Werte.
+
+    WIE: die Schaetzung laeuft mit dieser Sicht als `self`. Jedes
+    SCHREIBEN auf einen Namen mit `_bd_` bleibt in der Sicht; gelesen
+    wird zuerst dort, sonst vom Fenster. Methoden der Fenster-Klasse
+    laufen mit der Sicht als `self` weiter, damit auch sie die geliehenen
+    Werte sehen. Alles ohne `_bd_` (Caches wie `_inv_skills_map_cache`)
+    geht unveraendert ans Fenster. Das Fenster selbst wird von der
+    Schaetzung nicht mehr angefasst - kein Zuruecklegen, kein Wettlauf."""
+
+    __slots__ = ("_fenster", "_leih", "_gebunden")
+    PRAEFIX = "_bd_"
+
+    def __init__(self, fenster):
+        object.__setattr__(self, "_fenster", fenster)
+        object.__setattr__(self, "_leih", {})
+        object.__setattr__(self, "_gebunden", {})
+
+    def __getattr__(self, name):
+        _leih = object.__getattribute__(self, "_leih")
+        if name in _leih:
+            return _leih[name]
+        _f = object.__getattribute__(self, "_fenster")
+        if name.startswith(Leihsicht.PRAEFIX):
+            return getattr(_f, name)
+        # Am Fenster SELBST ersetzte Methoden (Tests, spaete Bindung)
+        # gehen vor - wie bei einem normalen Attributzugriff.
+        try:
+            _eigen = _f.__dict__
+        except AttributeError:
+            _eigen = {}
+        if name in _eigen:
+            return _eigen[name]
+        _geb = object.__getattribute__(self, "_gebunden")
+        if name in _geb:
+            return _geb[name]
+        import types as _ty
+        for _kl in type(_f).__mro__:
+            _a = _kl.__dict__.get(name)
+            if _a is None and name not in _kl.__dict__:
+                continue
+            if isinstance(_a, _ty.FunctionType):
+                _m = _ty.MethodType(_a, self)
+                _geb[name] = _m
+                return _m
+            break
+        return getattr(_f, name)
+
+    def __setattr__(self, name, value):
+        if name.startswith(Leihsicht.PRAEFIX):
+            object.__getattribute__(self, "_leih")[name] = value
+        else:
+            setattr(object.__getattribute__(self, "_fenster"), name, value)
+
+    def __delattr__(self, name):
+        if name.startswith(Leihsicht.PRAEFIX):
+            # Nur das Geliehene faellt weg - das Fenster behaelt seins.
+            object.__getattribute__(self, "_leih").pop(name, None)
+        else:
+            delattr(object.__getattribute__(self, "_fenster"), name)
 
 
 def t1_original_lage(t1_bp, cache, im_job=None, fehler=None):
@@ -3357,6 +4178,272 @@ def datacore_gesamt(je_versuch, versuche):
     return max(0, int(je_versuch or 0)) * max(0, int(versuche or 0))
 
 
+def inv_material_nutzer(inv_ids, erfunden, datacores_je_bp):
+    """{Material: [type_id der ERFUNDENEN Items, die es brauchen]} (emm1339).
+
+    `erfunden` {Item: Blaupause}, `datacores_je_bp` {Blaupause: {Datacore}}
+    aus den Rezepten (eine Spielregel, kein gespeicherter Stand).
+    IM ZWEIFEL MEHR NUTZER (das haelt laenger fest, Regel 3):
+      * Datacore: jedes Item, dessen Blaupause ihn verlangt.
+      * alles andere (DECRYPTOR, Relic, unbekannt): ALLE erfundenen Items.
+    (emm1346, Befund der unabhaengigen Gegenpruefung) Die erste Fassung
+    las die Decryptor-Wahl aus `decryptor_map` des gespeicherten Plans.
+    Die schreibt nur "Save build plan", nicht das Einfrieren - wer nach
+    dem Auftauen einen Decryptor wechselt und neu einfriert, hat einen
+    Schnappschuss MIT und eine Karte OHNE ihn: der Decryptor wurde frei,
+    obwohl ein Item ihn noch braucht (ausgefuehrt belegt). Ein Decryptor
+    wird deshalb erst frei, wenn ALLE erfundenen Items gebaut sind. Rein."""
+    erfunden = {int(_t): _b for _t, _b in (erfunden or {}).items()}
+    _alle = sorted(erfunden)
+    aus = {}
+    for m in inv_ids or ():
+        m = int(m)
+        _n = [_t for _t in _alle
+              if m in ((datacores_je_bp or {}).get(erfunden[_t]) or ())]
+        if not _n:
+            _n = list(_alle)
+        aus[m] = _n
+    return aus
+
+
+def inv_material_frei(plan, belegt, nutzer):
+    """{Material: Menge}: Invention-Material, dessen SAEMTLICHE Nutzer
+    fertig gebaut sind (`belegt` {Item: belegte Runs} >= Plan-Runs) - die
+    ganze Plan-Menge (`inv_buy` + `inv_stock_used`). Ein Material ohne
+    bekannten Nutzer oder mit einem unfertigen bleibt ganz stehen
+    (emm1339, alles oder nichts - s. `_inv_frei_fuer_plan`). Rein."""
+    p = plan or {}
+    _runs = p.get("build_runs") or {}
+    aus = {}
+    for m in inv_material_ids(p):
+        _n = (nutzer or {}).get(m)
+        if not _n:
+            continue
+        _fertig = True
+        for _t in _n:
+            _r = int(_runs.get(_t, _runs.get(str(_t), 0)) or 0)
+            if _r <= 0 or int((belegt or {}).get(_t, 0) or 0) < _r:
+                _fertig = False
+                break
+        if not _fertig:
+            continue
+        _q = 0
+        for _key in ("inv_buy", "inv_stock_used"):
+            _d = p.get(_key) or {}
+            _q += int(_d.get(m, _d.get(str(m), 0)) or 0)
+        if _q > 0:
+            aus[m] = _q
+    return aus
+
+
+def inv_skill_mod_einfrieren(build_runs, product_to_bp, invention_for_bpc,
+                             mods):
+    """{str(Blaupause): Skill-Faktor} fuer die Blaupausen, die der Plan
+    ERFINDET - der Merker, den das Einfrieren ablegt (emm1338).
+
+    `mods` ist `opts["inv_skill_modifier"]`, also genau die Faktoren, mit
+    denen der Schnappschuss (und seine Einkaufsliste) gerechnet wurde; eine
+    Blaupause ohne Eintrag rechnete mit 1.0. Aufgenommen wird nur, was der
+    Plan wirklich baut (Runs > 0) und was ueber Invention entsteht. Rein."""
+    out = {}
+    _p2b = product_to_bp or {}
+    _inv = invention_for_bpc or {}
+    for _t, _r in (build_runs or {}).items():
+        try:
+            if int(_r or 0) <= 0:
+                continue
+            _bp = (_p2b.get(int(_t)) or (None,))[0]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if _bp is None or _bp not in _inv:
+            continue
+        try:
+            out[str(int(_bp))] = float((mods or {}).get(_bp, 1.0))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def inv_skill_mod_fest(frozen, bp_id):
+    """Der beim Einfrieren gemerkte Skill-Faktor dieser Blaupause - oder
+    None: nicht eingefroren, alter Plan ohne Merker, Blaupause nicht
+    darin oder Wert unbrauchbar. None heisst: die Karte rechnet live
+    (emm1338). Rein."""
+    _d = frozen.get("inv_skill_mod") if isinstance(frozen, dict) else None
+    if not isinstance(_d, dict):
+        return None
+    _v = _d.get(str(bp_id))
+    if _v is None:
+        try:
+            _v = _d.get(int(bp_id))
+        except (TypeError, ValueError):
+            _v = None
+    try:
+        _v = float(_v)
+    except (TypeError, ValueError):
+        return None
+    return _v if _v > 0 else None
+
+
+def inv_skill_mod_summe(karten):
+    """Gemerkte Skill-Faktoren mehrerer eingefrorener Plaene zu EINER
+    Karte (Zusammenfuehren, emm1338): je Blaupause der KLEINSTE (Regel 3,
+    lieber zu viele Versuche). Traegt eine Quelle keinen Merker -> None:
+    dann rechnet die Karte live, statt halb zu raten. Rein."""
+    karten = list(karten or [])
+    if not karten or not all(isinstance(_k, dict) for _k in karten):
+        return None
+    out = {}
+    for _k in karten:
+        for _a, _b in _k.items():
+            try:
+                _b = float(_b)
+            except (TypeError, ValueError):
+                continue
+            out[str(_a)] = min(out.get(str(_a), _b), _b)
+    return out
+
+
+def inv_versuche_aus_schnappschuss(snap, je_versuch):
+    """{Blaupause: Invention-Versuche}, mit denen ein EINGEFRORENER
+    Schnappschuss gerechnet wurde - zurueckgerechnet aus seinen Mengen
+    (emm1353). None, wenn es nicht eindeutig aufgeht.
+
+    NUTZER 11.12.2026 zum Rigs-Plan (eingefroren am 29.11.): "Der Plan ist
+    aber schon laenger eingefroren" - die Karte plante 746 Versuche, gekauft
+    war fuer 643. Der Merker aus emm1338 fehlt Plaenen, die VORHER
+    eingefroren wurden; ihr Schnappschuss traegt aber die Mengen
+    (`inv_buy` + `inv_stock_used` je Material).
+
+    `je_versuch` = {Blaupause: {Material: Stueck je Versuch}} (Datacores,
+    Decryptor, Relic). Geloest wird durch Ausschliessen: ein Material, das
+    nur EINE noch offene Blaupause braucht, legt deren Versuche fest; ihr
+    Verbrauch wird ueberall abgezogen. Bleibt am Ende Material uebrig,
+    geht eine Division nicht auf oder gibt es kein eindeutiges Material,
+    ist der Schnappschuss anders entstanden (anderer Decryptor, eigene
+    Kopien, alte Rechnung) -> None, die Karte rechnet dann wie bisher
+    live. Rein."""
+    if not isinstance(snap, dict) or not je_versuch:
+        return None
+    rest = {}
+    for _feld in ("inv_buy", "inv_stock_used"):
+        for _k, _v in (snap.get(_feld) or {}).items():
+            try:
+                rest[int(_k)] = rest.get(int(_k), 0) + int(_v or 0)
+            except (TypeError, ValueError):
+                return None
+    if not rest:
+        return None
+    offen = {}
+    for _bp, _d in je_versuch.items():
+        _m = {}
+        for _t, _q in (_d or {}).items():
+            try:
+                if int(_q) > 0:
+                    _m[int(_t)] = _m.get(int(_t), 0) + int(_q)
+            except (TypeError, ValueError):
+                return None
+        if _m:
+            offen[_bp] = _m
+    aus = {}
+    while offen:
+        _treffer = None
+        for _bp in sorted(offen, key=str):
+            for _t in sorted(offen[_bp]):
+                if sum(1 for _b2 in offen if _t in offen[_b2]) == 1:
+                    _treffer = (_bp, _t)
+                    break
+            if _treffer:
+                break
+        if _treffer is None:
+            return None
+        _bp, _t = _treffer
+        _q = offen[_bp][_t]
+        _menge = rest.get(_t, 0)
+        if _menge < 0 or _menge % _q:
+            return None
+        _n = _menge // _q
+        for _t2, _q2 in offen[_bp].items():
+            rest[_t2] = rest.get(_t2, 0) - _n * _q2
+            if rest[_t2] < 0:
+                return None
+        aus[_bp] = _n
+        del offen[_bp]
+    if any(_v != 0 for _v in rest.values()):
+        return None
+    return aus
+
+
+def inv_skill_mod_aus_versuchen(versuche, versuche_bei, lo=1.0,
+                                hi=1.0 + 5 / 40.0 + 10 / 30.0):
+    """Der Skill-Faktor, mit dem `versuche_bei(faktor)` die eingefrorene
+    Versuchszahl ergibt (emm1353) - oder None.
+
+    `versuche_bei` ist die Rechnung der Karte selbst (mehr Faktor = weniger
+    Versuche). Gesucht ist der GROESSTE Faktor, dessen Versuchszahl nicht
+    UNTER der eingefrorenen liegt: gibt es keinen exakten Treffer (die Zahl
+    springt), plant die Karte lieber einen Versuch mehr als gekauft
+    (Regel 3). None, wenn die Zahl mit keinem Faktor zwischen `lo` (kein
+    Skill) und `hi` (alles Stufe 5) erreichbar ist - dann war der
+    Schnappschuss anders gerechnet, und die Karte bleibt live. Rein."""
+    try:
+        versuche = int(versuche)
+    except (TypeError, ValueError):
+        return None
+    if versuche <= 0:
+        return None
+    if int(versuche_bei(lo) or 0) < versuche:
+        return None
+    if int(versuche_bei(hi) or 0) > versuche:
+        return None
+    if int(versuche_bei(hi) or 0) == versuche:
+        return float(hi)
+    for _ in range(40):
+        _mid = (lo + hi) / 2.0
+        if int(versuche_bei(_mid) or 0) >= versuche:
+            lo = _mid
+        else:
+            hi = _mid
+    return float(lo)
+
+
+def gewinn_fest_fuer_karte(pid, fest, enden_live=None):
+    """Der Gewinn, den die KARTE eines erledigten Plans zeigt - dieselbe
+    Zahl wie die Gewinn-Uebersicht (emm1354). None = nichts
+    festgeschrieben, die Karte rechnet live.
+
+    NUTZER-BILD 11.12.2026: der erledigte "Merged: RD-..." stand auf der
+    Karte mit +719'390'297, in der Uebersicht daneben mit +732'343'411.
+    Die Uebersicht nimmt seit emm989 die beim Abschluss festgeschriebenen
+    Zahlen (`gewinn_fest`), die Karte rechnete weiter mit den Preisen von
+    heute - zwei Zahlen fuer denselben Plan.
+
+    `fest` = {Schluessel: Gewinn} aller erledigten Plaene ("<pid>" oder,
+    beim Buendel, "<pid>:<tid>" je Ende). Fehlt einem Ende der feste Wert,
+    zaehlt wie in der Uebersicht sein heutiger (`enden_live`). Rein."""
+    fest = fest or {}
+    _eigen = str(pid)
+    if _eigen in fest:
+        try:
+            return float(fest[_eigen])
+        except (TypeError, ValueError):
+            return None
+    _vor = _eigen + ":"
+    _fk = [str(_k) for _k in fest if str(_k).startswith(_vor)]
+    if not _fk:
+        return None
+    _alle = set(_fk) | {str(_k) for _k in (enden_live or {})
+                        if str(_k).startswith(_vor)}
+    summe = 0.0
+    for _k in _alle:
+        try:
+            summe += float(fest[_k] if _k in fest
+                           else (enden_live or {}).get(_k) or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return summe
+
+
 def inv_material_ids(plan):
     """Die Items, die der Plan als ERFINDUNGSMATERIAL fuehrt (Datacores,
     Decryptoren, Relics) - EINE Stelle (emm1035, Regel 9).
@@ -3391,7 +4478,7 @@ def inv_kaufmenge(plan_fehlt, benoetigt, bestand):
     return min(_f, _rest)
 
 
-def restbedarf_map(build_runs, build_mats, delivered=None):
+def restbedarf_map(build_runs, build_mats, delivered=None, regel=None):
     """Was die NOCH OFFENEN Runs an Material brauchen.
 
     Rueckgabe: (rem, need)
@@ -3407,8 +4494,15 @@ def restbedarf_map(build_runs, build_mats, delivered=None):
 
     Anteilig gerundet (ceil): wer 153 von 200 Runs offen hat, braucht auch
     nur 153/200 des Materials - aufgerundet, damit nie zu wenig dasteht.
+
+    `regel` = plan["mengen_regel"] (emm1185): traegt der Plan sie, wurde er
+    je JOB gerundet - dann rechnet der Rest ueber `industry.menge_fuer_runs`
+    (ein Job + Reserve), NICHT anteilig: der Anteil verteilte die Reserve
+    auf alle Runs und gaebe einem Rest in mehreren Jobs zu wenig. Ohne
+    `regel` unveraendert.
     """
     import math
+    from ..industry import menge_fuer_runs as _mfr1185
     rem = {t: max(0, int(r or 0) - int((delivered or {}).get(t, 0) or 0))
            for t, r in (build_runs or {}).items()}
     need = {}
@@ -3418,7 +4512,10 @@ def restbedarf_map(build_runs, build_mats, delivered=None):
         if runs_t <= 0 or rem_t <= 0:
             continue
         for m, jq in mats:
-            need[m] = need.get(m, 0) + math.ceil(int(jq) * rem_t / runs_t)
+            _q1185 = _mfr1185(regel, t, m, rem_t) if regel else None
+            if _q1185 is None:
+                _q1185 = math.ceil(int(jq) * rem_t / runs_t)
+            need[m] = need.get(m, 0) + int(_q1185)
     return rem, need
 
 
@@ -3603,7 +4700,7 @@ def haken_pruefen(haken_runs, haken_ts, geliefert, laufend, jetzt,
     return aus
 
 
-def offener_bedarf(build_runs, build_mats, erledigt):
+def offener_bedarf(build_runs, build_mats, erledigt, regel=None):
     """{type_id: Menge} - was die NOCH OFFENEN Runs brauchen. (emm648)
 
     Herausgeloest, damit `nachlauf_runs` und der Zusammenlegen-Hinweis
@@ -3627,12 +4724,21 @@ def offener_bedarf(build_runs, build_mats, erledigt):
                 _pro = -(-int(_q or 0) // _ges)
             except (TypeError, ValueError):
                 continue
-            aus[int(_m)] = aus.get(int(_m), 0) + _pro * _offen
+            # (emm1187) MIT DER MENGENREGEL des Plans: was `_offen` Runs
+            # wirklich brauchen (ein Job + Reserve) - "je Run x Runs" waere
+            # mehr, als der Plan kauft, und loeste falsche Nachlauf-Runs
+            # und Zusammenlegen-Warnungen aus.
+            _q1187 = None
+            if regel:
+                from ..industry import menge_fuer_runs as _mfr1187
+                _q1187 = _mfr1187(regel, _t, int(_m), _offen)
+            aus[int(_m)] = aus.get(int(_m), 0) + (
+                int(_q1187) if _q1187 is not None else _pro * _offen)
     return aus
 
 
 def nachlauf_runs(build_runs, build_mats, je_run, erledigt, lager,
-                  ofen=None, runden=12):
+                  ofen=None, runden=12, regel=None):
     """Welche Runs muss der Plan NACHZIEHEN? (emm645)
 
     DAS LOCH, DAS DEN NUTZER MONATE GEKOSTET HAT: die geplante Run-Zahl
@@ -3682,7 +4788,7 @@ def nachlauf_runs(build_runs, build_mats, je_run, erledigt, lager,
         kommen als negativ Erledigtes dazu, damit es EINE Stelle bleibt.
         """
         _erl2 = {_t: _erl.get(_t, 0) - int(zusatz.get(_t, 0)) for _t in _br}
-        return offener_bedarf(_br, build_mats, _erl2)
+        return offener_bedarf(_br, build_mats, _erl2, regel)
 
     for _ in range(max(1, int(runden))):
         _b = _bedarf(extra)
@@ -3857,7 +4963,7 @@ def start_blocker(mats, build_runs, lager, virt=None):
 
 
 def fehlbedarf_vorschau(build_runs, build_mats, out_qty_map, delivered,
-                        live_stock, im_bestand=None):
+                        live_stock, im_bestand=None, regel=None):
     """Was wird beim Abarbeiten der RESTLICHEN Runs fehlen? (pur, testbar)
 
     NUTZER-VORFAELLE (Sitzung 8): 290 Ferrofluid, 805 Ferrogel, dann Hexite
@@ -3880,7 +4986,7 @@ def fehlbedarf_vorschau(build_runs, build_mats, out_qty_map, delivered,
 
     Rueckgabe: [(type_id, fehlt, rest_bedarf, da, rest_produktion)],
     absteigend nach Fehlmenge; leer = alles deckt sich."""
-    rem, need = restbedarf_map(build_runs, build_mats, delivered)
+    rem, need = restbedarf_map(build_runs, build_mats, delivered, regel)
     # ZWEI ERLEDIGT-BEGRIFFE (Nutzer 30.09.2026: "kann man die Nebenwirkung
     # verhindern?"). `delivered` (inkl. Hand-Haken) sagt, welche Runs ihre
     # ZUTATEN schon verbraucht haben. Ob ihr ERZEUGNIS schon im Bestand
@@ -4002,7 +5108,102 @@ def rest_und_budget(runs, budget):
     return r - weg, b - weg
 
 
-def budget_eigene_zuerst(zeilen, budget, eigene_lauf):
+def lauf_jobs_je_zeile(zeilen, jobs):
+    """JEDER LAUFENDE JOB MARKIERT GENAU EINE RUNPLANER-ZEILE (emm1307).
+
+    Nutzer 08.12.2026 mit Bild: "warum ist ESI getrackt mit gruenem hacken
+    von ESI gesetzt, aber gruener Dot fehlt?". NACHGESTELLT an seinem Plan
+    (Datenkopie): zehn abholbereite Jobs a 10 Runs bei Leziris Gotflow
+    setzten den Haken "DONE per ESI" auf DREI Zeilen (Runde 1, 2 und 3,
+    jede 10 x 10), den gruenen Punkt bekam nur Runde 1. Grund: die Marke
+    pruefte jede Zeile fuer sich gegen ALLE Jobs des Charakters, das
+    Erledigt-Budget vergibt jeden Run aber nur einmal.
+
+    `zeilen` = [(schluessel, tid, plan_runs, charakter_name, teile)] in der
+    Reihenfolge des Baums; `teile` = die Runs je Job dieser Zeile (dieselbe
+    Aufteilung wie die Blaupausen-Anzeige, `_bp_teile`). `jobs` = {tid:
+    [Job, ...]} (wie `_bd_active_jobs_map`: "char", "runs", "status").
+    Jobs ohne Charakter markieren nichts (wie bisher).
+    Vergeben wird in drei Durchgaengen, jeder Job hoechstens einmal, die
+    Zeilen immer in der Reihenfolge des Baums (Runde 1 vor Runde 2):
+      1. Jobs, deren Run-Zahl zu einem Teil der Zeile passt (10 Jobs a 10
+         -> die erste 10x10-Zeile; 5 Jobs -> dieselbe Zeile, angefangen);
+      2. anders geschnitten, aber dieselbe Bestellung: die Summe der
+         uebrigen Jobs ist genau der Rest der Zeile;
+      3. was dann noch uebrig ist, der Reihe nach an Zeilen, die noch
+         nicht voll sind.
+    Rein. -> {schluessel: [Jobs]} (nur Zeilen, die Jobs bekommen)."""
+    def _r(j):
+        try:
+            return max(0, int(j.get("runs") or 0))
+        except (TypeError, ValueError):
+            return 0
+    pool = {}
+    for tid, js in (jobs or {}).items():
+        for j in (js or []):
+            if not j.get("char"):
+                continue
+            try:
+                pool.setdefault((int(tid), str(j["char"])), []).append(j)
+            except (TypeError, ValueError):
+                continue
+    aus = {}
+
+    def _offen(sk, runs):
+        return max(0, int(runs or 0)) - sum(_r(j) for j in aus.get(sk, ()))
+    # KEIN VORRANG FUER "DIE ZEILE, DIE GANZ PASST" (gemessen 08.12.2026 an
+    # seinem Plan: mit 5 Jobs a 10 nahm sich die 3x10-Zeile der VIERTEN Runde
+    # drei davon, Runde 1 den Rest - niemand startet Runde 4 vor Runde 1).
+    for sk, tid, runs, cname, teile in zeilen:           # 1. passende Teile
+        p = pool.get((int(tid), str(cname)))
+        if not p:
+            continue
+        soll = [int(x) for x in (teile or ()) if int(x or 0) > 0]
+        for j in list(p):
+            if _r(j) in soll:
+                soll.remove(_r(j))
+                aus.setdefault(sk, []).append(j)
+                p.remove(j)
+    for sk, tid, runs, cname, teile in zeilen:           # 2. gleiche Summe
+        p = pool.get((int(tid), str(cname)))
+        if p and _offen(sk, runs) > 0 \
+                and sum(_r(j) for j in p) == _offen(sk, runs):
+            aus.setdefault(sk, []).extend(p)
+            del p[:]
+    for sk, tid, runs, cname, teile in zeilen:           # 3. der Rest
+        p = pool.get((int(tid), str(cname)))
+        while p and _offen(sk, runs) > 0:
+            aus.setdefault(sk, []).append(p.pop(0))
+    return aus
+
+
+def haken_ungedeckt(zeilen, haken_schluessel, gehakt, gedeckt):
+    """Bei welchen Items gibt es eine ABGEHAKTE Zeile, die ESI NICHT ganz
+    deckt? (emm1307, Nutzer 08.12.2026 mit Bild: "das sieht mir mehr wie
+    eine Warnung aus bei ESI Done" - die Warnung "ESI does not confirm
+    this" stand auch auf Zeilen mit gruenem Punkt.)
+
+    Die Haken-Warnung gilt je ITEM ("du hast n abgehakt, ESI sieht m"); an
+    welcher Zeile sie steht, entschied bisher nur der Haken. Sie gehoert an
+    die abgehakte Zeile, der die Deckung FEHLT - nicht an eine, die ESI
+    gerade bestaetigt hat. Nur wenn es keine solche Zeile gibt, bleibt sie
+    wie bisher an der ersten abgehakten (die Differenz muss sichtbar
+    bleiben, emm747).
+
+    `zeilen` = [(schluessel, tid, plan_runs, charakter)] und
+    `haken_schluessel` = [Haken-Schluessel je Zeile] in DERSELBEN
+    Reihenfolge, `gehakt` = Menge der gesetzten Haken, `gedeckt` =
+    {schluessel: gedeckte Runs} aus `budget_eigene_zuerst`.
+    Rein. -> Menge der tids."""
+    aus = set()
+    for (sk, tid, runs, _cn), hk in zip(zeilen or (), haken_schluessel or ()):
+        if hk in (gehakt or ()) and \
+                int((gedeckt or {}).get(sk, 0) or 0) < max(0, int(runs or 0)):
+            aus.add(int(tid))
+    return aus
+
+
+def budget_eigene_zuerst(zeilen, budget, eigene_lauf, zuerst=None):
     """Erledigt-Budget auf die Runplaner-Zeilen verteilen - LAUFENDE JOBS
     ZUERST BEI DEM CHARAKTER, DER SIE FAEHRT.
 
@@ -4019,17 +5220,34 @@ def budget_eigene_zuerst(zeilen, budget, eigene_lauf):
     Runde 1: jeder Charakter bekommt seine EIGENEN laufenden Runs.
     Runde 2: der Rest (geliefert, ohne Charakter) der Reihe nach wie bisher.
     Die Summe bleibt exakt wie vorher - es wird nur anders zugeteilt.
+
+    `zuerst` (emm1307) = {schluessel: Runs der Jobs, die GENAU DIESE Zeile
+    markieren} aus `lauf_jobs_je_zeile`. Diese Zeilen nehmen sich ihre
+    eigenen laufenden Runs VOR Runde 1 (Runde 0) - sonst traegt eine Zeile
+    den gruenen Haken "DONE per ESI" und eine ANDERE Zeile desselben
+    Charakters den Punkt. Ohne `zuerst` rechnet die Funktion wie bisher.
     """
     rest = {int(t): max(0, int(v or 0)) for t, v in (budget or {}).items()}
     eigen = {int(t): {str(c): max(0, int(r or 0)) for c, r in (m or {}).items()}
              for t, m in (eigene_lauf or {}).items()}
     gedeckt = {}
+    if zuerst:
+        for sk, tid, runs, cname in zeilen:
+            tid = int(tid)
+            eig0 = eigen.get(tid, {}).get(str(cname), 0)
+            take = min(max(0, int(zuerst.get(sk, 0) or 0)), eig0,
+                       max(0, int(runs or 0)), rest.get(tid, 0))
+            if take > 0:
+                gedeckt[sk] = take
+                rest[tid] -= take
+                eigen[tid][str(cname)] = eig0 - take
     for sk, tid, runs, cname in zeilen:
         tid = int(tid)
         own = eigen.get(tid, {}).get(str(cname), 0)
-        take = min(own, max(0, int(runs or 0)), rest.get(tid, 0))
+        take = min(own, max(0, int(runs or 0)) - gedeckt.get(sk, 0),
+                   rest.get(tid, 0))
         if take > 0:
-            gedeckt[sk] = take
+            gedeckt[sk] = gedeckt.get(sk, 0) + take
             rest[tid] -= take
             eigen[tid][str(cname)] = own - take
     for sk, tid, runs, _cname in zeilen:
@@ -4193,6 +5411,1196 @@ def eigene_kopie_lage(noetig, user_runs, esi_runs, esi_kopien=None):
     if hab >= 1:
         kop = min(kop, hab)
     return {"copies": max(1, kop), "runs": je}
+
+
+def bau_offen(rest_lots):
+    """Was von den gebauten Stueck noch UNVERKAUFT ist, je Item und Plan
+    (emm1272) -> {(type_id, plan_id): Stueck}. `rest_lots` = was
+    `market.realized_trades(..., bau=bau_lots(.., mit_plan=True),
+    bau_rest=...)` uebrig laesst."""
+    aus = {}
+    for tid, lots in (rest_lots or {}).items():
+        for l in lots or []:
+            try:
+                key = (int(tid), str(l[3]))
+                aus[key] = aus.get(key, 0) + int(l[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+    return aus
+
+
+def bau_offen_mit_zeitlosen(rest_lots, eintraege):
+    """`bau_offen`, dazu die Eintraege OHNE Zeitstempel mit ihrer vollen
+    Menge (emm1331): `bau_lots` laesst sie weg (ohne Zeit laesst sich nicht
+    sagen, ob ein Verkauf davor oder danach lag) - also laesst sich auch
+    nicht sagen, dass sie verkauft sind. Sie bleiben, wie sie vor emm1331
+    im Portfolio zaehlten. Rein."""
+    aus = bau_offen(rest_lots)
+    for e in eintraege or []:
+        try:
+            if float(e.get("ts") or 0.0) > 0:
+                continue
+            key = (int(e.get("type_id") or 0),
+                   str(e.get("los") or e.get("plan_id")))
+            aus[key] = aus.get(key, 0) + int(e.get("qty") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return aus
+
+
+def bau_lots(eintraege, mit_plan=False):
+    """Die gespeicherten Baukosten (store.bau_kostenbasis_alle) als Lots fuer
+    die Gewinn-Rechnung (emm1269) -> {type_id: [[ts, menge, kosten_je_stueck],
+    ...]}, je Item nach Zeit geordnet. Eintraege ohne Menge, Kosten oder
+    Zeitstempel zaehlen nicht (ohne Zeit liesse sich nicht sagen, ob ein
+    Verkauf davor oder danach lag)."""
+    aus = {}
+    for e in eintraege or []:
+        try:
+            tid, qty = int(e.get("type_id") or 0), int(e.get("qty") or 0)
+            cost = float(e.get("cost_unit") or 0.0)
+            ts = float(e.get("ts") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if tid <= 0 or qty <= 0 or cost <= 0 or ts <= 0:
+            continue
+        # (emm1272) `mit_plan`: die Plan-Kennung haengt hinten an - nur so
+        # laesst sich nach der Gewinn-Rechnung sagen, WELCHER Plan noch
+        # unverkaufte Stueck hat (`bau_offen`).
+        # (emm1282) ein FRUEHERER Durchgang desselben Plans hat seinen
+        # eigenen Schluessel (`los`) - sonst liefen zwei Durchgaenge beim
+        # Zaehlen der unverkauften Stueck zusammen.
+        aus.setdefault(tid, []).append(
+            [ts, qty, cost]
+            + ([str(e.get("los") or e.get("plan_id"))] if mit_plan else []))
+    for _l in aus.values():
+        _l.sort(key=lambda l: l[:3])
+    return aus
+
+
+def bau_eintraege_aus_plaenen(plaene, kosten_fn):
+    """Baukosten-Eintraege VON SELBST aus den erledigten Plaenen (emm1271)
+    -> Eintraege wie `store.bau_kostenbasis_alle`.
+
+    Nutzer 05.12.2026: "kann profits die Baukosten nicht selber nachschauen
+    im Bauplan? selbst wenn er 'done' oder Im Archiv liegt" und "mach was
+    einfacher, benutzerfreundlich mehr automatisierung hat. lieber einmal
+    nichts zaehlen als Minuszahlen zu haben die nicht stimmten".
+      * `plaene` = die Plaene der Liste UND des Archivs.
+      * Es zaehlt nur ein ERLEDIGTER Plan ("Done") - ab seinem Done-Zeitpunkt.
+      * `kosten_fn(plan)` -> [(type_id, menge, kosten_je_stueck)] oder leer;
+        sie liefert FESTE Kosten (eingefrorener Plan). Ohne Kosten zaehlt
+        der Plan nicht - lieber nichts als eine Schaetzung.
+      * (emm1275, Nutzer: "Archivierte nicht gefrorene Plaene zaehlen auch,
+        Archiviert ist abgeschlossen") fuer einen ARCHIVIERTEN Plan ohne
+        feste Kosten darf `kosten_fn` einmal geschaetzte, gemerkte Kosten
+        liefern - als viertes Feld `True`; der Eintrag traegt dann
+        "geschaetzt".
+      * Ein Einzelplan, der zu einem Buendel gehoert (`quellen`), zaehlt
+        nicht selbst: gebaut hat ihn das Buendel (sonst doppelt)."""
+    plaene = [p for p in (plaene or []) if isinstance(p, dict)]
+    mitglieder = {str(q) for p in plaene for q in (p.get("quellen") or [])}
+    aus = []
+    for p in plaene:
+        pid = p.get("id")
+        if pid is None:
+            continue
+        if not p.get("done_manual"):           # emm1271: nur erledigte Plaene
+            continue
+        if str(pid) in mitglieder:             # emm1271: das Buendel zaehlt
+            continue
+        if p.get("handel_aus"):                # emm1272: vom Nutzer abgewaehlt
+            continue
+        try:
+            ts = float(p.get("done_ts") or p.get("archiviert_ts") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts <= 0:
+            continue
+        name = str(p.get("label") or p.get("item_name") or "?")
+        # (emm1272) wann das Material gekauft war (Einfrieren): eine Order,
+        # die AELTER ist, kann nichts aus diesem Plan verkaufen.
+        try:
+            start = float((p.get("frozen") or {}).get("ts") or 0.0)
+        except (AttributeError, TypeError, ValueError):
+            start = 0.0
+        # (emm1283, Befund der Durchsicht) "DONE" VOR DEM JETZIGEN EINFRIEREN:
+        # der Plan wurde nach seinem Done neu eingefroren, aber nicht wieder
+        # als erledigt gemeldet. Ob das ein zweiter Bau ist, weiss hier
+        # niemand - der Eintrag traegt nur die Marke; `bau_ohne_unfertige`
+        # entscheidet (emm1282 zaehlte ihn sofort ab dem Einfrieren: wer
+        # einen erledigten Plan nur auftaute und wieder einfror, bekam einen
+        # zweiten Bau, den es nie gab).
+        _vor1283 = bool(start > ts)
+        for zeile in (kosten_fn(p) or []):
+            try:
+                tid, qty, cost = int(zeile[0]), int(zeile[1]), float(zeile[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if tid <= 0 or qty <= 0 or cost <= 0:
+                continue
+            aus.append({"type_id": tid, "plan_id": str(pid), "plan_name": name,
+                        "name": "", "qty": qty, "cost_unit": cost,
+                        "sell_unit": 0.0, "in_liste": False, "ts": ts,
+                        "frozen": True, "auto": True, "start_ts": start,
+                        "geschaetzt": bool(len(zeile) > 3 and zeile[3]),
+                        "done_vor_einfrieren": _vor1283})
+    return aus
+
+
+def plaene_ohne_schloss_vor_schloss(settings):
+    """[{vorn_id, hinten_id, vorn, hinten, n}] - offene Plaene OHNE
+    Schloss, die in der Bau-Folge VOR einem Plan MIT Schloss stehen und
+    mindestens ein Material mit ihm teilen (emm1357). Rein.
+
+    GEMESSEN am 11.12.2026 (`sim1357.py`, echte
+    `_reservierungen_anwenden`): tragen beide Plaene ein Schloss, kauft
+    immer der hintere die Luecke. Steht aber ein Plan ohne Schloss weiter
+    VORN, sehen BEIDE den ganzen Bestand - der vordere, weil Reservierungen
+    von Plaenen hinter ihm fuer ihn nicht zaehlen (Bau-Prioritaet), der
+    hintere, weil der vordere nichts reserviert. Bestand 120, gebraucht
+    100 + 80: gekauft 0, keine Warnung.
+    Die Vorgaben schuetzen davor (neue Plaene haengen hinten an, das
+    Schloss wird beim Speichern eines eingefrorenen Plans angeboten); die
+    Lage entsteht nur, wenn jemand die Karten selbst so anordnet. Genau
+    dann fragt MoMa nach (`_plan_reihenfolge_merken`).
+
+    Bedarf des vorderen Plans = seine `reserve_map` (entsteht beim
+    Speichern, auch ohne Schloss), Anspruch des hinteren =
+    `plan_anspruch_mitlaufend`. `n` = gemeinsame Material-Arten."""
+    s = settings or {}
+    rang = MainWindowHelpers.plan_rang(s)
+    offen = [p for p in (s.get("bau_saved_plans") or [])
+             if str(p.get("id")) in rang]
+    offen.sort(key=lambda p: rang[str(p.get("id"))])
+
+    def _ids(d):
+        aus = set()
+        for _k, _v in (d or {}).items():
+            try:
+                if int(_v or 0) > 0:
+                    aus.add(int(_k))
+            except (TypeError, ValueError):
+                continue
+        return aus
+
+    def _name(p):
+        return str(p.get("label") or p.get("item_name") or "?")
+    aus = []
+    for _i, vorn in enumerate(offen):
+        if vorn.get("reserve"):
+            continue
+        bedarf = _ids(vorn.get("reserve_map"))
+        if not bedarf:
+            continue
+        for hinten in offen[_i + 1:]:
+            if not hinten.get("reserve"):
+                continue
+            gem = bedarf & _ids(
+                MainWindowHelpers.plan_anspruch_mitlaufend(hinten))
+            if gem:
+                aus.append({"vorn_id": vorn.get("id"),
+                            "hinten_id": hinten.get("id"),
+                            "vorn": _name(vorn), "hinten": _name(hinten),
+                            "n": len(gem)})
+    return aus
+
+
+def plaene_mit_geteiltem_ende(plans, gebunden=()):
+    """Kennungen der Plaene, deren Endprodukt auch ein ANDERER Plan BAUT
+    (emm1342) - nur dort zaehlen dieselben ESI-Jobs fuer mehrere Balken.
+
+    Ein Plan mit mehreren Endprodukten zaehlt mit JEDEM Ende, das er baut;
+    was er nur KAUFT (`enden_gekauft`), bekommt nie einen Job. Mitglieder
+    eines Buendels (`gebunden`) zaehlen nicht als eigener Plan - sonst
+    teilte jedes Buendel mit seinen eigenen Mitgliedern. Rein."""
+    from ..industry import BUENDEL_ID
+    gebunden = set(gebunden or ())
+    je = {}
+    for _p in plans or []:
+        if not isinstance(_p, dict) or _p.get("id") in gebunden:
+            continue
+        _tid = _p.get("type_id")
+        if not _tid:
+            continue
+        _enden = set()
+        if _tid == BUENDEL_ID:
+            _gek = set()
+            for _g in (_p.get("enden_gekauft") or []):
+                try:
+                    _gek.add(int(_g))
+                except (TypeError, ValueError):
+                    continue
+            for _e in (_p.get("enden") or []):
+                try:
+                    _enden.add(int(_e[0]))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            _enden = _enden - _gek
+        else:
+            _enden = {_tid}
+        for _t in _enden:
+            je.setdefault(_t, []).append(_p.get("id"))
+    return {_i for _ids in je.values() if len(_ids) > 1 for _i in _ids}
+
+
+def plan_zaehlt_seit(p, seit_plan):
+    """Ab wann zaehlen abgelieferte Jobs fuer die Karte dieses Plans?
+    -> (fruehester Beginn, {Endprodukt: Beginn}) (emm1341).
+
+    Ein gewoehnlicher Plan zaehlt ab seinem Anlegen (`seit_plan`, die
+    Kennung ist ein ms-Zeitstempel). Ein ZUSAMMENGEFUEHRTER Plan traegt
+    seine Quell-Plaene in `merge_von` (auch geschachtelt): je Endprodukt
+    gilt der Beginn des AELTESTEN Quell-Plans, der es baute - nicht der
+    frueheste ueberhaupt, sonst zaehlte ein Ende Lieferungen aus einer
+    Zeit, in der sein Plan noch nicht bestand. Ein Quell-Plan, der
+    juenger ist als der Plan selbst, aendert nichts. Rein."""
+    try:
+        seit_plan = float(seit_plan or 0.0)
+    except (TypeError, ValueError):
+        seit_plan = 0.0
+    je = {}
+
+    def _lauf(q):
+        for _m in ((q or {}).get("merge_von") or []):
+            if not isinstance(_m, dict):
+                continue
+            try:
+                _s = float(_m.get("id") or 0) / 1000.0
+            except (TypeError, ValueError):
+                _s = 0.0
+            if _s > 0:
+                _enden = ([_e[0] for _e in (_m.get("enden") or [])
+                           if isinstance(_e, (list, tuple)) and _e]
+                          or [_m.get("type_id")])
+                for _t in _enden:
+                    try:
+                        _t = int(_t)
+                    except (TypeError, ValueError):
+                        continue
+                    if _t > 0:              # das Buendel selbst ist kein Ende
+                        je[_t] = min(je.get(_t, _s), _s)
+            _lauf(_m)
+    _lauf(p)
+    je = {_t: _s for _t, _s in je.items() if _s < seit_plan}
+    return min([seit_plan] + list(je.values())), je
+
+
+def gebaut_je_ende(jobs, enden, seit, stueck_je_run=None, seit_je_ende=None,
+                   fremd=None, plan_id=None, seit_sonst=None):
+    """Was wurde von den ENDPRODUKTEN eines Plans seit `seit` abgeliefert?
+    (emm1284) -> ({type_id: Stueck}, [(Zeitpunkt, type_id, Stueck)] nach
+    Zeit). `jobs` = abgelieferte ESI-Jobs (Charaktere und Corp), `enden` =
+    die Endprodukte, `stueck_je_run(type_id)` = Stueck je Run laut Rezept.
+    EINE Zaehlung fuer den Fortschrittsbalken der Plan-Karte (seit dem
+    Anlegen des Plans) und fuer "zweiter Bau fertig" (seit dem jetzigen
+    Einfrieren) - nur das `seit` ist verschieden (Arbeitsregel 9). Ein Job
+    ohne lesbares Lieferdatum zaehlt nicht. Rein."""
+    import datetime as _dt
+    je, lief = {}, []
+    # (emm1345, Befund der Gegenpruefung) `seit_sonst`: der Beginn fuer
+    # Enden, die NICHT in `seit_je_ende` stehen. Die Karte eines
+    # zusammengefuehrten Plans gab hier den FRUEHESTEN Quell-Plan mit -
+    # ein spaeter dazugenommenes Ende zaehlte damit Lieferungen aus einer
+    # Zeit, in der es den Plan noch nicht gab. Jetzt: ab dem Plan selbst.
+    if seit_sonst is not None:
+        seit = seit_sonst
+    for j in jobs or []:
+        pt = j.get("product_type_id")
+        if pt not in enden:
+            continue
+        try:
+            ts = _dt.datetime.fromisoformat(
+                (j.get("end_date") or "").replace("Z", "+00:00")).timestamp()
+        except Exception:
+            continue
+        # (emm1341) `seit_je_ende` {type_id: Beginn}: ein Ende eines
+        # zusammengefuehrten Plans zaehlt ab SEINEM Quell-Plan.
+        if ts < (seit_je_ende or {}).get(pt, seit):
+            continue
+        # (emm1343, Nutzer 10.12.2026 zu "dieselben Jobs zaehlen fuer
+        # beide Balken": "kann man das nicht beheben?") `fremd` =
+        # {job_id: plan_id} aus der Zuordnungs-Tabelle: ein Job, der
+        # nachweislich einem ANDEREN Plan gehoert (oder laut Nutzer
+        # keinem), zaehlt hier nicht - DIESELBE Regel wie in
+        # `plan_fortschritt_runs`. Ein Job ohne Eintrag zaehlt wie bisher
+        # fuer jeden Plan, der das Endprodukt baut (dann steht "shared").
+        _jid1343 = j.get("job_id")
+        if fremd and _jid1343 is not None:
+            try:
+                _geh1343 = fremd.get(int(_jid1343))
+            except (TypeError, ValueError):
+                _geh1343 = None
+            if _geh1343 is not None and str(_geh1343) != str(plan_id):
+                continue
+        try:
+            pq = (stueck_je_run(pt) if stueck_je_run else 1) or 1
+        except Exception:
+            pq = 1
+        stk = (j.get("runs") or 0) * pq
+        je[int(pt)] = je.get(int(pt), 0) + stk
+        lief.append((ts, int(pt), stk))
+    lief.sort()
+    return je, lief
+
+
+def zweiter_bau_fertig(lieferungen, soll):
+    """WANN war alles gebaut? (emm1284) `lieferungen` = [(Zeitpunkt,
+    type_id, Stueck)] seit dem jetzigen Einfrieren (`gebaut_je_ende`),
+    `soll` = {type_id: Stueck} der Endprodukte. -> der Zeitpunkt der
+    Lieferung, mit der JEDES Ende seine Menge erreicht hat, sonst None
+    (auch wenn nur EIN Ende fehlt - lieber nichts zaehlen). Rein."""
+    rest = {}
+    for k, v in (soll or {}).items():
+        try:
+            if int(v) > 0:
+                rest[int(k)] = int(v)
+        except (TypeError, ValueError):
+            return None
+    if not rest:
+        return None
+    for ts, tid, stk in sorted(lieferungen or []):
+        if tid in rest:
+            rest[tid] -= stk
+            if rest[tid] <= 0:
+                del rest[tid]
+            if not rest:
+                return ts
+    return None
+
+
+def bau_runde_zeitpunkt(eintraege, gemerkt):
+    """EIN DURCHGANG BEHAELT SEINEN ERSTEN DONE-ZEITPUNKT (emm1285).
+    Nutzer 06.12.2026: "ich habe T1 Battlecruiser plan aus Archiv geholt
+    reopen gedrueckt und wieder done". Das neue Done setzt `done_ts` auf
+    JETZT - und weil die Gewinn-Rechnung nur Verkaeufe NACH dem Zeitpunkt
+    eines Lots zaehlt, fielen alle bisherigen Verkaeufe dieses Plans aus
+    Profits (gemessen an der Kopie: 24'712'181'394 -> 24'561'768'327 ISK,
+    168 Trades weniger). Der gemerkte Durchgang (gleicher Plan, gleiches
+    Einfrieren, gleiches Item) kennt den FRUEHEREN Zeitpunkt - der gilt.
+    Betrifft nur erledigte Plaene mit festen Kosten; ein anderes Einfrieren
+    ist ein anderer Durchgang und bleibt unberuehrt. Die Eintraege werden
+    nicht veraendert (Kopie). Rein."""
+    alt = {}
+    for g in gemerkt or []:
+        try:
+            alt[(str(g["plan_id"]), float(g["runde"]), int(g["type_id"]))] = \
+                float(g.get("ts") or 0.0)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    aus = []
+    for e in eintraege or []:
+        if isinstance(e, dict) and e.get("auto") and not e.get("geschaetzt"):
+            try:
+                k1285 = (str(e.get("plan_id")), float(e.get("start_ts") or 0.0),
+                         int(e.get("type_id") or 0))
+                ts1285 = float(e.get("ts") or 0.0)
+            except (TypeError, ValueError):
+                aus.append(e)
+                continue
+            a1285 = alt.get(k1285, 0.0)
+            if k1285[1] > 0 and 0 < a1285 < ts1285:
+                e = dict(e, ts=a1285)
+        aus.append(e)
+    return aus
+
+
+# ---- WO LIEGT ES? (emm1290) ------------------------------------------------
+# Nutzer 06.12.2026: "ich moechte im Portfolio sehen WO eine neue Column
+# damit ich sehe auf welcher station meine Items liegen. Ebenso in Orders
+# running out karte".
+def sell_order_merken(ziel, order):
+    """EINE offene Order in `ziel` = {type_id: {ort_id: [Stueck, Wert]}}
+    eintragen (Wert = Preis x Restmenge, daraus der eigene Order-Preis) -
+    nur SELL-Orders mit Restmenge (emm1291, Nutzer 06.12.2026: "Lass uns im
+    Portfolio alle Items anzeigen auch die die im Markt sind ... Dann kann
+    man naemlich die margin schon sehen"). Stueck in einer Sell-Order zaehlen
+    bei EVE nicht zum Inventar; ohne diese Zahl kennt das Portfolio sie mit
+    Inventar-Import gar nicht. Buy-Orders, Orders ohne Item und unlesbare
+    Eintraege werden uebergangen - die Funktion wirft nie (sie laeuft in
+    den Order-Schleifen beider Abrufwege). Ein fehlender Ort ist 0. Rein."""
+    try:
+        if order.get("is_buy_order"):
+            return
+        _tid = int(order.get("type_id") or 0)
+        _rest = int(order.get("volume_remain") or 0)
+        _ort = int(order.get("location_id") or 0)
+        _preis = float(order.get("price") or 0.0)
+    except (AttributeError, TypeError, ValueError):
+        return
+    if _tid <= 0 or _rest <= 0:
+        return
+    _d = ziel.setdefault(_tid, {})
+    _alt = _d.get(_ort) or [0, 0.0]
+    _d[_ort] = [_alt[0] + _rest, _alt[1] + _preis * _rest]
+
+
+def markt_stueck(sell_menge_je_char, cid=None):
+    """({type_id: Stueck}, {type_id: [(ort_id, Stueck)]}, {ort_id: [char_id]},
+    {type_id: eigener Order-Preis}) der Stueck in offenen Sell-Orders
+    (emm1291). `sell_menge_je_char` = {char_id: {type_id: {ort_id: [Stueck,
+    Wert]}}} (aus `sell_order_merken`; eine blosse Stueckzahl statt des
+    Paares gilt als "Preis unbekannt"); `cid` = nur dieser Charakter, None =
+    alle. Der Ort mit den meisten Stueck zuerst (wie `bestand_orte_je_item`).
+    Der Order-Preis ist der mit den Stueck gewichtete Schnitt ueber die
+    Orders MIT Preis - ohne Preis steht das Item dort nicht. Rein."""
+    mengen, orte, chars, wert = {}, {}, {}, {}
+    for _c, _teil in (sell_menge_je_char or {}).items():
+        if cid is not None and str(_c) != str(cid):
+            continue
+        for _tid, _je_ort in (_teil or {}).items():
+            for _ort, _v in (_je_ort or {}).items():
+                if isinstance(_v, (list, tuple)):
+                    _q, _w = (_v[0] or 0), float(_v[1] or 0.0)
+                else:
+                    _q, _w = (_v or 0), 0.0
+                if _q <= 0:
+                    continue
+                mengen[_tid] = mengen.get(_tid, 0) + _q
+                _d = orte.setdefault(_tid, {})
+                _d[_ort] = _d.get(_ort, 0) + _q
+                if _c not in chars.setdefault(_ort, []):
+                    chars[_ort].append(_c)
+                if _w > 0:
+                    _pw = wert.setdefault(_tid, [0.0, 0])
+                    _pw[0] += _w
+                    _pw[1] += _q
+    return (mengen,
+            {_tid: sorted(_d.items(), key=lambda _kv: (-_kv[1], _kv[0]))
+             for _tid, _d in orte.items()},
+            chars,
+            {_tid: _pw[0] / _pw[1] for _tid, _pw in wert.items() if _pw[1] > 0})
+
+
+def markt_marge(order_preis, einkauf, steuer, broker, fracht=0.0):
+    """Marge in % EINER EIGENEN SELL-ORDER (emm1291): was bleibt, wenn sie
+    zu IHREM Preis verkauft - nach Sales Tax und Broker Fee (Anteile 0..1),
+    gegen Einkauf plus Fracht je Stueck. Dieselbe Formel wie die Marge der
+    Portfolio-Zeile, nur mit dem eigenen Order-Preis statt des Hub-Preises:
+    eine Order in 4-HWWF gegen den Jita-Preis zu messen, zeigte ein Minus,
+    das es nicht gibt (gemessen 06.12.2026: 265 von 348 Marktzeilen im Minus
+    gegen den Scan-Preis, 27 gegen den eigenen). None ohne Order-Preis oder
+    ohne Einkaufspreis. Rein."""
+    try:
+        _p = float(order_preis or 0.0)
+        _e = float(einkauf or 0.0)
+        _b = _e + float(fracht or 0.0)
+        ant = 1.0 - float(steuer or 0.0) - float(broker or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if _p <= 0 or _e <= 0 or _b <= 0:
+        return None
+    return (_p * ant - _b) / _b * 100.0
+
+
+def order_preis_vorschlag(einkauf, steuer, broker, fracht=0.0, ziel_pct=0.0,
+                          relist=None):
+    """Zwei Preise fuer eine EIGENE SELL-ORDER, die im Minus steht (emm1294,
+    Nutzer 06.12.2026: "eine einfache loesung um die mal eben zu modifizieren
+    auf unseren angegebenen gewinn margin oder break even"):
+    -> (Preis fuer die Ziel-Marge, Break-even-Preis).
+
+    Die Umkehrung von `markt_marge` - dieselbe Basis (Einkauf plus Fracht je
+    Stueck) und dieselben Gebuehren (Sales Tax + Broker Fee als Anteile):
+    zu diesem Preis zeigt die Portfolio-Zeile danach mindestens `ziel_pct`
+    bzw. mindestens 0 %. Gerechnet wird mit `min_gewinn_preis` (EINE Formel,
+    die des Knopfs "Min profit" im Order update), also AUFgerundet auf einen
+    gueltigen EVE-Preis - nie knapp darunter. Die Gebuehr fuer das AENDERN
+    der Order (Relist) steckt seit emm1347 IM Preis, wenn `relist`
+    mitkommt (alter Preis, Stueck, Broker Fee in Prozent, Advanced Broker
+    Relations); ohne `relist` wie bisher ohne sie.
+    (None, None) ohne Einkaufspreis. Rein."""
+    try:
+        _e = float(einkauf or 0.0)
+        _basis = _e + float(fracht or 0.0)
+        _g = float(steuer or 0.0) + float(broker or 0.0)
+        _z = max(0.0, float(ziel_pct or 0.0))
+    except (TypeError, ValueError):
+        return None, None
+    if _e <= 0 or _basis <= 0:
+        return None, None
+
+    def _preis1347(_zz):
+        # (emm1347, Nutzer 10.12.2026, Durchsicht "nur gewarnt statt
+        # gerechnet": "ich finde alles gut sollten wir fixen") DIE
+        # RELIST-GEBUEHR STECKT IM PREIS. `relist` = (alter Preis, Stueck
+        # der Order, Broker Fee in PROZENT, Advanced Broker Relations).
+        # Vorher nannte die Meldung die Gebuehr nur ("it is not included
+        # in this price") - wer den Preis einsetzte, lag um genau sie
+        # unter seiner Ziel-Marge. Die Gebuehr haengt selbst vom neuen
+        # Preis ab (`config.relist_gebuehr`), also wird nachgezogen, bis
+        # der Preis steht; er steigt dabei nur und nur um wenige Ticks.
+        _p = MainWindowHelpers.min_gewinn_preis(_basis, _g, _zz)
+        if not relist or not _p:
+            return _p
+        try:
+            _alt = float(relist[0] or 0.0)
+            _stk = int(relist[1] or 0)
+            _bpct = float(relist[2] or 0.0)
+            _adv = int(relist[3] or 0)
+        except (TypeError, ValueError, IndexError):
+            return _p
+        if _stk <= 0:
+            return _p
+        from .. import config as _cfg1347
+        for _i1347 in range(20):
+            _f = _cfg1347.relist_gebuehr(_alt * _stk, _p * _stk,
+                                         _bpct, _adv) / _stk
+            _p2 = MainWindowHelpers.min_gewinn_preis(_basis + _f, _g, _zz)
+            if not _p2 or _p2 <= _p:
+                break
+            _p = _p2
+        return _p
+    return _preis1347(_z), _preis1347(0.0)
+
+
+def bestand_mit_markt(hangar, markt):
+    """Die Zeilen der Portfolio-TABELLE: Hangar-Bestand plus die Stueck in
+    eigenen Sell-Orders (emm1291). `hangar` und `markt` sind Listen von
+    `market.Holding` (beide mit DEMSELBEN Einkaufspreis je Item - der haengt
+    an den Transaktionen, nicht an der Menge). -> (Zeilen, {type_id:
+    (im Hangar, in Sell-Orders)}). Ein Item an beiden Stellen bekommt EINE
+    Zeile mit der Summe; ein Item nur am Markt haengt hinten an. Die
+    Hangar-Zeilen selbst bleiben unveraendert - aus ihnen rechnet das
+    Portfolio weiter seine Kennzahlen (Sell-Orders stehen dort schon unter
+    "In sell orders", sonst zaehlte derselbe Wert doppelt). Rein."""
+    import dataclasses as _dc
+    _m = {}
+    for _h in (markt or []):
+        if int(_h.quantity or 0) > 0:
+            _m[int(_h.type_id)] = _h
+    zeilen, teile = [], {}
+    for _h in (hangar or []):
+        _tid = int(_h.type_id)
+        _qh = int(_h.quantity or 0)
+        _mh = _m.get(_tid)
+        _qm = int(_mh.quantity or 0) if _mh is not None else 0
+        if _qm > 0:
+            ges = _qh + _qm
+            _h = _dc.replace(
+                _h, quantity=ges,
+                profit_total=(float(_h.profit_total or 0.0) / _qh * ges)
+                if _qh else float(_mh.profit_total or 0.0))
+        teile[_tid] = (_qh, _qm)
+        zeilen.append(_h)
+    for _h in (markt or []):
+        _tid = int(_h.type_id)
+        if _tid in teile or _tid not in _m:
+            continue
+        teile[_tid] = (0, int(_h.quantity or 0))
+        zeilen.append(_h)
+    return zeilen, teile
+
+
+def bestand_orte_je_item(ort_by_char, cid=None):
+    """{type_id: [(ort_id, Menge), ...]} - an welchen Orten liegt jedes Item,
+    der Ort mit den meisten Stueck zuerst (bei Gleichstand die kleinere
+    Ort-Nummer). `ort_by_char` = {char_id: {ort_id: {type_id: Menge}}}
+    (`_assets_ort_by_char`); `cid` = nur dieser Charakter, None = alle.
+    Rein."""
+    summe = {}
+    for _c, _orte in (ort_by_char or {}).items():
+        if cid is not None and str(_c) != str(cid):
+            continue
+        for _ort, _teil in (_orte or {}).items():
+            for _tid, _q in (_teil or {}).items():
+                if (_q or 0) <= 0:
+                    continue
+                _d = summe.setdefault(_tid, {})
+                _d[_ort] = _d.get(_ort, 0) + _q
+    return {_tid: sorted(_d.items(), key=lambda _kv: (-_kv[1], _kv[0]))
+            for _tid, _d in summe.items()}
+
+
+def ort_system(name):
+    """Der kurze Name eines Ortes: das SYSTEM. NPC-Stationen heissen
+    "<System> <Planet> [- Moon n] - <Firma>" ("Jita IV - Moon 4 - Caldari
+    Navy Assembly Plant" -> "Jita"), Strukturen "<System> - <Name>"
+    ("KQK1-2 - Workshop" -> "KQK1-2"). Ohne " - " bleibt der Name. Rein."""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    kopf = s.split(" - ")[0].strip()
+    teile = kopf.split(" ")
+    if len(teile) > 1 and teile[-1] and all(_z in "IVX" for _z in teile[-1]):
+        kopf = " ".join(teile[:-1])
+    return kopf or s
+
+
+def ort_anzeige(orte, namen, markt=None, markt_text=""):
+    """Text und Tooltip-Zeilen fuer die Spalte "Location" (emm1290).
+    `orte` = [(ort_id, Menge)] aus `bestand_orte_je_item`, `namen` =
+    {ort_id: Name}. Gezeigt wird der Ort mit den meisten Stueck - eine
+    NPC-Station kurz als System, eine Struktur mit vollem Namen (zwei
+    Strukturen im selben System waeren sonst nicht zu unterscheiden); liegt
+    es an weiteren Orten, haengt " +n" an. Ein noch unbekannter Name steht
+    als "..." da. -> (Text, [Zeile je Ort "Name: Menge"]).
+    (emm1291) `markt` = [(ort_id, Menge)] der Stueck in eigenen Sell-Orders:
+    sie stehen im Tooltip hinter den Hangar-Orten mit dem Zusatz
+    "(`markt_text`)"; liegt nichts im Hangar, nennt der Text den Ort der
+    Order. Rein."""
+    orte = list(orte or [])
+    markt = list(markt or [])
+    if not orte and not markt:
+        return "", []
+    erster = (orte or markt)[0][0]
+    name = (namen or {}).get(erster)
+    try:
+        npc = 0 < int(erster) < 2 ** 31
+    except (TypeError, ValueError):
+        npc = False
+    haupt = (ort_system(name) if npc else str(name)) if name else "\u2026"
+    _n_orte = len({_o for _o, _q in orte} | {_o for _o, _q in markt})
+    text = haupt + (" +%d" % (_n_orte - 1) if _n_orte > 1 else "")
+    zeilen = ["%s: %s" % ((namen or {}).get(_o) or "#%s" % _o,
+                          f"{int(_q):,}".replace(",", "'"))
+              for _o, _q in orte]
+    _zusatz = (" (%s)" % markt_text) if markt_text else ""
+    zeilen += ["%s: %s%s" % ((namen or {}).get(_o) or "#%s" % _o,
+                             f"{int(_q):,}".replace(",", "'"), _zusatz)
+               for _o, _q in markt]
+    return text, zeilen
+
+
+# Nach so vielen Tagen OHNE das Item im Besitz verlaesst es die
+# Eigenbedarf-Liste von selbst (emm1288, Nutzer 06.12.2026: "wenn der
+# Zeitraum zu kurz ist, es kann sein das ein Item sich in einem Contract oder
+# so befinden ... also wenn das Item 3 Monate lang nicht im Besitz auftaucht,
+# kann es eigenstaendig verschwinden").
+EIGEN_ITEM_TAGE = 90
+
+
+def besitz_typen(assets_struct):
+    """Alle Items, die IRGENDEIN Charakter gerade besitzt (emm1288) - Hangar
+    und JEDER Behaelter, auch die im Portfolio ignorierten: "im Besitz" ist
+    hier die Frage, nicht "im Portfolio gezeigt". `assets_struct` =
+    {char_id: {"hangar": {type_id: Menge}, "containers": [{"contents":
+    {type_id: Menge}}]}}. -> Menge der type_ids. Rein."""
+    aus = set()
+    for st in (assets_struct or {}).values():
+        if not isinstance(st, dict):
+            continue
+        for tid, q in (st.get("hangar") or {}).items():
+            if (q or 0) > 0:
+                aus.add(tid)
+        for c in (st.get("containers") or []):
+            for tid, q in ((c or {}).get("contents") or {}).items():
+                if (q or 0) > 0:
+                    aus.add(tid)
+    return aus
+
+
+def eigen_abgelaufen(eintraege, jetzt, tage=EIGEN_ITEM_TAGE):
+    """Welche Eigenbedarf-Items verlassen die Liste von selbst? (emm1288)
+    Ein Item, das seit `tage` Tagen nicht mehr im Besitz gesehen wurde.
+    `eintraege` = `store.item_eigen_alle()`; gezaehlt wird ab dem SPAETEREN
+    von "gemerkt" und "zuletzt gesehen". -> [type_id]. Rein."""
+    aus = []
+    grenze = float(tage) * 86400.0
+    for e in eintraege or []:
+        try:
+            zuletzt = max(float(e.get("ts") or 0.0),
+                          float(e.get("gesehen_ts") or 0.0))
+            tid = int(e.get("type_id") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if tid > 0 and zuletzt > 0 and float(jetzt) - zuletzt > grenze:
+            aus.append(tid)
+    return aus
+
+
+def skill_luecken_je_char(jobs, chars, req_map, fehlen_fn, ist_reaktion,
+                          p2b=None):
+    """Welchem Charakter fehlen fuer Items des Plans die Pflicht-Skills?
+    (emm1287) -> {char_id: {"ok": n, "total": m, "missing": {skill_id:
+    noetige Stufe}}} - nur Charaktere, die in IHREN angehakten Rollen
+    mindestens ein Item nicht fahren duerfen.
+    Nutzer 06.12.2026: "im Plan RD- kann ich den charakter Transport Motor 3
+    nicht finden unter Runplaner Endprodukt. er soll auch endprodukte bauen
+    doch ich sehe nichts" - ihm fehlten die Skills fuer 13 von 16
+    Endprodukten, und nirgends stand das.
+      * Gezaehlt wird je Charakter nur, was seine Rollen betrifft: Endprodukte
+        bei "End" (`can_end`, ohne Angabe wie `can_mfg`), andere Fertigung bei
+        "Comp" (`can_mfg`), Reaktionen bei "React" (`can_react`).
+      * Ohne geladene Skills (leer) steht der Charakter NICHT in der Liste:
+        "wir wissen es nicht" ist nicht "es fehlt" (Regel 1).
+      * Jobs ohne Runs zaehlen nicht.
+    `fehlen_fn(req, skills)` = `industry.skills_fehlen`, `ist_reaktion(a)` =
+    ist die Aktivitaet eine Reaktion, `p2b` = product_to_bp. Rein."""
+    aus = {}
+    if not req_map:
+        return aus
+    for c in chars or []:
+        sk = c.get("all_skills")
+        if not sk:
+            continue
+        von, darf, fehlt = 0, 0, {}
+        for j in jobs or []:
+            try:
+                if int(j.get("runs") or 0) < 1:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if ist_reaktion(j.get("activity")):
+                rolle = bool(c.get("can_react"))
+            elif j.get("is_end"):
+                rolle = bool(c.get("can_end", c.get("can_mfg")))
+            else:
+                rolle = bool(c.get("can_mfg"))
+            if not rolle:
+                continue
+            von += 1
+            bp = j.get("bp_id") or (((p2b or {}).get(j.get("tid")))
+                                    or (None,))[0]
+            req = req_map.get((bp, j.get("activity")))
+            f = fehlen_fn(req, sk) if req else []
+            if not f:
+                darf += 1
+                continue
+            for sid, noetig, _hat in f:
+                fehlt[sid] = max(fehlt.get(sid, 0), int(noetig or 0))
+        if von and darf < von:
+            aus[c["id"]] = {"ok": darf, "total": von, "missing": fehlt}
+    return aus
+
+
+def bau_ohne_unfertige(automatisch, gemerkt):
+    """Die Eintraege der erledigten Plaene OHNE die, deren jetziger Durchgang
+    noch gar nicht als erledigt gemeldet ist (emm1283). Das trifft einen
+    Plan, dessen "Done" VOR seinem jetzigen Einfrieren liegt UND der schon
+    einen gemerkten ANDEREN Durchgang hat: er wurde nach einem fertigen Bau
+    aufgetaut und neu eingefroren. Erst ein neues "Done" macht daraus einen
+    zweiten Bau - sonst zaehlte jedes blosse Auftauen und Einfrieren eines
+    erledigten Plans als weiterer Bau (lieber nichts zaehlen). Ohne
+    gemerkten anderen Durchgang (zum ERSTEN Mal eingefroren, nachdem er
+    schon erledigt war) bleibt der Eintrag wie bisher. Rein."""
+    runden = {}
+    for g in gemerkt or []:
+        try:
+            runden.setdefault(str(g["plan_id"]), set()).add(float(g["runde"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    aus = []
+    for e in automatisch or []:
+        # (emm1283, Befund der unabhaengigen Durchsicht) EINE SCHAETZUNG
+        # NEBEN EINEM GEMERKTEN DURCHGANG: ein erledigter Plan wird
+        # aufgetaut und ohne Einfrieren archiviert - dann lieferte das
+        # Archiv geschaetzte Kosten (emm1275) UND der gemerkte Durchgang
+        # zaehlte: ein Bau als zwei. Die festen Kosten sind die Wahrheit.
+        if (isinstance(e, dict) and e.get("geschaetzt")
+                and runden.get(str(e.get("plan_id")))):
+            continue
+        if isinstance(e, dict) and e.get("done_vor_einfrieren"):
+            try:
+                start = float(e.get("start_ts") or 0.0)
+            except (TypeError, ValueError):
+                start = 0.0
+            if any(r != start for r in runden.get(str(e.get("plan_id")), ())):
+                continue
+        aus.append(e)
+    return aus
+
+
+def bau_plan_staende(plaene):
+    """Wo steht jeder Plan gerade? (emm1282) -> ({plan_id: {"runde", "aus"}},
+    Mitglieder). `runde` = Zeitpunkt des JETZIGEN Einfrierens (0 = nicht
+    eingefroren) - ein Durchgang ist ein Einfrieren. `aus` = vom Nutzer
+    abgewaehlt (`handel_aus`). Mitglieder = Plaene, die ein Buendel baut.
+    Steht ein Plan zweimal da (Liste und Archiv), gilt der erste. Rein."""
+    staende, mitglieder = {}, set()
+    for p in plaene or []:
+        if not isinstance(p, dict) or p.get("id") is None:
+            continue
+        for q in (p.get("quellen") or []):
+            mitglieder.add(str(q))
+        pid = str(p.get("id"))
+        if pid in staende:
+            continue
+        _fz = p.get("frozen")
+        try:
+            runde = float((_fz.get("ts") if isinstance(_fz, dict) else 0) or 0.0)
+        except (TypeError, ValueError):
+            runde = 0.0
+        staende[pid] = {"runde": runde, "aus": bool(p.get("handel_aus"))}
+    return staende, mitglieder
+
+
+def klick_aus_fertigem_durchgang(ts, runde_jetzt, gemerkte_runden):
+    """Gehoert ein "Sell list"-Klick vom Zeitpunkt `ts` zu einem Durchgang,
+    der schon erledigt und gemerkt ist? (emm1282) Nein, wenn er im JETZIGEN
+    Durchgang liegt (nach dem jetzigen Einfrieren). Sonst ja, sobald es einen
+    gemerkten ANDEREN Durchgang gibt, der vor dem Klick eingefroren wurde.
+    Ohne gemerkten Durchgang bleibt der Klick, wie er ist (ein Plan, der
+    mitten im Bau neu eingefroren wurde, ist KEIN neuer Bau). Dieselbe Regel
+    wie `store._klick_aus_fertigem_durchgang` (dort fuer das Schreiben)."""
+    try:
+        _ts, _r = float(ts or 0.0), float(runde_jetzt or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if _r > 0 and _ts >= _r:
+        return False
+    # (emm1283, Befund der unabhaengigen Durchsicht) `gemerkte_runden` =
+    # Paare (Einfrieren, gemerkter Zeitpunkt). Der Klick kann VOR dem
+    # Einfrieren seines Durchgangs liegen (erst geklickt, dann eingefroren;
+    # der erste Klick-Zeitpunkt bleibt ja stehen) - dann traegt der gemerkte
+    # Durchgang genau diesen frueheren Zeitpunkt. Ohne den zweiten Vergleich
+    # zaehlten Klick UND gemerkter Durchgang: 10 gebaute Stueck als 20.
+    for _g in gemerkte_runden or ():
+        try:
+            if isinstance(_g, (tuple, list)):
+                _gr, _gts = float(_g[0]), float(_g[1] or 0.0)
+            else:
+                _gr, _gts = float(_g), 0.0
+        except (TypeError, ValueError, IndexError):
+            continue
+        if (_gr > 0 and _gr != _r
+                and (_gr <= _ts or 0 < _gts <= _ts)):
+            return True
+    return False
+
+
+def bau_klicks_gueltig(klicks, gemerkt, staende, mitglieder=None):
+    """Die gespeicherten "Sell list"-Klicks OHNE die, deren Durchgang schon
+    als erledigt gemerkt ist (emm1282) - der gemerkte Durchgang zaehlt
+    selbst, der Klick daneben waere dasselbe Stueck ein zweites Mal. Ein
+    Klick, dessen Plan es nicht mehr gibt, bleibt wie bisher.
+    (emm1283) Der Klick eines ABGEWAEHLTEN Plans zaehlt nie - auch wenn der
+    Plan inzwischen im Archiv liegt (vorher wurde nur die Liste gefragt).
+    Der Klick eines Buendel-MITGLIEDS bleibt: seine gemerkten Durchgaenge
+    zaehlen nicht (`bau_fruehere_durchgaenge`), also gibt es nichts
+    doppelt. Rein."""
+    runden = {}
+    for g in gemerkt or []:
+        try:
+            runden.setdefault((str(g["plan_id"]), int(g["type_id"])),
+                              []).append((float(g["runde"]),
+                                          float(g.get("ts") or 0.0)))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    aus = []
+    for e in klicks or []:
+        if not isinstance(e, dict):
+            continue
+        pid = str(e.get("plan_id"))
+        st = (staende or {}).get(pid)
+        if st is None:
+            aus.append(e)
+            continue
+        if st.get("aus"):                      # emm1283: abgewaehlt
+            continue
+        if pid in (mitglieder or ()):          # emm1283: das Buendel baut
+            aus.append(e)
+            continue
+        try:
+            tid, ts = int(e.get("type_id") or 0), float(e.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            aus.append(e)
+            continue
+        if klick_aus_fertigem_durchgang(ts, st.get("runde"),
+                                        runden.get((pid, tid))):
+            continue
+        aus.append(e)
+    return aus
+
+
+def bau_durchgaenge_abgleich(eintraege, gemerkt):
+    """Welche Durchgaenge sind neu zu merken? (emm1282) -> Zeilen fuer
+    `store.bau_durchgang_merken`. Gemerkt wird nur ein ERLEDIGTER Plan mit
+    FESTEN Kosten (`auto`, nicht `geschaetzt`) unter seinem Einfrieren
+    (`start_ts`). Steht derselbe Durchgang schon mit denselben Zahlen da,
+    kommt nichts zurueck; der FRUEHERE Zeitpunkt bleibt. Rein."""
+    alt = {}
+    for g in gemerkt or []:
+        try:
+            alt[(str(g["plan_id"]), float(g["runde"]), int(g["type_id"]))] = g
+        except (KeyError, TypeError, ValueError):
+            continue
+    neu = []
+    for e in eintraege or []:
+        if not isinstance(e, dict) or not e.get("auto") or e.get("geschaetzt"):
+            continue
+        try:
+            runde = float(e.get("start_ts") or 0.0)
+            tid, qty = int(e.get("type_id") or 0), int(e.get("qty") or 0)
+            cost, ts = float(e.get("cost_unit") or 0.0), float(e.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if runde <= 0 or tid <= 0 or qty <= 0 or cost <= 0 or ts <= 0:
+            continue
+        key = (str(e.get("plan_id")), runde, tid)
+        a = alt.get(key)
+        if a is not None:
+            try:
+                _ats = float(a.get("ts") or 0.0)
+                if 0 < _ats < ts:
+                    ts = _ats
+                if (int(a.get("qty") or 0), float(a.get("cost_unit") or 0.0),
+                        _ats) == (qty, cost, ts):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        neu.append({"plan_id": key[0], "runde": runde, "type_id": tid,
+                    "qty": qty, "cost_unit": cost, "ts": ts,
+                    "plan_name": str(e.get("plan_name") or "")})
+    return neu
+
+
+def bau_fruehere_durchgaenge(gemerkt, staende, mitglieder=None, baubar=None):
+    """Die FRUEHEREN Durchgaenge der Plaene als Eintraege fuer Profits und
+    Order update (emm1282). Ein gemerkter Durchgang zaehlt, wenn
+      * es den Plan noch gibt (Liste oder Archiv) und er nicht abgewaehlt
+        ist und ihn kein Buendel baut,
+      * er NICHT der jetzige Durchgang ist (anderes Einfrieren) - fuer den
+        jetzigen spricht der Plan selbst (erledigt oder nicht),
+      * das Item sich bauen laesst (`baubar`, wie emm1273).
+    Jeder Eintrag traegt `los` = eigener Schluessel je Durchgang. Rein."""
+    aus = []
+    for g in gemerkt or []:
+        try:
+            pid, runde = str(g["plan_id"]), float(g["runde"])
+            tid, qty = int(g["type_id"]), int(g["qty"])
+            cost, ts = float(g["cost_unit"]), float(g["ts"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        st = (staende or {}).get(pid)
+        if st is None or st.get("aus"):
+            continue
+        if pid in (mitglieder or ()):
+            continue
+        if runde <= 0 or runde == st.get("runde"):
+            continue                    # der jetzige Durchgang: der Plan zaehlt
+        if tid <= 0 or qty <= 0 or cost <= 0 or ts <= 0:
+            continue
+        if baubar is not None and tid not in baubar:
+            continue
+        aus.append({"type_id": tid, "plan_id": pid,
+                    "plan_name": str(g.get("plan_name") or ""), "name": "",
+                    "qty": qty, "cost_unit": cost, "sell_unit": 0.0,
+                    "in_liste": False, "ts": ts, "frozen": True, "auto": True,
+                    "start_ts": runde, "frueher": True,
+                    "los": "%s|%r" % (pid, runde)})
+    return aus
+
+
+def bau_eintraege_fuer_handel(gespeichert, automatisch, baubar=None):
+    """Welche Baukosten gelten fuer PROFITS und das ORDER UPDATE? (emm1271)
+
+    Zwei Quellen: `gespeichert` (Klick auf "Sell list" einer Plan-Karte,
+    `store.bau_kostenbasis_alle`) und `automatisch` (erledigte Plaene,
+    `bau_eintraege_aus_plaenen`).
+      * NUR FESTE KOSTEN: ein gespeicherter Eintrag aus einem NICHT
+        eingefrorenen Plan ist eine Schaetzung zu Marktpreisen - er zaehlt
+        hier nicht (die Sell list zeigt ihn weiter, dort hilft er beim
+        Preis).
+      * Derselbe Plan und dasselbe Item aus beiden Quellen zaehlt EINMAL -
+        mit dem FRUEHEREN Zeitpunkt (wer vor "Done" schon verkauft hat,
+        hat vorher "Sell list" gedrueckt).
+      * NUR BAUBARES (emm1273, Nutzer 05.12.2026 zum Hammer an "5MN Quad
+        LiF Restrained Microwarpdrive": "dieses Item kann man gar nicht
+        bauen"): ein Buendel aus Market stats / Doctrinen hat auch Enden,
+        die nur GEKAUFT werden. Ihr Einkauf steht in den Transaktionen -
+        das ist Handel, kein Bau. `baubar` = die Items mit Rezept
+        (`recipes.product_to_bp`); was nicht darin steht, zaehlt nicht.
+        Ohne `baubar` (None) wird nicht gefiltert."""
+    aus = {}
+    for e in list(gespeichert or []) + list(automatisch or []):
+        if not isinstance(e, dict):
+            continue
+        if not e.get("frozen"):                # emm1271: nur feste Kosten
+            continue
+        try:
+            key = (str(e.get("plan_id")), int(e.get("type_id") or 0))
+            ts = float(e.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        alt = aus.get(key)
+        if alt is None:
+            aus[key] = dict(e, ts=ts)
+            continue
+        _frueh = ts if (ts > 0 and (alt["ts"] <= 0 or ts < alt["ts"])) \
+            else alt["ts"]
+        if e.get("auto") and not alt.get("auto"):
+            # (emm1272) DER DONE-STAND GEWINNT: Menge und Kosten kommen aus
+            # dem Schnappschuss des erledigten Plans, nicht aus dem aelteren
+            # Klick (nachgestellt: Klick 10 zu 100, Done 20 zu 90 -> es
+            # blieben 10 zu 100). Nur der fruehere Zeitpunkt bleibt.
+            aus[key] = dict(e, ts=_frueh)
+        else:
+            alt["ts"] = _frueh
+    if baubar is not None:                     # emm1273: nur Baubares
+        aus = {k: e for k, e in aus.items() if k[1] in baubar}
+    return sorted(aus.values(),
+                  key=lambda e: (e["ts"], str(e.get("plan_id")),
+                                 int(e.get("type_id") or 0)))
+
+
+BAU_ORDER_TOLERANZ = 0.20
+
+
+def bau_kosten_fuer_order(eintrag, handels_kosten, vol_total,
+                          toleranz=BAU_ORDER_TOLERANZ, issued_ts=None,
+                          handel_menge=None, vol_rest=None):
+    """Welcher Einstand gilt fuer eine SELL-ORDER eines Items, das auch aus
+    einem Bauplan in die Sell list ging (emm1269)? -> (kosten, plaene oder
+    None).
+
+    Nutzer 04.12.2026: "Findest du eine aehnliche anzahl verkaufsgegenstaende
+    die auch per Buildplan verkauft wurden, ist es sicherlich der Buildplan,
+    ansonsten nicht dann war es normaler Handel. anhand von Ordergroesse
+    bestimmen".
+      * Kein Einkauf bekannt (das Item wurde nie am Markt gekauft): die
+        Baukosten - es gibt nichts zu verwechseln.
+      * Einkauf UND Bauplan bekannt: die Baukosten nur, wenn die Order etwa
+        so gross ist wie die geschickte Menge (+-20 %); sonst der Einkauf
+        wie bisher (normaler Handel).
+    Den Anfangspreis der Order kennt MoMa nicht (ESI liefert nur den
+    aktuellen) - er entscheidet deshalb nicht mit.
+
+    (emm1270, Befund der Durchsicht) DASSELBE ITEM AUS MEHREREN PLAENEN:
+    verglichen wird die Order mit JEDEM Plan einzeln (`teile`) und mit
+    allen zusammen; der Kandidat, dessen Menge der Order am naechsten
+    liegt, gibt die Kosten - SEINE, nicht den Mischpreis. Vorher galt nur
+    die Summe: gemessen an Bifrost (6 zu 33.39 Mio + 50 zu 24.77 Mio)
+    wurde die Order ueber 6 nicht erkannt und die ueber 50 bekam 25.69
+    Mio. Ohne bekannten Einkauf und ohne passende Groesse bleibt der
+    Schnitt aller Plaene.
+
+    (emm1272, zweite Durchsicht) NUR PLAENE, DIE NOCH ETWAS ZU VERKAUFEN
+    HABEN: `bau_kostenbasis_je_item(.., offen=..)` laesst Plaene weg, deren
+    Stueck laut Transaktionen schon verkauft sind - vorher stand jeder je
+    erledigte Plan fuer immer als Kandidat da (gemessen: 22 Orders mit
+    bekanntem Einkauf bekamen Baukosten alter Plaene, Multispectrum Coating
+    II 117'442 statt 286'400). Und `issued_ts` (wann die Order zuletzt
+    eingestellt/geaendert wurde): liegt das VOR dem Einfrieren des Plans
+    (viertes Feld von `teile`), war dessen Material noch nicht einmal
+    gekauft - der Plan scheidet aus. Bleibt kein Plan uebrig: der Einkauf
+    wie bisher.
+
+    (emm1281, Nutzer 06.12.2026 auf die Frage, ob der echte Einkauf vor den
+    Baukosten gehen soll: "Ja, Einkauf zuerst" - dieselbe Reihenfolge wie die
+    drei Stufen in Profits, emm1276) DER ECHTE EINKAUF GEHT VOR, SOWEIT ER
+    DIE ORDER DECKT: `handel_menge` = die laut Transaktionen noch
+    UNVERKAUFTEN gekauften Stueck des Items, `vol_rest` = was von der Order
+    noch am Markt steht (unbekannt/0 -> die Gesamtmenge). Reichen die
+    gekauften Stueck fuer die Order, ist es Handel - auch wenn die Groesse
+    zu einem Bauplan passt (das DREHT den Entscheid vom 04.12. fuer genau
+    diesen Fall um). Reichen sie NICHT (gemessen an seinen Orders: Tornado,
+    Order 20, nur noch 3 gekaufte Stueck), kann die Order nicht aus dem
+    Einkauf stammen - dann gilt die Groessen-Regel wie bisher. Ohne
+    `handel_menge` (None) aendert sich nichts."""
+    try:
+        bau = float((eintrag or {}).get("cost_unit") or 0.0)
+        menge = int((eintrag or {}).get("qty") or 0)
+        handel = float(handels_kosten or 0.0)
+    except (TypeError, ValueError):
+        return handels_kosten, None
+    if bau <= 0 or menge <= 0:
+        return handels_kosten, None
+    plaene = list((eintrag or {}).get("plaene") or []) or [""]
+    try:
+        vol = int(vol_total or 0)
+    except (TypeError, ValueError):
+        vol = 0
+    # (emm1281) der echte Einkauf geht vor, soweit er die Order deckt
+    if handel > 0 and handel_menge is not None:
+        try:
+            _hm = int(handel_menge or 0)
+            _rest = int(vol_rest or 0)
+        except (TypeError, ValueError):
+            _hm, _rest = 0, 0
+        _brauch = _rest if _rest > 0 else vol
+        if _brauch > 0 and _hm >= _brauch:
+            return handels_kosten, None
+    kandidaten = []
+    for _teil in ((eintrag or {}).get("teile") or []):
+        try:
+            _q, _c = int(_teil[0]), float(_teil[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        try:
+            _start = float(_teil[3]) if len(_teil) > 3 else 0.0
+        except (TypeError, ValueError):
+            _start = 0.0
+        if issued_ts and _start > 0 and float(issued_ts) < _start:
+            continue                    # emm1272: die Order ist aelter als der Plan
+        if _q > 0 and _c > 0:
+            kandidaten.append((_q, _c, [str(_teil[2]) if len(_teil) > 2 else ""]))
+    if (eintrag or {}).get("teile"):
+        if not kandidaten:
+            return handels_kosten, None
+        if len(kandidaten) > 1:         # alle zulaessigen Plaene zusammen
+            _qs = sum(_k[0] for _k in kandidaten)
+            _ns = []
+            for _k in kandidaten:
+                _ns += [_n for _n in _k[2] if _n not in _ns]
+            kandidaten.append(
+                (_qs, sum(_k[0] * _k[1] for _k in kandidaten) / _qs, _ns))
+    else:
+        kandidaten = [(menge, bau, plaene)]            # Eintrag ohne Einzelplaene
+    bau, plaene = kandidaten[-1][1], kandidaten[-1][2]
+    passend = [_k for _k in kandidaten
+               if vol > 0 and abs(vol - _k[0]) <= toleranz * _k[0]]
+    if passend:
+        _best = min(passend, key=lambda _k: abs(vol - _k[0]))
+        return _best[1], _best[2]
+    if handel <= 0:
+        return bau, plaene
+    return handels_kosten, None
+
+
+def bau_kostenbasis_je_item(eintraege, offen=None):
+    """Die gespeicherten Baukosten (store.bau_kostenbasis_alle) je ITEM
+    zusammenfassen (emm1245): {type_id: {"qty", "cost_unit", "sell_unit",
+    "name", "plaene": [Plan-Namen]}}.
+
+    Steht dasselbe Item in ZWEI Plaenen, ist `cost_unit` der Schnitt nach
+    Menge ((10 x 100 + 30 x 200) / 40 = 175), `qty` die Summe und `plaene`
+    nennt beide - in der Reihenfolge des Eintragens. Eintraege ohne Menge
+    oder Kosten zaehlen nicht."""
+    aus = {}
+    for e in eintraege or []:
+        try:
+            tid, qty = int(e.get("type_id") or 0), int(e.get("qty") or 0)
+            cost = float(e.get("cost_unit") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if tid <= 0 or qty <= 0 or cost <= 0:
+            continue
+        # (emm1272) `offen` = {(type_id, plan_id): unverkaufte Stueck}
+        # (`bau_offen`): ein Plan ohne unverkaufte Stueck hat keine Order
+        # mehr zu erklaeren. Ohne `offen` (Sell list) zaehlt jeder.
+        if offen is not None and offen.get(
+                (tid, str(e.get("los") or e.get("plan_id"))), 0) <= 0:
+            continue
+        d = aus.setdefault(tid, {"qty": 0, "_wert": 0.0, "sell_unit": 0.0,
+                                 "name": "", "plaene": [], "teile": [],
+                                 "frozen": True})
+        # emm1250: "frozen" gilt nur, wenn ALLE Plaene dieses Items
+        # eingefroren waren - ein einziger zu Marktpreisen macht die Zahl
+        # zur Schaetzung.
+        d["frozen"] = d["frozen"] and bool(e.get("frozen"))
+        d["qty"] += qty
+        d["_wert"] += qty * cost
+        try:
+            _s = float(e.get("sell_unit") or 0.0)
+        except (TypeError, ValueError):
+            _s = 0.0
+        if _s > 0:
+            d["sell_unit"] = _s              # der juengste Stand gewinnt
+        d["name"] = str(e.get("name") or "") or d["name"]
+        _pn = str(e.get("plan_name") or "") or str(e.get("plan_id") or "?")
+        if _pn not in d["plaene"]:
+            d["plaene"].append(_pn)
+        try:
+            _st = float(e.get("start_ts") or 0.0)
+        except (TypeError, ValueError):
+            _st = 0.0
+        # emm1270: je Plan einzeln; emm1272: dazu, ab wann der Plan sein
+        # Material hatte (0 = unbekannt).
+        d["teile"].append((qty, cost, _pn, _st))
+    for d in aus.values():
+        d["cost_unit"] = d.pop("_wert") / d["qty"]
+    return aus
 
 
 def sell_preis_ziel_modus(ziel_preis, undercut_preis):
@@ -4389,6 +6797,24 @@ def verlinkte_struktur_ids(settings):
         if sid and int(sid) not in out:
             out.append(int(sid))
     return out
+
+
+def gebuehren_schluessel_fuer_ort(ort_id):
+    """Ort einer eigenen Order -> Schluessel fuer `_fees_for_hub` (emm1321):
+    Spielerstruktur -> ("struct", id) (dort gilt die Broker Fee der Struktur
+    samt SCC-Zuschlag, nicht die Skill-Gebuehr einer NPC-Station); NPC-
+    Station, die als Hub bekannt ist (fest oder zusaetzlich) -> ihr
+    Schluessel; alles andere -> None (der Aufrufer bleibt dann bei seinen
+    bisherigen Gebuehren). Rein."""
+    from .. import hubs as _hubs
+    try:
+        _n = int(ort_id)
+    except (TypeError, ValueError):
+        return None
+    if _n >= 1_000_000_000_000:
+        return ("struct", _n)
+    _h = _hubs.aufloesen(_n) if _n >= _hubs.STATION_AB else None
+    return _h[0] if _h is not None else None
 
 
 def hub_ort_id(hub_daten):
@@ -4635,7 +7061,7 @@ def vorstufen_ins_budget(rest_budget, plan_runs, build_mats, erledigt, schon_fer
 
 
 def bestand_deckt_runs(build_runs, build_mats, build_made, geliefert,
-                       bestand, enden=()):
+                       bestand, enden=(), regel=None):
     """ANTEILIGE Vorstufen-Regel (emm514, Nutzer 11.10.2026: "es ist zu
     100% klar, dass der Bauplan diese Fuelblocks nicht mehr braucht" -
     er hatte Helium Fuel Blocks ZUGEKAUFT und die Reaktionen gestartet,
@@ -4671,8 +7097,14 @@ def bestand_deckt_runs(build_runs, build_mats, build_made, geliefert,
         (gedeckt >= 0, geliefert + gedeckt <= Plan-Runs).
 
     Rein und ohne Fenster pruefbar. Rueckgabe nur Eintraege > 0.
+
+    `regel` = plan["mengen_regel"] (emm1186): rechnet der Plan je JOB, ist
+    der Bedarf der offenen Verbraucher-Runs `industry.menge_fuer_runs`
+    (ein Job + Reserve) statt des Anteils - der Anteil waere zu klein und
+    erklaerte zu viele Vorstufen-Runs fuer gedeckt. Ohne `regel` unveraendert.
     """
     import math as _math
+    from ..industry import menge_fuer_runs as _mfr1186
     runs = {}
     for _t, _r in (build_runs or {}).items():
         try:
@@ -4714,8 +7146,11 @@ def bestand_deckt_runs(build_runs, build_mats, build_made, geliefert,
             hat_verbraucher.add(_mid)
             if _offen_c > 0 and _q > 0:
                 # je Verbraucher AUFgerundet (krumme Je-Run-Mengen, Regel 3)
-                bedarf[_mid] = (bedarf.get(_mid, 0)
-                                + _math.ceil(_offen_c * _q / _r_c))
+                _b1186 = (_mfr1186(regel, _c, _mid, _offen_c)
+                          if regel else None)
+                if _b1186 is None:
+                    _b1186 = _math.ceil(_offen_c * _q / _r_c)
+                bedarf[_mid] = bedarf.get(_mid, 0) + int(_b1186)
     out = {}
     for _t in hat_verbraucher:
         if _t in _enden:
@@ -4920,6 +7355,27 @@ def vorschlag_kandidaten(econ, techs, vorhanden, plan_marge):
     return out
 
 
+def vorschlag_plan_items(build_runs, enden):
+    """Was im Vorschlags-Fenster als GEMEINSAM zaehlt (emm1052, Nutzer
+    27.11.2026: "moeglichst dieselben Komponenten und oder Reactions ...
+    somit bleibt die Materialliste klein aber die Endprodukte vielseitig").
+
+    ALLES, was der Plan bei seiner Fertigungstiefe SELBST BAUT - Komponenten
+    und Reaktionen. ERSETZT emm451 (nur Reaktionen): damit stand bei "From
+    components" ueberall 0. Nicht dabei: die Endprodukte des Plans (die werden
+    verkauft, nicht geteilt) und Pseudo-IDs (Buendel, <= 0). Rein."""
+    enden = {int(x) for x in (enden or ())}
+    out = set()
+    for x in (build_runs or {}):
+        try:
+            x = int(x)
+        except (TypeError, ValueError):
+            continue
+        if x > 0 and x not in enden:
+            out.add(x)
+    return out
+
+
 def synergie(ende, mats_fn, gebaut, plan_items, preis, tiefe=12):
     """"Gemeinsam" der Vorschlaege (emm450/emm451, Nutzer: Vagabond-Plan
     schlug die Oneiros vor, die Claymore - fast dieselben Komponenten - nur
@@ -5050,7 +7506,10 @@ def jobs_uebersicht(jobs, slots_max, now):
                        "runs": int(j.get("runs") or 0), "status": st,
                        "ende": ende, "start": start, "rest": rest, "ready": fertig,
                        "paused": st == "paused",
-                       "corp": bool(j.get("corporation_id"))})
+                       "corp": bool(j.get("corporation_id")),
+                       # (emm1306) fuer die Frage "welchem Bauplan gehoert
+                       # der Job" - s. `jobs_plaene_eintragen`.
+                       "job_id": j.get("job_id")})
     zeilen.sort(key=lambda z: (z["ende"] is None,
                                z["ende"] if z["ende"] is not None else 0,
                                z["tid"]))
@@ -5201,6 +7660,49 @@ def jobs_hand_spalten(chars, anordnung, max_spalten=5, folge=None):
     return [g for g in spalten if g]
 
 
+def chars_nach_account(chars, zuordnung):
+    """Die Charaktere der Seite "Characters" NACH ACCOUNT GRUPPIERT (emm1310,
+    Nutzer 08.12.2026 mit Bild der Liste: "character linkin bitte nach
+    Account anordnen, dass alle charaktere mit dem dazugehoertigen account
+    unter einander sind").
+
+    WARUM VON HAND: ESI gibt die Account-Zugehoerigkeit nicht heraus (s.
+    `jobs_account_spalten`) - `zuordnung` ist die Auswahl des Nutzers
+    {character_id: Account-Nummer}; 0, leer oder Unsinn = kein Account.
+
+    `chars`: [{"character_id", "character_name"}, ...] in der Reihenfolge
+    der Liste. -> [(account, [chars])]:
+      * hat KEINER der Charaktere einen Account: [(None, chars)] - die Liste
+        bleibt flach und in ihrer Reihenfolge, wie bisher;
+      * sonst je Account eine Gruppe (aufsteigend nach Nummer, innen nach
+        Namen), und die Charaktere ohne Account als letzte Gruppe (0) -
+        niemand verschwindet.
+    Rein, ohne Qt."""
+    zu = {}
+    for k, v in (zuordnung or {}).items():
+        try:
+            if int(v) > 0:
+                zu[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    gruppen, ohne = {}, []
+    for c in chars or []:
+        try:
+            a = zu.get(int(c.get("character_id") or 0))
+        except (TypeError, ValueError):
+            a = None
+        (gruppen.setdefault(a, []) if a else ohne).append(c)
+    if not gruppen:
+        return [(None, list(chars))] if chars else []
+
+    def _name(c):
+        return str(c.get("character_name") or "").lower()
+    aus = [(a, sorted(gruppen[a], key=_name)) for a in sorted(gruppen)]
+    if ohne:
+        aus.append((0, sorted(ohne, key=_name)))
+    return aus
+
+
 def jobs_account_spalten(chars, zuordnung, max_spalten=4, folge=None):
     """Charakter-Karten nach ACCOUNT in Spalten (emm772).
 
@@ -5292,6 +7794,151 @@ def jobs_karten_folge(chars):
     return [cid for cid, _e in sorted((chars or {}).items(), key=_key)]
 
 
+# Felder eines Plan-Schnappschusses, die sich beim Verschmelzen ADDIEREN.
+SNAP_ZAHLEN = ("total_cost", "mat_cost", "stock_cost", "mat_cost_adjusted",
+               "job_cost", "inv_cost")
+SNAP_KARTEN = ("inv_buy", "inv_stock_used", "buy", "build_runs", "build_made",
+               "surplus", "stock_used", "buendel_enden", "job_cost_items",
+               "inv_cost_items", "buy_cost_items", "stock_cost_items",
+               "job_cost_parts", "job_tax_items", "inv_tax_items",
+               "copy_tax_items")
+SNAP_LISTEN = ("excluded_hit", "never_build_hit", "nicht_kaufbar")
+
+
+def _karte_plus(ziel, quelle):
+    for a, b in (quelle or {}).items():
+        try:
+            ziel[a] = ziel.get(a, 0) + b
+        except TypeError:
+            ziel.setdefault(a, b)
+    return ziel
+
+
+def snapshot_summe(plaene):
+    """EINGEFRORENE PLAENE VERSCHMELZEN, OHNE NEU ZU RECHNEN (emm1116, Nutzer
+    28.11.2026: "ich hatte fuer beide Plaene voll eingekauft" - "vielleicht
+    weil der plan entfroren wurde" - "der runplaner soll sich dann halt
+    anpassen").
+
+    Der erste Bau von "Merge" (emm1114) legte den grossen Plan AUFGETAUT an:
+    er rechnete neu, vergass Einkauf und laufende Jobs und vermisste
+    Material, das laengst in den Bauschleifen steckte. Dieselbe Lehre wie
+    emm333 (`snapshot_ohne_ende`): an einem eingekauften Plan duerfen sich
+    Runs und Kaufmengen NICHT aendern. Also wird nicht gerechnet, sondern
+    ADDIERT: Runs, gebaute Stueck, Kauf, Bestandsnutzung, Ueberschuss, Kosten
+    und die Zutaten je Item - genau die Summe dessen, was die einzelnen
+    Plaene eingekauft und geplant haben. (Ein Ueberschuss von Plan A, der
+    Plan B gedeckt haette, bleibt Ueberschuss - gekauft ist gekauft.)
+
+    `build_seq` wird aus den Zutaten neu geordnet (Vorstufe vor Verbraucher).
+    Entscheidung: baut EIN Plan ein Item, gilt "build" (seine Runs stehen in
+    `build_runs`; was ein anderer davon kaufte, bleibt in `buy`).
+    Reprocessing: Schritte je Erz addiert. Unbekannte Felder: der erste Plan.
+    Rein -> neuer Plan (entpackte Form, int-Schluessel)."""
+    import copy as _cp
+    plaene = [p for p in (plaene or []) if isinstance(p, dict) and p]
+    if not plaene:
+        return {}
+    out = {}
+    folge = []
+    repro = []
+    for p in plaene:
+        for k, v in p.items():
+            if k in SNAP_ZAHLEN:
+                out[k] = float(out.get(k, 0.0) or 0.0) + float(v or 0.0)
+            elif k in SNAP_KARTEN:
+                _karte_plus(out.setdefault(k, {}), v)
+            elif k in SNAP_LISTEN:
+                _l = out.setdefault(k, [])
+                for x in (v or []):
+                    if x not in _l:
+                        _l.append(x)
+            elif k == "decision":
+                _d = out.setdefault(k, {})
+                for a, b in (v or {}).items():
+                    if _d.get(a) != "build":
+                        _d[a] = b
+            elif k == "job_tax_wo":
+                # WO die Steuer anfaellt (emm1233): je Item der erste Plan,
+                # der es baut - Text laesst sich nicht addieren.
+                _d = out.setdefault(k, {})
+                for a, b in (v or {}).items():
+                    _d.setdefault(a, b)
+            elif k == "build_mats":
+                _d = out.setdefault(k, {})
+                for a, liste in (v or {}).items():
+                    _alt = [list(x) for x in _d.get(a, [])]
+                    _ix = {x[0]: i for i, x in enumerate(_alt)}
+                    for m, q in (liste or []):
+                        if m in _ix:
+                            _alt[_ix[m]][1] += q
+                        else:
+                            _ix[m] = len(_alt)
+                            _alt.append([m, q])
+                    _d[a] = _alt
+            elif k == "build_seq":
+                for x in (v or []):
+                    if x and x[0] not in folge:
+                        folge.append(x[0])
+            elif k == "reprocess":
+                if v:
+                    repro.append((v, p))
+            elif k not in out:
+                out[k] = _cp.deepcopy(v)
+    # ---- Reihenfolge: jede Vorstufe vor ihrem Verbraucher
+    runs = out.get("build_runs") or {}
+    mats = out.get("build_mats") or {}
+    for t in runs:
+        if t not in folge:
+            folge.append(t)
+    fertig, seq = set(), []
+
+    def _legen(t, pfad=()):
+        if t in fertig or t in pfad or t not in runs:
+            return
+        for m, _q in (mats.get(t) or []):
+            _legen(m, pfad + (t,))
+        fertig.add(t)
+        seq.append([t, runs[t]])
+
+    for t in folge:
+        _legen(t)
+    if "build_seq" in plaene[0] or seq:
+        out["build_seq"] = seq
+    # ---- Reprocessing
+    if repro:
+        r = _cp.deepcopy(repro[0][0])
+        mit = {id(p) for _v, p in repro}
+        kauf = dict(r.get("buy") or {})
+        je_erz = {s.get("erz"): s for s in (r.get("schritte") or [])}
+        for v, _p in repro[1:]:
+            _karte_plus(kauf, v.get("buy"))
+            r["ersparnis"] = float(r.get("ersparnis") or 0) + float(
+                v.get("ersparnis") or 0)
+            r["ueberschuss"] = _karte_plus(dict(r.get("ueberschuss") or {}),
+                                           v.get("ueberschuss"))
+            for s in (v.get("schritte") or []):
+                a = je_erz.get(s.get("erz"))
+                if a is None:
+                    a = _cp.deepcopy(s)
+                    je_erz[s.get("erz")] = a
+                    r.setdefault("schritte", []).append(a)
+                    continue
+                for f in ("portionen", "menge"):
+                    a[f] = (a.get(f) or 0) + (s.get(f) or 0)
+                for f in ("ausgang", "deckt", "ueberschuss"):
+                    a[f] = _karte_plus(dict(a.get(f) or {}), s.get(f))
+            for a2, b2 in (v.get("abgelehnt") or {}).items():
+                r.setdefault("abgelehnt", {}).setdefault(a2, b2)
+        # Plaene OHNE Reprocessing: ihr Einkauf gehoert in dieselbe Liste.
+        for p in plaene:
+            if id(p) not in mit:
+                _karte_plus(kauf, p.get("buy"))
+        r["buy"] = kauf
+        out["reprocess"] = r
+    return out
+
+
 def snapshot_ohne_ende(plan, tid, inv_mats_weg=None):
     """EIN ENDE AUS DEM EINGEFRORENEN BUENDEL NEHMEN, OHNE DIE UEBRIGEN RUNS
     ANZUFASSEN (emm333, Nutzer 02.10.2026: "die Runs im Runplaner duerfen
@@ -5363,13 +8010,45 @@ def snapshot_ohne_ende(plan, tid, inv_mats_weg=None):
             _pop(key, k)
         abzug += _abzug("job_cost_items", "job_cost", k)
         abzug += _abzug("inv_cost_items", "inv_cost", k)
+        _pop("job_tax_items", k)        # emm1233: seine Steuer geht mit
+        _pop("job_tax_wo", k)
+        _pop("inv_tax_items", k)        # emm1234: Science-Steuer ebenso
+        _pop("copy_tax_items", k)
     # Job-Kosten-Aufschluesselung im selben Verhaeltnis (index+tax+scc == job_cost)
     _teile = p.get("job_cost_parts")
     if isinstance(_teile, dict) and _job_alt > 0:
-        _f = float(p.get("job_cost") or 0.0) / _job_alt
-        p["job_cost_parts"] = {kk: float(vv or 0.0) * _f for kk, vv in _teile.items()}
+        _job_neu = float(p.get("job_cost") or 0.0)
+        _jt1255 = p.get("job_tax_items")
+        if isinstance(_jt1255, dict) and "tax" in _teile:
+            # DIE STEUER GENAU, DER REST IM VERHAELTNIS (emm1255, Befund der
+            # Durchsicht): alle Teile mit EINEM Faktor zu kuerzen stimmt nur,
+            # wenn das entfernte Ende denselben Steuersatz hatte wie der
+            # Rest. Seit emm1233 liegt die Steuer je Item vor - die Zeile
+            # "Steuer" der Aufschluesselung ist deshalb genau die Summe der
+            # verbliebenen `job_tax_items` (dieselbe Zahl wie die Zeilen je
+            # Struktur), Index und SCC teilen sich den Rest.
+            _tax_neu = sum(float(v or 0.0) for v in _jt1255.values())
+            _rest_alt = sum(float(vv or 0.0) for kk, vv in _teile.items()
+                            if kk != "tax")
+            _f = ((_job_neu - _tax_neu) / _rest_alt) if _rest_alt > 0 else 0.0
+            p["job_cost_parts"] = {
+                kk: (_tax_neu if kk == "tax" else float(vv or 0.0) * _f)
+                for kk, vv in _teile.items()}
+        else:
+            # Schnappschuss von vor emm1233 (keine Steuer je Item): wie bisher
+            _f = _job_neu / _job_alt
+            p["job_cost_parts"] = {kk: float(vv or 0.0) * _f
+                                   for kk, vv in _teile.items()}
 
     def _nur_weg(m):
+        # DAS ENTFERNTE ENDE SELBST (emm1255, Befund der Durchsicht): ein
+        # GEKAUFTES Ende hat keine Verbraucher - es blieb deshalb in `buy`,
+        # in den Materialkosten und in `kauf_enden` stehen, und das
+        # verbliebene Ende trug seine Kosten (im Testfall 95'500 statt
+        # 45'500). Ist es nicht Zutat eines anderen Bau-Items (`weg`), geht
+        # sein Einkauf mit ihm.
+        if int(m) == tid and tid in weg:
+            return True
         v = verbr.get(int(m))
         return bool(v) and set(v) <= weg
 
@@ -5383,6 +8062,13 @@ def snapshot_ohne_ende(plan, tid, inv_mats_weg=None):
             abzug += _abzug(_items, _summe, int(_m))
             if _key == "buy" and (p.get("decision") or {}).get(int(_m)) == "buy":
                 _pop("decision", int(_m))
+    # ... und es steht nicht laenger als "gekauftes Ende" im Plan (emm1255).
+    _ke1255 = p.get("kauf_enden")
+    if isinstance(_ke1255, (list, tuple, set)) and tid in weg:
+        try:
+            p["kauf_enden"] = [k for k in _ke1255 if int(k) != tid]
+        except (TypeError, ValueError):
+            pass
     nk = p.get("nicht_kaufbar")
     if isinstance(nk, (list, set)):
         _bleibt = set(int(x) for x in (p.get("buy") or {})) | set(
@@ -5840,6 +8526,50 @@ def fracht_als_isk(je_stueck, einkauf):
     return e <= 0 or j > e
 
 
+def fracht_kiste_zeigen(pct, als_isk):
+    """Soll das Fracht-Abzeichen ueberhaupt stehen? (emm1280) Bei winziger
+    Fracht stand "+0.00 %" neben dem Item - ein Symbol, das nichts sagt.
+    Gezeigt wird, was als ISK dasteht (`fracht_als_isk`), und sonst nur ein
+    Prozentwert, der mit ZWEI STELLEN nicht 0.00 ist - dieselbe Rundung wie
+    die Anzeige selbst. An der Rechnung aendert das nichts (die Fracht
+    bleibt in der Kostenbasis). Rein."""
+    if als_isk:
+        return True
+    try:
+        return float(f"{float(pct or 0):.2f}") > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def bild_art(kind, kategorie):
+    """Welche Bild-Art fragt man beim EVE-Bildserver? (emm1280, Nutzer
+    05.12.2026 zur Sell list: "blueprints ... erstens kein Bild") Fuer
+    Blaupausen (SDE-Kategorie 9, auch Reaction Formulas) gibt es dort KEIN
+    "icon", nur "bp" und "bpc" - wer "icon" fragt, bekommt nichts. Eine
+    ausdruecklich gewaehlte Art ("bp", "bpc", "render") bleibt. Rein."""
+    if kind == "icon" and kategorie == 9:
+        return "bp"
+    return kind
+
+
+def bau_geschaetzte_items(eintraege):
+    """Items, zu denen es Baukosten gibt, die nur GESCHAETZT sind (emm1280):
+    ein Plan, der ohne Einfrieren archiviert wurde (emm1275), zaehlt mit
+    einmal geschaetzten, gemerkten Kosten. Der Hammer-Tooltip in Profits
+    sagt das dazu. `eintraege` = `bau_eintraege_fuer_handel`. Rein."""
+    aus = set()
+    for e in eintraege or []:
+        if not isinstance(e, dict) or not e.get("geschaetzt"):
+            continue
+        try:
+            tid = int(e.get("type_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if tid > 0:
+            aus.add(tid)
+    return aus
+
+
 def erledigt_ts_aus_haken(haken_ts):
     """Zeitstempel je "stufe|tid" aus den gespeicherten Haken-Stempeln
     (emm336; offen seit emm252: `_bd_runplan_erledigt_ts` wurde nie gesetzt,
@@ -5885,6 +8615,137 @@ def jobs_einzeln(zeilen, now):
                      "fortschritt": job_fortschritt(z.get("start"), ende, now)})
     lauf.sort(key=lambda g: (g["paused"], g["rest"] is None, g["rest"] or 0, g["tid"]))
     return {"ready": gr["ready"], "laufend": lauf}
+
+
+def jobs_plaene_eintragen(chars, zuordnung, plan_namen):
+    """WELCHEM BAUPLAN GEHOERT DER JOB? (emm1306, Nutzer 08.12.2026 auf den
+    Vorschlag "Bauplan je Job in der Jobliste": "alle"; sein Ziel vom
+    06.12.: "dass ich ungefaer weiss wann ich fuer einen laufenden Bauplan
+    etwas fertig bin").
+
+    Schreibt in jede Job-Zeile von `chars` (wie in `jobs_summe`) das Feld
+    "plan": (plan_id, Name) oder None. Quelle ist `job_zuordnung`
+    ({job_id: plan_id}) - DIESELBE wie im Run planner (Regel 9), hier wird
+    nichts geraten: ein Job ohne Eintrag, mit der Antwort "zu keinem Plan"
+    oder mit einem Plan, den es nicht mehr gibt, bleibt ohne Bauplan.
+    Rein. -> Anzahl der Zeilen mit Bauplan."""
+    n = 0
+    for e in (chars or {}).values():
+        for zl in ((e.get("ueb") or {}).get("zeilen") or []):
+            zl["plan"] = None
+            try:
+                pid = (zuordnung or {}).get(int(zl.get("job_id")))
+            except (TypeError, ValueError):
+                pid = None
+            name = (plan_namen or {}).get(str(pid)) if pid is not None else None
+            if name:
+                zl["plan"] = (str(pid), str(name))
+                n += 1
+    return n
+
+
+def jobs_liste(chars, art, now, fenster=600):
+    """DIE JOBLISTE HINTER EINER KACHEL von "Industry jobs" (emm1299, Nutzer
+    06.12.2026: "wenn ich zbsp auf Manufacturing karte klicke faehrt dropdown
+    aus und ich sehe jedes Manufacturing Job den ich am laufen haben und wie
+    lange er noech laeuft (jobs die bald fertig sind ganz oben) ausserdem
+    wird mir angezeigt wann die ganze Dropdown fertig gebaut ist").
+
+    `chars` wie in `jobs_summe` ({cid: {"name", "ueb": {"zeilen": [...]}}}),
+    `art` "mfg" / "react" / "sci" (laufende Jobs dieser Slot-Art) oder
+    "ready" (alles Abholbereite, jede Art).
+
+    LAUFEND: gleiche Jobs EINES Charakters stehen in EINER Zeile ("8x") -
+    gleich heisst: selbe Aktivitaet, selbes Item, selbe Runs je Job, und die
+    Enden liegen hoechstens `fenster` Sekunden nach dem ERSTEN der Zeile (in
+    einem Zug gestartet). Laeuft dasselbe Item deutlich spaeter aus, bekommt
+    es eine eigene Zeile - sonst stimmte die Restzeit der Zeile nicht. Die
+    Zeile zeigt das LETZTE Ende ihrer Jobs (dann ist die ganze Zeile fertig).
+    Sortiert: was zuerst fertig wird oben, pausierte unten.
+    `fertig_ende` = das spaeteste Ende aller laufenden (nicht pausierten)
+    Jobs - dann ist die ganze Liste durch; None ohne laufenden Job.
+    BAUPLAN (emm1306): traegt eine Zeile "plan" (s.
+    `jobs_plaene_eintragen`), stehen Jobs verschiedener Bauplaene in
+    EIGENEN Zeilen; "plans" nennt je Bauplan, wie viele seiner Jobs hier
+    laufen und wann der LETZTE davon fertig ist (frueh fertige oben),
+    "no_plan" die laufenden Jobs ohne Bauplan (0, wenn gar kein Job einen
+    Bauplan traegt - dann gibt es nichts zu unterscheiden).
+    Rein -> {"laufend", "ready", "fertig_ende", "n", "paused", "n_ready",
+    "plans", "no_plan"}."""
+    lauf, ready = [], {}
+    for cid, e in (chars or {}).items():
+        wer = str(e.get("name") or cid)
+        je = {}
+        for zl in ((e.get("ueb") or {}).get("zeilen") or []):
+            if zl.get("ready"):
+                if art == "ready":
+                    _pl = zl.get("plan") or (None, None)
+                    g = ready.setdefault(
+                        (cid, zl["activity_id"], zl["tid"], _pl[0]),
+                        {"cid": cid, "wer": wer, "activity_id": zl["activity_id"],
+                         "tid": zl["tid"], "art": zl["art"], "n": 0, "runs": 0,
+                         "corp": False, "ready": True, "paused": False,
+                         "rest": 0, "plan_id": _pl[0], "plan": _pl[1]})
+                    g["n"] += 1
+                    g["runs"] += int(zl.get("runs") or 0)
+                    g["corp"] = g["corp"] or bool(zl.get("corp"))
+                continue
+            if art == "ready" or zl.get("art") != art:
+                continue
+            je.setdefault((zl["activity_id"], zl["tid"], int(zl.get("runs") or 0),
+                           bool(zl.get("paused")),
+                           zl.get("plan") or (None, None)), []).append(zl)
+        for (aid, tid, runs, paused, _pl), zs in je.items():
+            zs.sort(key=lambda q: (q.get("ende") is None, q.get("ende") or 0))
+            g = None
+            for zl in zs:
+                ende = zl.get("ende")
+                if (g is None or ende is None or g["erste"] is None
+                        or ende - g["erste"] > fenster):
+                    g = {"cid": cid, "wer": wer, "activity_id": aid, "tid": tid,
+                         "art": zl["art"], "paused": paused, "n": 0,
+                         "runs": runs, "corp": False, "enden": [],
+                         "erste": ende, "ende": None, "start": None,
+                         "rest": None, "plan_id": _pl[0], "plan": _pl[1]}
+                    lauf.append(g)
+                g["n"] += 1
+                g["corp"] = g["corp"] or bool(zl.get("corp"))
+                if ende is not None:
+                    g["enden"].append(ende)
+                    g["ende"], g["start"] = ende, zl.get("start")
+    for g in lauf:
+        if g["ende"] is not None:
+            g["rest"] = max(0, int(g["ende"] - now))
+        g["fortschritt"] = job_fortschritt(g["start"], g["ende"], now)
+    lauf.sort(key=lambda g: (g["paused"], g["ende"] is None, g["ende"] or 0,
+                             g["wer"].lower(), g["tid"]))
+    _enden = [g["ende"] for g in lauf
+              if not g["paused"] and g["ende"] is not None]
+    # (emm1306) JE BAUPLAN: Anzahl und letztes Ende seiner laufenden Jobs.
+    _je_plan, _ohne = {}, 0
+    for g in lauf:
+        if g["paused"]:
+            continue
+        if g.get("plan_id") is None:
+            _ohne += g["n"]
+            continue
+        _e = _je_plan.setdefault(g["plan_id"], {
+            "plan_id": g["plan_id"], "name": g["plan"], "n": 0, "ende": None})
+        _e["n"] += g["n"]
+        if g["ende"] is not None and (_e["ende"] is None
+                                      or g["ende"] > _e["ende"]):
+            _e["ende"] = g["ende"]
+    return {"plans": sorted(_je_plan.values(),
+                            key=lambda e: (e["ende"] is None, e["ende"] or 0,
+                                           str(e["name"]).lower())),
+            "no_plan": _ohne if _je_plan else 0,
+            "laufend": lauf,
+            "ready": sorted(ready.values(),
+                            key=lambda g: (g["wer"].lower(), -g["n"], g["tid"])),
+            "fertig_ende": max(_enden) if _enden else None,
+            "n": sum(g["n"] for g in lauf if not g["paused"]),
+            "paused": sum(g["n"] for g in lauf if g["paused"]),
+            "n_ready": sum(g["n"] for g in ready.values())}
 
 
 def kosten_zerlegen(rechne, start, ziel):
@@ -5957,9 +8818,11 @@ def sell_hub_vorgabe(hub_daten):
     if isinstance(hub_daten, dict) and hub_daten.get("structure_id"):
         return ("struct", int(hub_daten["structure_id"]))
     if isinstance(hub_daten, int):
-        for k, _l, r, _s in _hubs.NPC_HUBS:
-            if r == hub_daten:
-                return k
+        # emm1111: die Hub-Box traegt bei einer Zusatz-Station deren
+        # Stations-Nummer - `aufloesen` kennt beide Formen.
+        _h = _hubs.aufloesen(hub_daten)
+        if _h is not None:
+            return _h[0]
     return "jita"
 
 
@@ -6096,6 +8959,127 @@ def struktur_me_karten(ende, stufe_fn, rig_ec_fn, basis, me_vorgabe):
         "ec_me_map": FaulKarte(lambda t: (_re(t)[1] or None), "ec_me_map"),
     }
 
+
+
+def gelieferte_je_charakter(jobs, tid, act, seit_ts, ts_fn):
+    """Gelieferte Jobs EINER Blaupause und Aktivitaet seit `seit_ts`, je
+    Charakter gezaehlt (emm1264) -> {char_id: Anzahl}; Jobs ohne
+    Charakter-Angabe stehen unter None. Jede `job_id` zaehlt einmal (ein
+    Corp-Job kann in zwei Antworten stehen). `ts_fn` macht aus dem
+    ESI-Startdatum einen Zeitstempel (None = unlesbar -> zaehlt nicht)."""
+    pool, gesehen = {}, set()
+    for j in (jobs or ()):
+        try:
+            if (int(j.get("product_type_id") or 0) != int(tid)
+                    or int(j.get("activity_id") or 0) != int(act)):
+                continue
+            jc = j.get("char_id")
+            jc = int(jc) if jc is not None else None
+        except (AttributeError, TypeError, ValueError):
+            continue
+        ts = ts_fn(j.get("start_date"))
+        if ts is None or float(ts) < float(seit_ts):
+            continue
+        jid = j.get("job_id")
+        if jid is not None:
+            if jid in gesehen:
+                continue
+            gesehen.add(jid)
+        pool[jc] = pool.get(jc, 0) + 1
+    return pool
+
+
+def gelieferte_nehmen(pool, cid, brauch=1, fremde=False):
+    """Gibt `pool` (aus `gelieferte_je_charakter`) `brauch` gelieferte Jobs
+    fuer den Charakter `cid` her? Dann True und sie sind VERBRAUCHT - eine
+    zweite Zeile desselben Charakters bekommt nur den Rest. Eigene Jobs
+    zuerst, danach solche ohne Charakter-Angabe (None). Reicht es nicht,
+    bleibt der Pool unberuehrt.
+
+    `fremde=True` (emm1265, Nutzer 05.12.2026: "faehrt ein anderer charakter
+    den job ist egal, hauptsache job ist erledigt, kann ausgegraut werden"):
+    danach zaehlen auch die UEBRIGEN Jobs anderer Charaktere. Der Aufrufer
+    fragt damit erst im ZWEITEN Durchgang - nachdem jede Zeile ihre eigenen
+    genommen hat -, sonst naehme die erste Zeile der zweiten die Jobs weg.
+    Die ANZAHL zaehlt weiter: ein gelieferter Job deckt nie zwei."""
+    try:
+        kc = int(cid)
+    except (TypeError, ValueError):
+        kc = None
+    nimm = max(1, int(brauch or 1))
+    eigen = int(pool.get(kc, 0) or 0) if kc is not None else 0
+    ohne = int(pool.get(None, 0) or 0)
+    andere = sorted((k for k in pool if k is not None and k != kc),
+                    key=str) if fremde else []
+    if eigen + ohne + sum(int(pool.get(k, 0) or 0) for k in andere) < nimm:
+        return False
+    aus_eigen = min(eigen, nimm)
+    if kc is not None:
+        pool[kc] = eigen - aus_eigen
+    rest = nimm - aus_eigen
+    aus_ohne = min(ohne, rest)
+    pool[None] = ohne - aus_ohne
+    rest -= aus_ohne
+    for k in andere:
+        if rest <= 0:
+            break
+        hat = int(pool.get(k, 0) or 0)
+        weg = min(hat, rest)
+        pool[k] = hat - weg
+        rest -= weg
+    return True
+
+
+def buy_order_material(buy, buy_max, sell_preis, broker, ueberbieten):
+    """Was die Einkaufsliste eines Bauplans kostet, wenn sie ueber BUY-ORDERS
+    gekauft wird statt sofort aus den Sell-Orders (emm1258, Nutzer
+    05.12.2026: "jetzt moechte ich switchen auf eine ansicht mit Buy preisen
+    also wenn ich alle meine fehlenden benoetigten Materialien ueber Buy
+    order einkaufen wuerde"). Rein, ohne Fenster.
+
+    Je Posten: Preis = `ueberbieten(beste Buy-Order)` (ein Tick darueber -
+    dieselbe Funktion wie der Knopf "Buy" der Shopping list) x (1 + Broker
+    Fee der Buy-Order). Drei Sicherungen, alle hin zur TEUREREN Seite oder
+    zur ehrlichen Auskunft (Regel 3):
+      * gibt es am Hub KEINE Buy-Order, bleibt der Posten beim Sell-Preis;
+      * waere die Buy-Order samt Gebuehr TEURER als der Sofortkauf, gilt
+        der Sell-Preis (niemand stellt so eine Order);
+      * ohne jeden Preis zaehlt der Posten 0 und wird GENANNT.
+    -> {"mat": Summe, "mit_order": [tid], "sell_preis": [tid],
+        "ohne_preis": [tid]} - ohne Fracht, die rechnet der Aufrufer wie
+    im Orderbuch-Zweig dazu."""
+    try:
+        brk = max(0.0, float(broker or 0.0))
+    except (TypeError, ValueError):
+        brk = 0.0
+    mat = 0.0
+    mit, sell, ohne = [], [], []
+    for tid, menge in (buy or {}).items():
+        try:
+            q = float(menge or 0)
+        except (TypeError, ValueError):
+            continue
+        if q <= 0:
+            continue
+        try:
+            bm = float((buy_max or {}).get(tid) or 0.0)
+        except (TypeError, ValueError):
+            bm = 0.0
+        try:
+            sp = float(sell_preis(tid) or 0.0)
+        except (TypeError, ValueError):
+            sp = 0.0
+        bo = float(ueberbieten(bm) or 0.0) * (1.0 + brk) if bm > 0 else 0.0
+        if bo > 0 and (sp <= 0 or bo < sp):
+            mat += q * bo
+            mit.append(tid)
+        elif sp > 0:
+            mat += q * sp
+            sell.append(tid)
+        else:
+            ohne.append(tid)
+    return {"mat": mat, "mit_order": mit, "sell_preis": sell,
+            "ohne_preis": ohne}
 
 
 def einkauf_posten(rows, feld, baut, nur_tids=None):
@@ -6323,6 +9307,1479 @@ def menge_aus_volumen(volumen, tage, prozent):
     return max(1, int(math.ceil(v / tg * p / 100.0 - 1e-9)))
 
 
+def plan_skill_bedarf(bps, req_map):
+    """ALLE PFLICHT-SKILLS EINES BAUPLANS (emm1068, Nutzer 27.11.2026: "alle
+    noetigen skills (mindestanforderungen) fuer diesen Bauplan").
+    `bps` = [(blueprint_id, activity_id)] - jede Blaupause, die der Plan
+    faehrt; `req_map` = `industry.bp_job_skills_map()`.
+    Rein -> {skill_id: {"level": hoechste verlangte Stufe, "akt": {activity},
+    "bps": Anzahl Blaupausen, die ihn verlangen}}."""
+    out = {}
+    for bp, akt in set(bps or ()):
+        for sid, lvl in ((req_map or {}).get((bp, akt)) or {}).items():
+            e = out.setdefault(int(sid), {"level": 0, "akt": set(), "bps": 0})
+            e["level"] = max(e["level"], int(lvl or 0))
+            e["akt"].add(int(akt))
+            e["bps"] += 1
+    return out
+
+
+# DIE SECHS SLOT-SKILLS (emm1125, Nutzer-Bild 29.11.2026 aus dem
+# Industriefenster: "diese skills fehlen noch in tools -> skills"). Sie sind
+# keine Pflicht-Skills (kein Job verlangt sie), bestimmen aber, wie viele
+# Jobs ein Charakter gleichzeitig faehrt. IDs = `industry._SLOT_SKILLS_*`;
+# die Namen sind die EVE-Namen (Rueckfall, wenn der Namens-Cache sie nicht
+# kennt). (id, name, art)
+SLOT_SKILLS = (
+    (3387, "Mass Production", "mfg"),
+    (24625, "Advanced Mass Production", "mfg"),
+    (3406, "Laboratory Operation", "sci"),
+    (24624, "Advanced Laboratory Operation", "sci"),
+    (45748, "Mass Reactions", "react"),
+    (45749, "Advanced Mass Reactions", "react"),
+)
+SLOT_SKILL_GUT = 4          # ab hier gruen; darunter gelb, 0 rot
+
+
+def skill_zelle(stufe, noetig):
+    """Farb-Urteil EINER Zelle im Fenster "Skills for this plan":
+    None (nicht geladen) -> None; Stufe 0 -> "null" (ROT, Nutzer: "mit roter
+    Farbe wird markiert bei welchem charakter noch lvl 0 ist"); unter der
+    Mindeststufe -> "wenig"; sonst "ok". Rein."""
+    if stufe is None:
+        return None
+    try:
+        v, n = int(stufe), int(noetig or 0)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return "null"
+    return "ok" if v >= n else "wenig"
+
+
+def plan_gesamtzeit(vor_s, end_s, copy_s=0, inv_s=0):
+    """GESAMTZEIT EINES BAUPLANS MIT COPYING UND INVENTION (emm1082, Nutzer
+    27.11.2026: "Copying und Inventions tragen nur dann zur gesamtzeit hinzu
+    wenn sie laenger dauern als alles andere ... man braucht die erfundenen
+    T2 kopien erst beim Endprodukt ... ansonsten muss man warten mit
+    Endprodukten bauen bis die T2 copys fertig sind").
+
+    `vor_s`  = alles VOR den Endprodukten (Fuel, Reaktionen, Komponenten),
+    `end_s`  = die Endprodukt-Stufe,
+    `copy_s` + `inv_s` = Kopieren, DANACH Invention (nacheinander - erst
+    aus der Kopie wird erfunden); beides laeuft NEBEN `vor_s` her.
+    Die Endprodukte starten, wenn BEIDES fertig ist:
+        gesamt = max(vor, copy + inv) + end
+    Rein -> (gesamt, wartezeit) - wartezeit > 0 heisst: die Endprodukte
+    warten so lange auf die T2-Kopien."""
+    def _z(x):
+        try:
+            return max(0.0, float(x or 0))
+        except (TypeError, ValueError):
+            return 0.0
+    vor, end, sci = _z(vor_s), _z(end_s), _z(copy_s) + _z(inv_s)
+    return max(vor, sci) + end, max(0.0, sci - vor)
+
+
+AUTO_PLAN_ZIELE = ("profit", "zeit")
+
+
+# ---------------------------------------------------------------------------
+# MEHRERE BAUPLAENE GLEICHZEITIG (emm1094, Nutzer 28.11.2026: "aktuell achtet
+# moma nicht darauf ob blueprints in benutzung sind ... wenn ich aber diese
+# Bauplaene gleichzeitig bauen will ..." -> "MoMa verteilt die verfuegbaren
+# Charakter und Slots und Blaupausen automatisch ... so dass die Plaene halt
+# in etwa gleich lange brauchen").
+#
+# EINHEITEN DER VERTEILUNG: je Charakter die ROLLE ("ein Charakter kann bei
+# Plan 1 Build und bei Plan 2 React") und je Blaupause/Formel die STUECKZAHL.
+# Gerechnet wird mit dem Run planner selbst (`industry.schedule_build`) auf
+# den Eingaben, die jeder Plan beim Speichern ablegt (`planer_eingabe`) -
+# keine zweite Rechnung (Regel 8a).
+PAR_ROLLEN = (("mfg", "bau_build_chars", "can_mfg", "mfg_slots"),
+              ("react", "bau_reaction_chars", "can_react", "reaction_slots"))
+PAR_FORSCHUNG = ("bau_invention_chars", "bau_copy_chars")
+PAR_UNENDLICH = float("inf")
+# Hoechstens so viele Nachbesserungen nach dem Verteilen (emm1105).
+PAR_NACHBESSERN = 12
+# Hoechstens so viele Zuege je Plan beim Feilen (emm1106).
+PAR_FEILEN = 10
+
+
+def planer_eingabe_schlank(jobs, chars, kw):
+    """Die Eingaben EINES Planerlaufs so klein, dass sie in den gespeicherten
+    Plan passen (JSON): Jobs, Charaktere (von `all_skills` nur die Skills, die
+    die Jobs wirklich brauchen) und die uebrigen Parameter. `kw` = die
+    Schluesselwort-Argumente von `schedule_build` (per_item_cap mit dem
+    BESITZ, nicht mit einer schon verkleinerten Zahl)."""
+    noetig = set()
+    js = []
+    for j in (jobs or []):
+        sk = sorted(int(x) for x in (j.get("sci_skills") or ()))
+        noetig.update(sk)
+        js.append({"tid": int(j["tid"]), "name": str(j.get("name") or ""),
+                   "runs": int(j.get("runs") or 0),
+                   "activity": int(j.get("activity") or 0),
+                   "base_time": float(j.get("base_time") or 0),
+                   "is_end": bool(j.get("is_end")),
+                   "is_fuel": bool(j.get("is_fuel")),
+                   "is_unrefined": bool(j.get("is_unrefined")),
+                   "reaction_tier": j.get("reaction_tier"),
+                   "te_factor": j.get("te_factor"),
+                   "sci_skills": sk})
+    cs = []
+    for c in (chars or []):
+        alle = c.get("all_skills") or {}
+        cs.append({"id": int(c["id"]), "name": str(c.get("name") or ""),
+                   "mfg_slots": int(c.get("mfg_slots") or 0),
+                   "reaction_slots": int(c.get("reaction_slots") or 0),
+                   "can_mfg": bool(c.get("can_mfg")),
+                   "can_react": bool(c.get("can_react")),
+                   # DIE END-ROLLE GEHOERT DAZU (emm1221). GEMESSEN
+                   # 03.12.2026: die gespeicherte Eingabe von "All 4
+                   # Mainfaction Ships" rechnete nachgespielt End product
+                   # 16,36 d, das Fenster 9,31 d - ohne `can_end` faellt
+                   # der Planer auf `can_mfg` zurueck, und statt 16
+                   # Charakteren bauten nur die 6 mit der
+                   # Komponenten-Rolle die Endprodukte. Alt-Eintraege ohne
+                   # das Feld behalten den Rueckfall.
+                   "can_end": bool(c.get("can_end", c.get("can_mfg"))),
+                   "mfg_time": float(c.get("mfg_time", 1.0) or 1.0),
+                   "react_time": float(c.get("react_time", 1.0) or 1.0),
+                   "all_skills": {str(s): int(alle.get(s) or 0)
+                                  for s in sorted(noetig) if s in alle}})
+
+    def _ints(d):
+        return {str(int(a)): int(b) for a, b in (d or {}).items()}
+    return {"jobs": js, "chars": cs,
+            "te_factor": float(kw.get("te_factor", 1.0) or 1.0),
+            "mfg_bp": int(kw.get("mfg_bp") or 1),
+            "react_bp": int(kw.get("react_bp") or 1),
+            "end_bp": int(kw.get("end_bp") or 1),
+            "fuel_ids": sorted(int(x) for x in (kw.get("fuel_ids") or ())),
+            "per_item_cap": _ints(kw.get("per_item_cap")),
+            "per_item_runs_cap": _ints(kw.get("per_item_runs_cap")),
+            "per_item_chars": {str(int(a)): sorted(int(x) for x in b)
+                               for a, b in (kw.get("per_item_chars") or {}).items()}}
+
+
+def planer_eingabe_aufruf(e, chars=None, cap=None):
+    """(jobs, chars, kwargs) fuer `industry.schedule_build` aus einer
+    gespeicherten Eingabe. `chars` / `cap` ersetzen die gespeicherten Werte
+    (die Verteilung probiert andere Charaktere und Stueckzahlen)."""
+    jobs = []
+    for j in (e.get("jobs") or []):
+        j2 = {a: b for a, b in j.items() if b is not None}
+        j2["sci_skills"] = set(j.get("sci_skills") or ())
+        jobs.append(j2)
+    cs = []
+    for c in (chars if chars is not None else (e.get("chars") or [])):
+        c2 = dict(c)
+        c2["all_skills"] = {int(a): int(b) for a, b in
+                            (c.get("all_skills") or {}).items()}
+        cs.append(c2)
+
+    def _ints(d):
+        return {int(a): int(b) for a, b in (d or {}).items()}
+    kw = {"te_factor": float(e.get("te_factor", 1.0) or 1.0),
+          "mfg_bp": int(e.get("mfg_bp") or 1),
+          "react_bp": int(e.get("react_bp") or 1),
+          "end_bp": int(e.get("end_bp") or 1),
+          "fuel_ids": set(int(x) for x in (e.get("fuel_ids") or ())),
+          "per_item_cap": (_ints(cap) if cap is not None
+                           else _ints(e.get("per_item_cap"))),
+          "per_item_runs_cap": _ints(e.get("per_item_runs_cap")),
+          "per_item_chars": ({int(a): set(int(x) for x in b) for a, b in
+                              (e.get("per_item_chars") or {}).items()} or None),
+          "stage_ziel": {}}
+    return jobs, cs, kw
+
+
+def planer_zeit(e, chars=None, cap=None):
+    """Summe der Stufenzeiten (Sekunden) eines Plans mit diesen Charakteren
+    und Stueckzahlen - der Run planner selbst rechnet."""
+    from .. import industry
+    jobs, cs, kw = planer_eingabe_aufruf(e, chars, cap)
+    if not jobs:
+        return 0.0
+    r = industry.schedule_build(jobs, cs, **kw)
+    return float(sum((r.get("stage_times") or {}).values()))
+
+
+def parallel_bp_aufteilen(eingaben):
+    """Blaupausen/Formeln auf die Plaene verteilen.
+
+    Je Sorte, die MEHRERE Plaene bauen: der Besitz (die groesste gespeicherte
+    Stueckzahl) wird nach der ARBEIT geteilt, die jeder Plan mit ihr hat
+    (Runs x Zeit je Run) - jeder bekommt mindestens 1. Reicht der Besitz
+    nicht fuer 1 je Plan, steht die Sorte in `knapp`: die Plaene muessen sich
+    dort im Spiel abwechseln. T2-Endprodukte bleiben draussen (deren Kopien
+    erfindet jeder Plan selbst).
+    -> ({pid: {tid: n}}, [(tid, name, besitz, anzahl_plaene)])"""
+    braucht = {}
+    for pid, e in (eingaben or {}).items():
+        cap = e.get("per_item_cap") or {}
+        for j in (e.get("jobs") or []):
+            if j.get("is_end"):
+                continue
+            tid = int(j["tid"])
+            if str(tid) not in cap and tid not in cap:
+                continue
+            besitz = int(cap.get(str(tid), cap.get(tid, 0)) or 0)
+            arbeit = float(j.get("runs") or 0) * float(j.get("base_time") or 0)
+            d = braucht.setdefault(tid, {"name": j.get("name") or str(tid),
+                                         "besitz": 0, "je": {}})
+            d["besitz"] = max(d["besitz"], besitz)
+            d["je"][pid] = d["je"].get(pid, 0.0) + arbeit
+    aus = {pid: {} for pid in (eingaben or {})}
+    knapp = []
+    for tid, d in sorted(braucht.items()):
+        pids = sorted(d["je"], key=lambda p: str(p))
+        besitz = max(1, d["besitz"])
+        if len(pids) == 1:
+            aus[pids[0]][tid] = besitz
+            continue
+        if besitz < len(pids):
+            knapp.append((tid, d["name"], besitz, len(pids)))
+            for p in pids:
+                aus[p][tid] = 1
+            continue
+        summe = sum(d["je"].values()) or float(len(pids))
+        rest = besitz - len(pids)                  # 1 ist jedem sicher
+        roh = {p: rest * ((d["je"][p] / summe) if summe else 1.0 / len(pids))
+               for p in pids}
+        teil = {p: 1 + int(roh[p]) for p in pids}
+        uebrig = besitz - sum(teil.values())
+        for p in sorted(pids, key=lambda p: (-(roh[p] - int(roh[p])), str(p))):
+            if uebrig <= 0:
+                break
+            teil[p] += 1
+            uebrig -= 1
+        for p in pids:
+            aus[p][tid] = teil[p]
+    return aus, knapp
+
+
+def parallel_verteilen(eingaben, zeit_fn=None, fortschritt=None,
+                       vergeben=None):
+    """Charakter-Rollen und Blaupausen auf mehrere Plaene verteilen, so dass
+    die Plaene etwa gleich lange brauchen.
+
+    `eingaben` = {plan_id: planer_eingabe}. Gierig: immer der Plan, der
+    gerade am LAENGSTEN braucht, bekommt die freie Rolle, die ihn am meisten
+    verkuerzt. Eine Rolle (Charakter x Bau bzw. Charakter x Reaktion) gehoert
+    genau EINEM Plan. Ein Plan ohne Charakter fuer eine Arbeit, die er hat,
+    zaehlt als unendlich lang - er kommt also zuerst dran.
+
+    -> {"rollen": {pid: {"mfg": [cid], "react": [cid]}},
+        "bp": {pid: {tid: n}}, "scarce": [...],
+        "zeit": {pid: sek}, "allein": {pid: sek}}
+    `allein` = die Zeit, wenn der Plan ALLE Rollen und den ganzen Besitz
+    fuer sich haette (zum Vergleich in der Anzeige)."""
+    zeit_fn = zeit_fn or planer_zeit
+    pids = sorted((eingaben or {}), key=lambda p: str(p))
+    bp, knapp = parallel_bp_aufteilen(eingaben)
+    pool = {}
+    for pid in pids:
+        for c in (eingaben[pid].get("chars") or []):
+            alt = pool.get(int(c["id"]))
+            if alt is None:
+                pool[int(c["id"])] = dict(c)
+            else:
+                for _r, _k, flag, slots in PAR_ROLLEN:
+                    alt[flag] = bool(alt.get(flag) or c.get(flag))
+                    alt[slots] = max(int(alt.get(slots) or 0),
+                                     int(c.get(slots) or 0))
+    frei = []
+    # `vergeben` = Rollen, die ein schon LAUFENDER Plan hat (emm1096): sie
+    # stehen den neuen Plaenen nicht zur Verfuegung - ein gestarteter Plan
+    # wird nie umverteilt.
+    _vergeben = {(int(c), str(r)) for c, r in (vergeben or ())}
+    for cid in sorted(pool):
+        for rolle, _k, flag, slots in PAR_ROLLEN:
+            if (cid, rolle) in _vergeben:
+                continue
+            if pool[cid].get(flag) and int(pool[cid].get(slots) or 0) > 0:
+                frei.append((cid, rolle))
+    bedarf = {}
+    for pid in pids:
+        js = eingaben[pid].get("jobs") or []
+        bedarf[pid] = {"mfg": any(int(j.get("activity") or 0) == 1 for j in js),
+                       "react": any(int(j.get("activity") or 0) != 1 for j in js)}
+    hat = {pid: set() for pid in pids}
+    eigen = {pid: {int(c["id"]): c for c in (eingaben[pid].get("chars") or [])}
+             for pid in pids}
+
+    def _chars(pid, einheiten):
+        cs = []
+        for cid in sorted({c for c, _r in einheiten}):
+            # DIE SKILLS DES EIGENEN PLANS (emm1096, gemessen: 97,0 h
+            # gerechnet gegen 88,0 h im Fenster). Jeder Plan speichert von
+            # einem Charakter nur die Skills, die SEINE Jobs brauchen - der
+            # gemeinsame Pool traegt die des zuerst gesehenen Plans. Wer in
+            # diesem Plan nie angehakt war, hat hier keine eigenen Daten;
+            # dann gilt der Pool (ohne Skill-Bonus = eher zu langsam, die
+            # sichere Seite).
+            c2 = dict(eigen[pid].get(cid) or pool[cid])
+            c2["can_mfg"] = (cid, "mfg") in einheiten
+            c2["can_react"] = (cid, "react") in einheiten
+            cs.append(c2)
+        return cs
+
+    def _zeit(pid, einheiten, cap):
+        for rolle in ("mfg", "react"):
+            if bedarf[pid][rolle] and not any(r == rolle for _c, r in einheiten):
+                return PAR_UNENDLICH
+        return float(zeit_fn(eingaben[pid], _chars(pid, einheiten), cap))
+
+    alle = set(frei)
+    allein = {}
+    for pid in pids:
+        _cap_voll = eingaben[pid].get("per_item_cap")
+        allein[pid] = _zeit(pid, alle, _cap_voll)
+    # DIE ZUTEILUNG ERGAENZT DEN BESITZ, SIE ERSETZT IHN NICHT (emm1096,
+    # gemessen: gemerkt 106,2 h, im Fenster 97,2 h). `bp[pid]` nennt nur die
+    # geteilten Sorten - die Stueckzahlen der T2-Endprodukte fehlen darin.
+    # Gerechnet wird deshalb mit dem vollen Satz, in dem die Zuteilung die
+    # geteilten Sorten ueberschreibt (wie `planer_fest_bauen`).
+    capv = {}
+    for pid in pids:
+        c = {str(a): int(b) for a, b in
+             (eingaben[pid].get("per_item_cap") or {}).items()}
+        for tid, n in bp[pid].items():
+            c[str(int(tid))] = int(n)
+        capv[pid] = c
+    zeit = {pid: _zeit(pid, hat[pid], capv[pid]) for pid in pids}
+    # GANZE CHARAKTERE (emm1106, Nutzer 28.11.2026: "wenn ein charakter bei
+    # einem Plan fuer reactions genommen wird soll er doch gleich beim selben
+    # Plan auch bauen ... sonst muss ich 1000 mal charaktere ein und aus und
+    # umloggen"). Verteilt wird nicht mehr die einzelne Rolle, sondern der
+    # CHARAKTER: ein Plan bekommt von ihm alle Rollen, die er braucht. Was
+    # der Plan nicht braucht (z.B. Reaktion bei einem Plan ohne Reaktionen),
+    # bleibt frei - ein anderer Plan nimmt so einen Rest aber erst, wenn ihm
+    # kein ganzer freier Charakter mehr hilft.
+    gesamt = len(frei) or 1
+
+    def _buendel(pid, cid, quelle):
+        return {u for u in quelle if u[0] == cid and bedarf[pid][u[1]]}
+
+    def _fremd(cid, pid):
+        return any(u[0] == cid for q in pids if q != pid for u in hat[q])
+
+    def _kandidaten(pid):
+        cids = sorted({u[0] for u in frei if bedarf[pid][u[1]]})
+        return ([c for c in cids if not _fremd(c, pid)],
+                [c for c in cids if _fremd(c, pid)])
+
+    def _nehmen(pid, einheiten, z):
+        nonlocal frei
+        hat[pid] |= set(einheiten)
+        frei = [u for u in frei if u not in einheiten]
+        zeit[pid] = z
+
+    def _schrittweise():
+        """Der Plan, der am laengsten braucht, bekommt den freien Charakter,
+        der ihn am meisten verkuerzt."""
+        satt = set()
+        while frei and len(satt) < len(pids):
+            if fortschritt is not None:
+                fortschritt(gesamt - len(frei), gesamt)
+            ziel = max([p for p in pids if p not in satt],
+                       key=lambda p: (zeit[p], allein[p], str(p)))
+            beste = None
+            # DEN REST EINES FREMDEN CHARAKTERS NUR IM NOTFALL (gemessen an
+            # seinen zwei Plaenen: sonst baute Leziris Lezflow fuer den
+            # einen Plan und reagierte fuer den anderen, obwohl zehn
+            # Charaktere frei waren): nur, wenn der Plan sonst gar nicht
+            # arbeiten kann.
+            _ganz, _rest = _kandidaten(ziel)
+            for gruppe in ([_ganz, _rest] if zeit[ziel] == PAR_UNENDLICH
+                           else [_ganz]):
+                for c in gruppe:
+                    b = _buendel(ziel, c, frei)
+                    z = _zeit(ziel, hat[ziel] | b, capv[ziel])
+                    if beste is None or z < beste[0]:
+                        beste = (z, b)
+                if beste is not None and (zeit[ziel] == PAR_UNENDLICH
+                                          or beste[0] < zeit[ziel]):
+                    break              # ein ganzer Charakter hilft - kein Rest
+            if beste is None or (zeit[ziel] != PAR_UNENDLICH
+                                 and beste[0] >= zeit[ziel]):
+                satt.add(ziel)                 # nichts Freies hilft ihm mehr
+                continue
+            _nehmen(ziel, beste[1], beste[0])
+
+    def _mehrere():
+        """MEHRERE AUF EINMAL (emm1106, gemessen an seinen zwei Plaenen: 10
+        Charaktere blieben frei, kein einzelner half - alle zusammen machten
+        die Baustufen aber 1,06 Tage kuerzer). Dem Plan alle freien ganzen
+        Charaktere geben; wird er schneller, die wieder abgeben, ohne die er
+        genauso schnell ist."""
+        for ziel in sorted(pids, key=lambda p: (-zeit[p], str(p))):
+            ganz = _kandidaten(ziel)[0]
+            if not ganz:
+                continue
+            neu = set()
+            for c in ganz:
+                neu |= _buendel(ziel, c, frei)
+            z = _zeit(ziel, hat[ziel] | neu, capv[ziel])
+            if z >= zeit[ziel]:
+                continue
+            for c in sorted({u[0] for u in neu}, reverse=True):
+                ohne = {u for u in neu if u[0] != c}
+                if _zeit(ziel, hat[ziel] | ohne, capv[ziel]) <= z:
+                    neu = ohne
+            _nehmen(ziel, neu, z)
+
+    def _feilen():
+        """FEILEN JE PLAN (emm1106). GEMESSEN an seinem Plan: der Run
+        planner wird mit einem Charakter MEHR oft langsamer (5 Charaktere
+        3,67 Tage, ein sechster dazu 5,30) - "dazugeben, solange es
+        hilft" bleibt deshalb haengen. Je Plan wird darum probiert, einen
+        freien Charakter dazuzunehmen, einen eigenen abzugeben oder einen
+        gegen einen freien zu tauschen - der beste Zug zaehlt, bis keiner
+        mehr die Zeit senkt (hoechstens PAR_FEILEN Zuege je Plan)."""
+        nonlocal frei
+        for ziel in sorted(pids, key=lambda p: (-zeit[p], str(p))):
+            for _zug in range(PAR_FEILEN):
+                ganz = _kandidaten(ziel)[0]
+                eigene = sorted({u[0] for u in hat[ziel]})
+                beste = None
+                zuege = ([(None, c) for c in ganz] + [(w, None) for w in eigene]
+                         + [(w, c) for w in eigene for c in ganz])
+                for w, c in zuege:
+                    weg = ({u for u in hat[ziel] if u[0] == w}
+                           if w is not None else set())
+                    dazu = _buendel(ziel, c, frei) if c is not None else set()
+                    z = _zeit(ziel, (hat[ziel] - weg) | dazu, capv[ziel])
+                    if z < zeit[ziel] and (beste is None or z < beste[0]):
+                        beste = (z, weg, dazu)
+                if beste is None:
+                    break
+                hat[ziel] = (hat[ziel] - beste[1]) | beste[2]
+                frei = [u for u in frei if u not in beste[2]] + sorted(beste[1])
+                zeit[ziel] = beste[0]
+
+    def _rang(z):
+        return sorted(z.values(), reverse=True)
+
+    def _nachbessern():
+        """NACHBESSERN (emm1105, gemessen 28.11.2026: mit MEHR Slots wurden
+        zwei von vier Plaenen langsamer). Dem LAENGSTEN Plan einen Charakter
+        eines anderen geben (oder einen gegen einen tauschen), solange
+        dadurch die Liste der Zeiten - laengster zuerst - kleiner wird.
+        Begrenzt (PAR_NACHBESSERN), damit der Knopf nicht haengt."""
+        nonlocal frei, zeit
+        schritte = 0
+        besser = True
+        while besser and schritte < PAR_NACHBESSERN and len(pids) > 1:
+            besser = False
+            ziel = max(pids, key=lambda p: (zeit[p], str(p)))
+            beste = None
+            for geber in pids:
+                if geber == ziel:
+                    continue
+                for c in sorted({u[0] for u in hat[geber]}):
+                    bc = {u for u in hat[geber] if u[0] == c}
+                    zu = {u for u in bc if bedarf[ziel][u[1]]}
+                    if not zu:
+                        continue
+                    # (a) verschieben, (b) gegen einen eigenen tauschen
+                    for w in [None] + sorted({u[0] for u in hat[ziel]}):
+                        bw = ({u for u in hat[ziel] if u[0] == w}
+                              if w is not None else set())
+                        zur = {u for u in bw if bedarf[geber][u[1]]}
+                        hz = (hat[ziel] - bw) | zu
+                        hg = (hat[geber] - bc) | zur
+                        zz = _zeit(ziel, hz, capv[ziel])
+                        if zz >= zeit[ziel]:
+                            continue
+                        zg = _zeit(geber, hg, capv[geber])
+                        neu = dict(zeit)
+                        neu[ziel], neu[geber] = zz, zg
+                        if _rang(neu) < _rang(zeit) and (
+                                beste is None or _rang(neu) < _rang(beste[0])):
+                            beste = (neu, geber, hz, hg,
+                                     (bc - zu) | (bw - zur))
+            if beste is not None:
+                zeit = beste[0]
+                hat[ziel], hat[beste[1]] = beste[2], beste[3]
+                frei = frei + sorted(beste[4])
+                schritte += 1
+                besser = True
+
+    def _abgeben():
+        """Wer einem Plan NICHTS bringt, wird wieder frei - weniger
+        Charaktere je Plan heisst weniger Umloggen, und der Freie kann einem
+        anderen Plan helfen."""
+        nonlocal frei
+        for pid in pids:
+            for c in sorted({u[0] for u in hat[pid]}, reverse=True):
+                bc = {u for u in hat[pid] if u[0] == c}
+                if _zeit(pid, hat[pid] - bc, capv[pid]) <= zeit[pid]:
+                    hat[pid] -= bc
+                    frei = frei + sorted(bc)
+
+    _schrittweise()
+    _mehrere()
+    _nachbessern()
+    _abgeben()
+    _schrittweise()
+    _mehrere()
+    _feilen()
+    _abgeben()
+    if fortschritt is not None:
+        fortschritt(gesamt, gesamt)
+    return {"rollen": {pid: {"mfg": sorted(c for c, r in hat[pid] if r == "mfg"),
+                             "react": sorted(c for c, r in hat[pid] if r == "react")}
+                       for pid in pids},
+            "bp": bp, "scarce": knapp, "zeit": zeit, "allein": allein,
+            "chars": {pid: _chars(pid, hat[pid]) for pid in pids}}
+
+
+def parallel_forschung(plaene, rollen_alt):
+    """Forschungs-Rollen (Invention, Copying) reihum auf die Plaene verteilen,
+    die sie heute benutzen. Der Run planner rechnet die Forschung nicht mit,
+    darum hier nach KOEPFEN statt nach Zeit - der Plan mit den meisten
+    Endprodukt-Runs faengt an.
+    `plaene` = [(pid, endprodukt_runs)], `rollen_alt` = {pid: {key: [cid]}}
+    -> {pid: {key: [cid]}}"""
+    aus = {pid: {k: [] for k in PAR_FORSCHUNG} for pid, _n in plaene}
+    for key in PAR_FORSCHUNG:
+        nutzer = [pid for pid, _n in sorted(plaene, key=lambda x: (-x[1], str(x[0])))
+                  if (rollen_alt.get(pid) or {}).get(key)]
+        if not nutzer:
+            continue
+        cids = sorted({int(c) for pid in nutzer
+                       for c in (rollen_alt.get(pid) or {}).get(key) or []})
+        for i, cid in enumerate(cids):
+            aus[nutzer[i % len(nutzer)]][key].append(cid)
+    return aus
+
+
+def bp_wurzel_ort(location_id, eltern, tiefe=8):
+    """Der ORT (Station/Struktur), an dem ein Gegenstand liegt: von seiner
+    `location_id` die Kette der Behaelter hinauf (`eltern` = {item_id:
+    location_id} aus der Asset-Liste), bis kein Behaelter mehr folgt.
+    Rein -> id oder None (keine Angabe)."""
+    try:
+        loc = int(location_id)
+    except (TypeError, ValueError):
+        return None
+    for _ in range(max(1, int(tiefe))):
+        nxt = (eltern or {}).get(loc)
+        if nxt is None:
+            return loc
+        try:
+            loc = int(nxt)
+        except (TypeError, ValueError):
+            return loc
+    return loc
+
+
+def ueberschuss_wert(plan, preise, reaktionen=None):
+    """WAS DER PLAN MEHR HERSTELLT, ALS ER BRAUCHT (emm1242, Nutzer
+    03.12.2026: "moeglichst wenig Reaction ueberschuss und moeglichst
+    perfekt gerundete Jobs" - erst messen, ob sich das lohnt). Rein, nur
+    lesen: `plan["surplus"]` ({Item: Stueck zu viel}, von `production_plan`
+    gemeldet) x Preis. -> {"gesamt", "reaktion", "bau", "ohne_preis",
+    "zeilen": [(tid, stueck, wert, ist_reaktion)]}, groesster Wert zuerst.
+    Ein Item ohne Preis zaehlt mit 0 und wird in `ohne_preis` gezaehlt."""
+    rea = set(reaktionen or ())
+    zeilen = []
+    ohne = 0
+    for t, n in ((plan or {}).get("surplus") or {}).items():
+        try:
+            n = float(n or 0)
+        except (TypeError, ValueError):
+            continue
+        if n <= 0:
+            continue
+        try:
+            p = float((preise or {}).get(t) or 0.0)
+        except (TypeError, ValueError):
+            p = 0.0
+        if p <= 0:
+            ohne += 1
+        zeilen.append((t, n, n * p, t in rea))
+    zeilen.sort(key=lambda z: (-z[2], str(z[0])))
+    return {"gesamt": sum(z[2] for z in zeilen),
+            "reaktion": sum(z[2] for z in zeilen if z[3]),
+            "bau": sum(z[2] for z in zeilen if not z[3]),
+            "ohne_preis": ohne, "zeilen": zeilen}
+
+
+def bp_originale_im_bestand(assets_struct):
+    """{Blaupausen-Typ: ORIGINALE} aus dem strukturierten Bestand aller
+    Charaktere (`_assets_struct`: Hangar + Inhalt aller Behaelter), ohne
+    die Kopien (`bp_kopien`, s. `esi.bp_kopien_aus_assets`). Rein.
+
+    Ein Stand OHNE `bp_kopien` (vor emm1241 geladen) liefert nichts: ohne
+    das Kennzeichen sind Original und Kopie nicht zu trennen, und eine
+    verbrauchte Kopie darf nie als Blaupause zaehlen (Regel 3). Die Karte
+    enthaelt auch Nicht-Blaupausen - der Aufrufer fragt nur Blaupausen-Typen
+    ab. ALTER: so alt wie der letzte grosse "Refresh"."""
+    out = {}
+    for st in (assets_struct or {}).values():
+        kop = (st or {}).get("bp_kopien")
+        if kop is None:
+            continue
+        ges = {}
+        for k, v in ((st or {}).get("hangar") or {}).items():
+            ges[k] = ges.get(k, 0) + int(v or 0)
+        for c in ((st or {}).get("containers") or []):
+            for k, v in ((c or {}).get("contents") or {}).items():
+                ges[k] = ges.get(k, 0) + int(v or 0)
+        for k, v in ges.items():
+            n = v - int(kop.get(k, 0) or 0)
+            if n > 0:
+                out[int(k)] = out.get(int(k), 0) + n
+    return out
+
+
+def bp_deckel_ergaenzen(deckel, plan_runs, product_to_bp, cache, im_job,
+                        originale, woanders=None):
+    """BLAUPAUSEN-DECKEL AUS DEM BESTAND ERGAENZEN (emm1241). Rein.
+
+    Fuer jedes Item, das der Plan baut: kennt der Bestand MEHR Originale
+    seiner Blaupause als die ESI-Blaupausenliste (freie Originale im
+    `cache` + alles, was laut `im_job` in einem Job steckt), kommt die
+    Differenz auf den Deckel. Ist die Liste vollstaendig, ist die
+    Differenz nie positiv (ein Original im Job fehlt im Bestand) - dann
+    aendert sich nichts. -> (neuer Deckel, {tid: ergaenzte Stueck})."""
+    out = dict(deckel or {})
+    erg = {}
+    gelistet = {}
+    for b in (cache or []):
+        if b.get("is_bpo"):
+            try:
+                q = int(b.get("quantity", 1) or 1)
+            except (TypeError, ValueError):
+                q = 1
+            gelistet[b.get("type_id")] = gelistet.get(b.get("type_id"), 0) + q
+    for typ, liste in (im_job or {}).items():
+        gelistet[typ] = gelistet.get(typ, 0) + len(liste or [])
+    # ORIGINALE, DIE DIE LISTE KENNT - ABER AN EINEM NICHT VERKNUEPFTEN ORT
+    # (`woanders`, emm1103). emm1254, Befund der Durchsicht (nachgestellt):
+    # der Bestand zaehlt ALLE Stationen, der Cache nur verknuepfte
+    # Baustrukturen. 1 Original an der Baustruktur + 3 in Jita ergab einen
+    # Deckel von 4 - der Planer haette vier Jobs nebeneinander geplant, wo
+    # eine Blaupause liegt. Was die Liste woanders kennt, ist nicht
+    # "fehlt in der Liste" und zaehlt hier als gelistet.
+    for typ, liste in (woanders or {}).items():
+        for b in (liste or []):
+            if (b or {}).get("is_bpo"):
+                try:
+                    q = int(b.get("quantity", 1) or 1)
+                except (TypeError, ValueError):
+                    q = 1
+                gelistet[typ] = gelistet.get(typ, 0) + q
+    for t, r in (plan_runs or {}).items():
+        try:
+            if int(r) < 1:
+                continue
+        except (TypeError, ValueError):
+            continue
+        bp = (product_to_bp or {}).get(t)
+        if not bp:
+            continue
+        fehlt = (int((originale or {}).get(bp[0], 0) or 0)
+                 - int(gelistet.get(bp[0], 0) or 0))
+        if fehlt > 0:
+            out[t] = int(out.get(t, 0) or 0) + fehlt
+            erg[t] = fehlt
+    return out, erg
+
+
+def bp_zaehlt_fuer_me(b, bauorte):
+    """Zaehlt diese eigene Blaupause fuer die ESI-ME/TE des Bauplans?
+    (emm1102, Nutzer 28.11.2026: "wenn man in Jita eine neue Blaupause
+    kauft hat die 0/0 und das wuerde dann alles verfaelschen, Blaupausen
+    sollen nur zaehlen wenn sie auf den verlinkten Baustrukturen liegen" -
+    und: "unabhaengig davon ob die in der bauschleife sind oder nicht, die
+    bauschleife befindet sich ja auch auf verlinkten Baustrukturen").
+
+    * ohne verknuepfte Baustruktur laesst sich "woanders" nicht sagen ->
+      alle zaehlen (wie bisher);
+    * Geister-Eintrag (Fertigungs-Job, Blaupause von ESI ausgeblendet) ->
+      nie: seine ME/TE sind Platzhalter, keine gelesenen Werte;
+    * im Job -> zaehlt, wenn der Job an einer verknuepften Baustruktur
+      laeuft (Nutzer: "sie muessen sich schon in der bauschleife einer
+      verlinkten struktur befinden"); Job-Ort unbekannt -> zaehlt;
+    * Ort unbekannt (`ort` fehlt: Asset-Abruf gescheitert, Corp-Buero) ->
+      zaehlt (Regel 3: im Zweifel die schlechtere Annahme);
+    * sonst nur, wenn der Ort eine verknuepfte Baustruktur ist. Rein."""
+    if b.get("geist"):
+        return False
+    if not bauorte:
+        return True
+    if b.get("in_job"):
+        _j = b.get("in_job")
+        _jo = _j.get("ort") if isinstance(_j, dict) else None
+        if _jo is None:
+            return True
+        try:
+            return int(_jo) in bauorte
+        except (TypeError, ValueError):
+            return True
+    ort = b.get("ort")
+    if ort is None:
+        return True
+    try:
+        return int(ort) in bauorte
+    except (TypeError, ValueError):
+        return True
+
+
+def runs_cap_ohne_t1(rcap, product_to_bp, t1_bps, enden=(),
+                     activity_max_runs=None):
+    """Runs-Deckel je Job OHNE die Kopien, die fuers Erfinden gezogen
+    wurden (emm1113, Nutzer 28.11.2026, Bild: "Rapid Light Missile Launcher
+    I 21 jobs 21x 10 runs" - "ich habe nur 1 blueprint ... 21 Slots
+    befuellen ist eine komplette dummheit").
+
+    GEMESSEN an seinem Plan: `per_item_runs_cap` trug fuer den Launcher I
+    (Bauteil des Launcher II) den Wert 10 - die Groesse seiner T1-KOPIEN
+    fuer die Invention. Die Stueckzahl (`_resolve_per_item_bp_cap`,
+    emm535) zaehlt bei solchen T1-Blaupausen laengst nur das Original;
+    der Runs-Deckel nahm trotzdem die kleinste Kopie. Ergebnis: 210 Runs
+    als 21 Jobs a 10 auf EINEM Original statt ein Job mit 210.
+
+    `t1_bps` = Blaupausen, aus denen der Plan erfindet (ihre Kopien sind
+    verplant). Deren Bauteil-Eintraege fallen weg; gilt fuer die
+    Blaupause ein SDE-Limit (`activity_max_runs`), bleibt DAS stehen.
+    ENDPRODUKTE (`enden`) bleiben unberuehrt - ihr Deckel kommt aus
+    Invention / "Own BPC". Rein -> {tid: n}."""
+    p2b = product_to_bp or {}
+    t1 = set()
+    for x in (t1_bps or ()):
+        try:
+            t1.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    end = set()
+    for x in (enden or ()):
+        try:
+            end.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    out = {}
+    for a, b in (rcap or {}).items():
+        try:
+            tid, n = int(a), int(b)
+        except (TypeError, ValueError):
+            continue
+        bp = p2b.get(tid)
+        if tid in end or not bp or int(bp[0]) not in t1:
+            out[tid] = n
+            continue
+        try:
+            m = int((activity_max_runs or {}).get((bp[0], bp[1]), 0) or 0)
+        except (TypeError, ValueError):
+            m = 0
+        if m >= 1:
+            out[tid] = m
+    return out
+
+
+def eingabe_t1_bps(eingabe, product_to_bp, invention_for_bpc=None):
+    """T1-Blaupausen, aus denen die ENDEN einer gespeicherten Planer-Eingabe
+    erfunden werden - EINE Quelle (Regel 9) fuer `parallel_cap_frisch` und
+    den Runs-Deckel (emm1113). Rein -> set."""
+    p2b = product_to_bp or {}
+    t1 = set()
+    for j in ((eingabe or {}).get("jobs") or []):
+        if not j.get("is_end"):
+            continue
+        bp = p2b.get(int(j["tid"]))
+        inv = (invention_for_bpc or {}).get(bp[0]) if bp else None
+        if inv:
+            try:
+                t1.add(int(inv[0]))
+            except (TypeError, ValueError, IndexError):
+                pass
+    return t1
+
+
+def parallel_cap_frisch(eingabe, frei, im_job, product_to_bp,
+                        invention_for_bpc=None):
+    """Die Stueckzahlen (`per_item_cap`) einer gespeicherten Planer-Eingabe
+    mit dem FRISCHEN Blaupausen-Besitz (emm1099, Nutzer 28.11.2026 "1 ja":
+    "Distribute" holt den Besitz selbst, statt mit dem Stand vom letzten
+    Speichern zu rechnen - ein eingefrorener Plan haelt seinen Stand fest,
+    emm681, und sah nachgekaufte Blaupausen deshalb nie).
+
+    Gezaehlt wird wie die Stufen-Ladung des Run planners (Regel 9, derselbe
+    Helfer `bp_parallel_slots`): bei Komponenten und Reaktionen FREIE UND
+    BELEGTE Blaupausen (emm633; Nutzer-Entscheid 28.11.2026: auch die in
+    Forschung/Kopie zaehlen), T1-Blaupausen, aus denen der Plan erfindet,
+    nur als Originale (emm535). ENDPRODUKTE behalten ihre gespeicherte Zahl -
+    die kommt aus der Invention bzw. "Own BPC" des Plans, nicht aus dem
+    Hangar. Ein Bauteil ohne eigene Blaupause verliert seinen Eintrag (wie
+    live: dann gilt die pauschale Stufen-Zahl). Rein -> {tid: n}."""
+    p2b = product_to_bp or {}
+    alt = {}
+    for a, b in ((eingabe or {}).get("per_item_cap") or {}).items():
+        try:
+            alt[int(a)] = int(b)
+        except (TypeError, ValueError):
+            continue
+    jobs = (eingabe or {}).get("jobs") or []
+    t1 = eingabe_t1_bps(eingabe, p2b, invention_for_bpc)
+    je = {}
+    for b in list(frei or []) + [x for liste in (im_job or {}).values()
+                                 for x in (liste or [])]:
+        if b.get("type_id") is not None:
+            je.setdefault(int(b["type_id"]), []).append(b)
+    neu = dict(alt)
+    for j in jobs:
+        if j.get("is_end"):
+            continue
+        tid = int(j["tid"])
+        bp = p2b.get(tid)
+        if not bp:
+            continue
+        treffer = je.get(int(bp[0]))
+        n = (MainWindowHelpers.bp_parallel_slots(
+            treffer, nur_bpo=int(bp[0]) in t1)[0] if treffer else 0)
+        if n:
+            neu[tid] = int(n)
+        else:
+            neu.pop(tid, None)
+    return neu
+
+
+def planer_rest_eingabe(eingabe, rest):
+    """Die Planer-Eingabe mit den NOCH OFFENEN Runs (emm1099, "Redistribute
+    the rest"): `rest` = {tid: offene Runs} aus dem Run planner des Plans
+    (`_rest_runs_jetzt` - geliefert, abgehakt und zugeordnet-laufend sind
+    schon abgezogen). Ein Item ohne Rest faellt heraus; ein Item, das `rest`
+    nicht kennt, behaelt seine Plan-Runs (Regel 3: lieber zu viel Arbeit
+    annehmen). Ohne `rest` kommt die Eingabe unveraendert zurueck. Rein."""
+    if not rest:
+        return dict(eingabe or {})
+    r = {}
+    for a, b in rest.items():
+        try:
+            r[int(a)] = int(b)
+        except (TypeError, ValueError):
+            continue
+    jobs = []
+    for j in ((eingabe or {}).get("jobs") or []):
+        tid = int(j["tid"])
+        runs = min(int(j.get("runs") or 0), r[tid]) if tid in r \
+            else int(j.get("runs") or 0)
+        if runs > 0:
+            jobs.append(dict(j, runs=runs))
+    return dict(eingabe or {}, jobs=jobs)
+
+
+def planer_teile(e, chars=None, cap=None):
+    """(alles VOR den Endprodukten, Endprodukt-Stufe) in Sekunden - die zwei
+    Teile, aus denen `plan_gesamtzeit` die Gesamtzeit mit Copying/Invention
+    macht. Der Run planner selbst rechnet; die Summe ist `planer_zeit`."""
+    from .. import industry
+    jobs, cs, kw = planer_eingabe_aufruf(e, chars, cap)
+    if not jobs:
+        return 0.0, 0.0
+    st = industry.schedule_build(jobs, cs, **kw).get("stage_times") or {}
+    end = float(st.get("end", 0) or 0)
+    return max(0.0, float(sum(st.values())) - end), end
+
+
+# ---------------------------------------------------------------------------
+# ZUSATZKOPIEN EINES T1-ORIGINALS FUER DEN BAU (emm1123).
+# Nutzer 29.11.2026: "koennte moma zusaetzliche T1 kopien anordern um damit
+# spaeter die produktion von T1 Huellen schneller zu machen? ... Aber nur so
+# dass es Sinn macht wenn der Bauplan droht laenger zu werden als noetig nur
+# weil ich auf T1 Produktion warten muss ... fuer T2 produktion muss ich ja
+# sowieso die T1 Huelle kopieren, also wieso nicht gleich ein paar
+# zusaetzliche kopien?" - nach der Messung an seinem Plan: "ja okey nur dann".
+#
+# EIN ORIGINAL TRAEGT NUR EINEN BAU-JOB. Mit k-1 Zusatzkopien laufen k Jobs
+# gleichzeitig (das Original baut den k-ten Teil selbst). Die Kopien kosten
+# aber KOPIERZEIT am selben Original (in den Spieldaten rund 80 % der
+# Bauzeit je Run) und stehen in derselben Kette wie die Invention-Kopien.
+# DESHALB WIRD NICHT GESCHAETZT, SONDERN GERECHNET (Regel 8a): der Run planner
+# (`planer_teile` -> `schedule_build`) und die Forschungsrechnung
+# (`forschung_zeit`) rechnen den Plan MIT den Zusatzkopien noch einmal, und
+# nur wenn die GESAMTZEIT (`plan_gesamtzeit`) dabei um mindestens
+# ZUSATZ_MIN_GEWINN_S sinkt, gibt es einen Vorschlag.
+# VORSICHTIG GERECHNET: sind die Zusatzkopien erst NACH dem Start der
+# Komponenten-Stufe fertig, wird die ganze Zeit vor den Endprodukten um die
+# Verspaetung verlaengert; und das Kopieren zaehlt wie im Run planner VOR der
+# Invention (eine laengere Kopier-Stufe verlaengert die Forschung).
+# ---------------------------------------------------------------------------
+ZUSATZ_MIN_GEWINN_S = 600        # unter 10 Minuten lohnt kein Kopierjob
+ZUSATZ_MAX_JOBS = 20
+# (emm1195) VORPRUEFUNG: bringt ein Kandidat bei keiner dieser Job-Zahlen
+# (und beim Hoechstwert) die Mindest-Ersparnis, wird er nicht weiter
+# durchprobiert. Und der letzte Lauf wird gemerkt - dieselben Eingaben
+# rechnen nicht noch einmal.
+ZUSATZ_PROBEN = (2, 4, 8)
+_ZUSATZ_MERKER = {"schluessel": None, "ergebnis": None}
+
+
+def zusatzkopien_vorschlag(pe, fe, kandidaten):
+    """`pe` = Planer-Eingabe (`planer_eingabe_schlank`), `fe` = Forschungs-
+    Eingabe (`forschung_eingabe_schlank`), beide OHNE Zusatzkopien;
+    `kandidaten` = [(tid, t1_blaupause, Kopier-Sekunden je Run)] - T1-Bauteile
+    des Plans, deren Original der Plan ohnehin kopiert.
+    -> {tid: {"k": Jobs gleichzeitig, "runs": Runs je Job, "t1": Blaupause,
+              "cps": Kopier-Sekunden je Run, "vorher": s, "nachher": s}}
+    (leer = nichts lohnt sich). Rein."""
+    import copy as _cp
+    import math
+    from .. import industry
+    if not pe or not (pe.get("jobs") or []):
+        return {}
+    fe = fe or {}
+
+    def _rechne(pe_, fe_, tid=None, t1=None):
+        jobs, cs, kw = planer_eingabe_aufruf(pe_)
+        st = industry.schedule_build(jobs, cs, **kw).get("stage_times") or {}
+        end = float(st.get("end", 0) or 0)
+        vor = max(0.0, float(sum(st.values())) - end)
+        cp, iv = forschung_zeit(fe_)
+        spaet = 0.0
+        if tid is not None:
+            start = sum(float(st.get(k_, 0) or 0) for k_ in (
+                "fuel", "unrefined", "reaction_1", "reaction_2"))
+            kette = [float(s) for _b, t, s in (fe_.get("kopie") or [])
+                     if int(t or 0) == int(t1)]
+            ketten = {int(t or 0) for _b, t, _s in (fe_.get("kopie") or [])}
+            slots = sum(int(s or 0) for _c, s in (fe_.get("copy_chars") or []))
+            orig = max(1, int((fe_.get("orig") or {}).get(str(int(t1)), 1) or 1))
+            fertig = (sum(kette) / orig) if slots >= len(ketten) else cp
+            spaet = max(0.0, fertig - start)
+        return plan_gesamtzeit(vor + spaet, end, cp, iv)[0]
+
+    # GEMERKT (emm1195, Nutzer 02.12.2026: "wollte gerade fuel slider
+    # verstellen, wieder gefreezed"): die Suche lief bei JEDEM Fuellen des
+    # Run planners neu - bei seinem Plan 400 Planer-Laeufe, 7,5 s hier, 20 s
+    # und mehr im laufenden Programm, dazu bis zu zwei Folge-Neuaufbauten
+    # mit DERSELBEN Rechnung. Gleiche Eingaben -> gleiches Ergebnis.
+    try:
+        import json as _js1195
+        _key1195 = _js1195.dumps([pe, fe, sorted(
+            [int(a), int(b), float(c or 0)] for a, b, c in (kandidaten or []))],
+            sort_keys=True, default=str)
+    except Exception:
+        _key1195 = None
+    if _key1195 is not None and _ZUSATZ_MERKER.get("schluessel") == _key1195:
+        return _cp.deepcopy(_ZUSATZ_MERKER.get("ergebnis") or {})
+    try:
+        ges = _rechne(pe, fe)
+    except Exception:
+        return {}
+    if not (ges < PAR_UNENDLICH):
+        return {}
+    slots_bau = sum(int(c.get("mfg_slots") or 0) for c in (pe.get("chars") or [])
+                    if c.get("can_mfg"))
+    arbeit = {int(j["tid"]): float(j.get("runs") or 0) * float(j.get("base_time") or 0)
+              for j in pe["jobs"] if not j.get("is_end")}
+    runs = {int(j["tid"]): int(j.get("runs") or 0)
+            for j in pe["jobs"] if not j.get("is_end")}
+    aus = {}
+    pe_akt, fe_akt = pe, fe
+    for tid, t1, cps in sorted(kandidaten or [],
+                               key=lambda x: (-arbeit.get(int(x[0]), 0), int(x[0]))):
+        tid, t1, cps = int(tid), int(t1), float(cps or 0)
+        R = runs.get(tid, 0)
+        if R < 2 or cps <= 0 or tid in aus:
+            continue
+        best = None
+        _kmax1195 = max(1, min(ZUSATZ_MAX_JOBS, R, slots_bau))
+
+        def _eingabe1195(k):
+            """(Runs je Job, Planer-, Forschungs-Eingabe) mit k Jobs."""
+            r = int(math.ceil(R / k))
+            pe2 = _cp.deepcopy(pe_akt)
+            pe2.setdefault("per_item_cap", {})[str(tid)] = k
+            pe2.setdefault("per_item_runs_cap", {})[str(tid)] = r
+            fe2 = _cp.deepcopy(fe_akt)
+            fe2.setdefault("kopie", []).append([-tid, t1, cps * r * (k - 1)])
+            fe2.setdefault("orig", {}).setdefault(str(t1), 1)
+            return r, pe2, fe2
+
+        def _probe1195(k):
+            _r, pe2, fe2 = _eingabe1195(k)
+            return _rechne(pe2, fe2, tid, t1)
+        # VORPRUEFUNG: lohnt dieser Kandidat UEBERHAUPT? Ein Bauteil, das
+        # die Stufe nicht aufhaelt, wird durch mehr Kopien nicht schneller -
+        # bei ihm 19 von 21 Kandidaten. Erst wenn eine Probe die
+        # Mindest-Ersparnis bringt, wird jede Job-Zahl durchgerechnet.
+        _lohnt1195 = False
+        for _kp in sorted({_k for _k in ZUSATZ_PROBEN + (_kmax1195,)
+                           if 2 <= _k <= _kmax1195}):
+            try:
+                if ges - _probe1195(_kp) >= ZUSATZ_MIN_GEWINN_S:
+                    _lohnt1195 = True
+                    break
+            except Exception:
+                continue
+        if not _lohnt1195:
+            continue
+        for k in range(2, _kmax1195 + 1):
+            r, pe2, fe2 = _eingabe1195(k)
+            try:
+                g = _rechne(pe2, fe2, tid, t1)
+            except Exception:
+                continue
+            if best is None or g < best[0] - 1.0:
+                best = (g, k, r, pe2, fe2)
+        if best is not None and ges - best[0] >= ZUSATZ_MIN_GEWINN_S:
+            aus[tid] = {"k": best[1], "runs": best[2], "t1": t1, "cps": cps,
+                        "vorher": ges, "nachher": best[0]}
+            ges, pe_akt, fe_akt = best[0], best[3], best[4]
+    if _key1195 is not None:
+        _ZUSATZ_MERKER["schluessel"] = _key1195
+        _ZUSATZ_MERKER["ergebnis"] = _cp.deepcopy(aus)
+    return aus
+
+
+def forschung_eingabe_schlank(kopie, originale, inv, copy_chars, inv_chars):
+    """Die Eingaben der Stufen Copying + Invention eines Plans, klein genug
+    fuer den gespeicherten Plan (emm1099, Nutzer "3 ja": Forschung in die
+    Verteilung einrechnen). `kopie` = [(bp, t1, Sekunden des Kopierjobs)],
+    `originale` = {t1: Anzahl Originale}, `inv` = [(bp, Jobs, Sekunden je
+    Job)], `*_chars` = [(cid, Science-Slots)] - genau die Werte, mit denen
+    der Run planner seine Science-Stufen rechnet. Rein."""
+    def _i(x):
+        try:
+            return int(x or 0)
+        except (TypeError, ValueError):
+            return 0
+    k = [[_i(bp), _i(t1), float(s or 0)] for bp, t1, s in (kopie or [])]
+    t1s = {x[1] for x in k if x[1]}
+    return {"kopie": k,
+            "orig": {str(t): _i((originale or {}).get(t)) for t in sorted(t1s)},
+            "inv": [[_i(bp), _i(n), float(s or 0)] for bp, n, s in (inv or [])],
+            "copy_chars": [[_i(c), _i(s)] for c, s in (copy_chars or [])],
+            "inv_chars": [[_i(c), _i(s)] for c, s in (inv_chars or [])]}
+
+
+def forschung_zeit(e, copy_chars=None, inv_chars=None):
+    """(Copying-Sekunden, Invention-Sekunden) aus einer gespeicherten
+    Forschungs-Eingabe - mit DENSELBEN Helfern wie der Run planner
+    (`kopier_schritte`, `science_verteilen`, `science_dauer`; Regel 8a).
+    `copy_chars` / `inv_chars` ersetzen die gespeicherten Charaktere (die
+    Verteilung probiert andere). Ohne Charakter fuer eine Stufe, die Jobs
+    hat -> unendlich. Rein."""
+    e = e or {}
+    cc = [(int(c), int(s)) for c, s in
+          (copy_chars if copy_chars is not None else e.get("copy_chars") or [])]
+    ic = [(int(c), int(s)) for c, s in
+          (inv_chars if inv_chars is not None else e.get("inv_chars") or [])]
+    kopie = [(int(bp), int(t1), float(s)) for bp, t1, s in (e.get("kopie") or [])]
+    inv = [(int(bp), int(n), float(s)) for bp, n, s in (e.get("inv") or [])
+           if int(n) > 0]
+    cp = 0.0
+    if kopie:
+        if not any(s > 0 for _c, s in cc):
+            cp = PAR_UNENDLICH
+        else:
+            t1je = {bp: t1 for bp, t1, _s in kopie}
+            sek = {bp: s for bp, _t1, s in kopie}
+            orig = {int(a): int(b) for a, b in (e.get("orig") or {}).items()}
+            vert, wab = [], 0
+            for grp in kopier_schritte([(bp, 1) for bp, _t1, _s in kopie],
+                                       t1je, orig):
+                wmax = wab
+                for cid, welle, liste in science_verteilen(grp, cc):
+                    welle += wab
+                    wmax = max(wmax, welle)
+                    vert.append((cid, welle, liste))
+                wab = wmax
+            cp = float(science_dauer(vert, lambda b: sek.get(b, 0.0),
+                                     slots=dict(cc),
+                                     kette=lambda b: t1je.get(b) or None))
+    iv = 0.0
+    if inv:
+        if not any(s > 0 for _c, s in ic):
+            iv = PAR_UNENDLICH
+        else:
+            sek_i = {bp: s for bp, _n, s in inv}
+            iv = float(science_dauer(
+                science_verteilen([(bp, n) for bp, n, _s in inv], ic),
+                lambda b: sek_i.get(b, 0.0), slots=dict(ic)))
+    return cp, iv
+
+
+def parallel_forschung_zeit(eingaben, belegt=None, heim=None):
+    """Forschungs-Charaktere (Copying, Invention) NACH ZEIT auf die Plaene
+    verteilen (emm1099) - vorher reihum nach Koepfen (`parallel_forschung`),
+    weil die Forschungszeit nicht bekannt war.
+
+    `eingaben` = {pid: forschung_eingabe}, `belegt` = {(cid, Schluessel)}
+    der Rollen, die ein laufender Plan schon hat. Je Stufe: jeder Plan mit
+    Jobs bekommt zuerst EINEN Charakter (der mit der laengsten Forschung
+    zuerst), die uebrigen gehen einzeln an den Plan, dessen Forschung gerade
+    am laengsten dauert. Rein.
+    -> ({pid: {Schluessel: [cid]}}, {pid: {Schluessel: [(cid, slots)]}})"""
+    stufen = (("bau_copy_chars", "copy_chars", "kopie", 0),
+              ("bau_invention_chars", "inv_chars", "inv", 1))
+    pids = sorted((eingaben or {}), key=str)
+    _bel = {(int(c), str(k)) for c, k in (belegt or ())}
+    hat = {pid: {s[0]: [] for s in stufen} for pid in pids}
+
+    def _dauer(pid, idx):
+        return forschung_zeit(
+            eingaben[pid], hat[pid]["bau_copy_chars"],
+            hat[pid]["bau_invention_chars"])[idx]
+
+    for key, feld, arbeit, idx in stufen:
+        nutzer = [p for p in pids if (eingaben[p] or {}).get(arbeit)]
+        if not nutzer:
+            continue
+        pool = {}
+        for p in nutzer:
+            for c, s in ((eingaben[p] or {}).get(feld) or []):
+                if int(c) > 0 and int(s) > 0 and (int(c), key) not in _bel:
+                    pool[int(c)] = max(pool.get(int(c), 0), int(s))
+        # ERST DIE EIGENEN (emm1106, Nutzer: "nicht zu fest splitten ...
+        # sonst muss ich 1000 mal charaktere ein und aus und umloggen"):
+        # `heim` = {pid: Charaktere, die fuer diesen Plan schon bauen oder
+        # reagieren}. Ein Plan forscht zuerst mit seinen eigenen; freie
+        # Charaktere (bei keinem Plan) kommen danach; der Charakter eines
+        # ANDEREN Plans nur, wenn ein Plan sonst gar nicht forschen kann.
+        _heim = {p: {int(c) for c in ((heim or {}).get(p) or ())}
+                 for p in pids}
+        _irgendwo = set().union(*_heim.values()) if _heim else set()
+        benutzt = set()
+        for p in sorted(nutzer, key=lambda p: (-_dauer(p, idx), str(p))):
+            for c in sorted(_heim[p] & set(pool)):
+                if c in benutzt:
+                    continue          # forscht schon fuer einen anderen Plan
+                vor = _dauer(p, idx)
+                hat[p][key].append((c, pool[c]))
+                if vor == PAR_UNENDLICH or _dauer(p, idx) < vor:
+                    benutzt.add(c)
+                else:
+                    hat[p][key].pop()
+        for p in nutzer:
+            if _dauer(p, idx) != PAR_UNENDLICH:
+                continue
+            for c in sorted(pool):          # Notfall: sonst forscht er nie
+                if c in benutzt or c not in _irgendwo:
+                    continue
+                if any(c == x for q in nutzer for x, _s in hat[q][key]):
+                    continue
+                if not any(c not in _heim[q] for q in [p]):
+                    continue
+                # nur, wenn auch kein freier Charakter da ist
+                if any(f not in _irgendwo and f not in benutzt for f in pool):
+                    break
+                hat[p][key].append((c, pool[c]))
+                benutzt.add(c)
+                break
+        for c in sorted(pool):
+            if c in benutzt or c in _irgendwo:
+                continue
+            # Der Plan mit der laengsten Forschung zuerst; hilft ihm der
+            # Charakter nicht (z.B. nur EIN Original zum Kopieren), geht er
+            # an den naechsten. Hilft er keinem, bleibt er frei.
+            for p in sorted(nutzer, key=lambda p: (-_dauer(p, idx),
+                                                   len(hat[p][key]), str(p))):
+                vor = _dauer(p, idx)
+                hat[p][key].append((c, pool[c]))
+                if vor == PAR_UNENDLICH or _dauer(p, idx) < vor:
+                    break
+                hat[p][key].pop()
+    return ({pid: {k: [c for c, _s in v] for k, v in hat[pid].items()}
+             for pid in pids}, hat)
+
+
+def planer_fest_bauen(eingabe, chars, cap):
+    """Die FESTE Eingabe eines gleichzeitig gebauten Plans (emm1096,
+    Nutzer 28.11.2026: "wir muessen es hinbekommen dass sich nichts mehr
+    veraendert nach starten des multi multi bauauftrages"). GEMESSEN an
+    zwei eingefrorenen Plaenen: dieselbe Eingabe ergibt im Run planner
+    exakt dieselbe Zuteilung - also wird die EINGABE festgeschrieben
+    (zugeteilte Charaktere mit Slots und Tempo, Stueckzahlen, TE), nicht
+    eine zweite Tabelle. `chars` = die zugeteilten Charaktere mit ihren
+    Rollen, `cap` = {tid: zugeteilte Stueckzahl}."""
+    fest = dict(eingabe or {})
+    fest["chars"] = [dict(c) for c in (chars or [])]
+    voll = {str(a): int(b) for a, b in ((eingabe or {}).get("per_item_cap") or {}).items()}
+    for tid, n in (cap or {}).items():
+        voll[str(int(tid))] = int(n)
+    fest["per_item_cap"] = voll
+    return fest
+
+
+def planer_fest_anwenden(fest, jobs, chars):
+    """Die LIVE gebauten Eingaben eines Planerlaufs durch die
+    festgeschriebenen ersetzen. Die Jobs selbst (Runs, Fortschritt)
+    bleiben die des Fensters - nur ihr TE-Faktor kommt aus `fest`.
+    Die Charakter-OBJEKTE des Fensters bleiben erhalten (der Runplaner
+    liest daraus weiter Namen und Skills), ueberschrieben werden Slots,
+    Tempo und Rollen; wer nicht zugeteilt ist, faellt heraus.
+    -> (jobs, chars, kwargs fuer schedule_build) oder None, wenn `fest`
+    nicht zu den Jobs passt (andere Items) - dann rechnet das Fenster
+    wie sonst."""
+    if not fest or not (fest.get("chars") or []):
+        return None
+    _j, _c, kw = planer_eingabe_aufruf(fest)
+    te = {int(j["tid"]): j.get("te_factor") for j in _j}
+    if {int(j["tid"]) for j in (jobs or [])} != set(te):
+        return None
+    jobs2 = []
+    for j in jobs:
+        j2 = dict(j)
+        # ohne eigenen TE-Faktor in der festen Eingabe gilt der globale -
+        # ein inzwischen live gesetzter Wert darf dann NICHT durchkommen.
+        if te.get(int(j["tid"])) is not None:
+            j2["te_factor"] = te[int(j["tid"])]
+        else:
+            j2.pop("te_factor", None)
+        jobs2.append(j2)
+    live = {int(c["id"]): c for c in (chars or [])}
+    chars2 = []
+    for c in _c:
+        c2 = dict(live.get(int(c["id"])) or c)
+        for k in ("mfg_slots", "reaction_slots", "can_mfg", "can_react",
+                  "mfg_time", "react_time"):
+            c2[k] = c[k]
+        chars2.append(c2)
+    return jobs2, chars2, kw
+
+
+def parallel_summe(zeilen):
+    """Kennzahlen ALLER gleichzeitig gebauten Plaene zusammen (emm1097,
+    Nutzer 28.11.2026: "soll das Fenster zeigen wie lange ich habe fuer
+    alle Parallel Bauplaene zusammen, und wieviel Profit und margin ich
+    mache nach abschluss aller Plaene").
+    `zeilen` = [(sekunden | None, gewinn | None, kosten | None)] je Plan.
+    Zeit = der LAENGSTE Plan (sie laufen nebeneinander, nicht
+    nacheinander). Gewinn/Kosten = Summe ueber die Plaene MIT Schaetzung;
+    `ohne` zaehlt die uebrigen - eine Summe, in der ein Plan fehlt, wird
+    als solche gezeigt, nicht als Gesamtzahl verkauft.
+    -> {zeit, gewinn, kosten, marge, ohne, ohne_zeit}"""
+    zeit, gewinn, kosten, ohne, ohne_zeit, mit = None, 0.0, 0.0, 0, 0, 0
+    for z, g, k in (zeilen or []):
+        if z:
+            zeit = max(zeit or 0.0, float(z))
+        else:
+            ohne_zeit += 1
+        if g is None or k is None:
+            ohne += 1
+            continue
+        gewinn += float(g)
+        kosten += float(k)
+        mit += 1
+    return {"zeit": zeit, "gewinn": gewinn if mit else None,
+            "kosten": kosten if mit else None,
+            "marge": plan_marge_pct(gewinn, kosten) if mit else None,
+            "no_est": ohne, "no_time": ohne_zeit}
+
+
+def parallel_belegt(plaene, parallel_ids, ausser=None):
+    """Was die gleichzeitig gebauten Plaene belegen - aus Sicht eines
+    ANDEREN Plans (`ausser` = dessen id, None = neuer Plan).
+    Abgeschlossene Plaene belegen nichts.
+    -> ({(cid, rollen_key): plan_name}, {tid: reservierte Stueckzahl})"""
+    ids = {str(x) for x in (parallel_ids or [])}
+    rollen, bp = {}, {}
+    for p in (plaene or []):
+        if not isinstance(p, dict) or str(p.get("id")) not in ids:
+            continue
+        if p.get("done_manual") or str(p.get("id")) == str(ausser):
+            continue
+        name = str(p.get("label") or p.get("item_name") or "?")
+        for key, liste in (p.get("rollen") or {}).items():
+            for cid in (liste or []):
+                rollen.setdefault((int(cid), str(key)), name)
+        for tid, n in (p.get("bp_res") or {}).items():
+            bp[int(tid)] = bp.get(int(tid), 0) + int(n or 0)
+    return rollen, bp
+
+
+def parallel_cap(cap, eigene, fremde):
+    """Stueckzahlen fuer den Run planner des offenen Plans.
+    `eigene` = {tid: n} (der Plan baut gleichzeitig mit anderen und hat
+    diese Zuteilung) oder None; `fremde` = {tid: von anderen reserviert}.
+    Eigene Zuteilung gilt (nie mehr als der Besitz); sonst Besitz minus
+    Fremdes, mindestens 1."""
+    aus = dict(cap or {})
+    if eigene is not None:
+        for tid, n in eigene.items():
+            tid, n = int(tid), int(n or 0)
+            if n > 0:
+                aus[tid] = min(int(aus.get(tid, n) or n), n)
+        return aus
+    for tid, n in (fremde or {}).items():
+        tid = int(tid)
+        if tid in aus:
+            aus[tid] = max(1, int(aus[tid]) - int(n or 0))
+    return aus
+
+
+def t2_kopien_liste(needs, hat_runs=None, hat_kopien=None, originale=()):
+    """Die Zeilen der Liste "T2 copies needed" (emm1361) - rein.
+
+    NUTZER 11.12.2026: "ich wuensche im Bauplan zu sehen als Liste wieviele
+    BPC T2 ich am Ende von welchen haben muss um alle meine endprodukte
+    bauen zu koennen. Ich will das wissen um von anfang an den BPC T2
+    ueberschuss den ich inventet habe ingame aus dem Hangar zu entfernen."
+
+    `needs` = {bp: {tid, runs_noetig, runs_je_kopie}} aus den
+    Invention-Karten (`_bd_invention_needs`). `hat_runs` / `hat_kopien` =
+    eigene freie Kopien (`industry.owned_bp_runs` / `owned_bpc_kopien`);
+    None heisst NICHT GELADEN - dann bleiben Besitz und Ueberschuss None
+    ("wir wissen es nicht" ist nicht "du hast keine", Regel 1).
+    GEZAEHLT WIRD IN RUNS: eigene Kopien koennen verschieden viele Runs
+    tragen (ohne Decryptor 1, mit Symmetry 3) - die Stueckzahl allein sagt
+    nicht, ob es reicht. `kopien_noetig` = Runs / Runs je Kopie des Plans,
+    AUFgerundet (Regel 3)."""
+    aus = []
+    for bp, d in (needs or {}).items():
+        try:
+            noetig = int((d or {}).get("runs_noetig") or 0)
+            je = max(1, int((d or {}).get("runs_je_kopie") or 1))
+            tid = int((d or {}).get("tid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if noetig <= 0:
+            continue
+        kop = -(-noetig // je)
+        original = bp in (originale or ())
+        hr = (None if hat_runs is None or original
+              else int((hat_runs or {}).get(bp, 0) or 0))
+        hk = (None if hat_kopien is None or original
+              else int((hat_kopien or {}).get(bp, 0) or 0))
+        aus.append({"bp": bp, "tid": tid, "runs_noetig": noetig,
+                    "runs_je_kopie": je, "kopien_noetig": kop,
+                    "original": original, "hat_runs": hr, "hat_kopien": hk,
+                    "ueber_runs": None if hr is None else max(0, hr - noetig),
+                    "fehlt_runs": None if hr is None else max(0, noetig - hr)})
+    return aus
+
+
+def plan_sortier_rang(info, eingefroren):
+    """Sortierschluessel einer Plan-Karte fuer "Sort by progress" (rein).
+
+    (emm1359, Nutzer 11.12.2026: "sinnvoll wenn der button nur
+    eingefrorene plaene sortiert?" -> "bauen".) Drei Gruppen:
+      0  EINGEFRORENE offene Plaene - der am weitesten gebaute zuerst;
+      1  Plaene IN ARBEIT (nicht eingefroren) - in ihrer bisherigen Folge
+         (gleicher Schluessel, die Sortierung ist stabil). Vorher mischten
+         sie sich mit 0 % unter die eingefrorenen: ein Plan, an dem noch
+         geplant wird, hat keinen Baufortschritt;
+      2  FERTIGE (von Hand abgeschlossen, Stueckzahl erreicht oder 100 %).
+    `info` = {qty, built, pct, done_manual} aus der Fertig-Pruefung.
+    Nur ANZEIGE - die Bau-Prioritaet kommt aus `plan_rang`."""
+    info = info or {}
+    _q = int(info.get("qty") or 0)
+    _b = int(info.get("built") or 0)
+    _pc = info.get("pct")
+    if _pc is None:
+        _pc = (100.0 * _b / _q) if _q else 0.0
+    fertig = bool(info.get("done_manual")) or (_q and _b >= _q) or _pc >= 100
+    if fertig:
+        return (2, -float(_pc))
+    if not eingefroren:
+        return (1, 0.0)
+    return (0, -float(_pc))
+
+
+def plan_marge_pct(gewinn, kosten):
+    """Marge in Prozent wie im Bauplan-Fenster: Gewinn / gesamte Kosten
+    (Bau + eigene Fahrten + Extrakosten). None ohne Kosten - dann gibt es
+    nichts zu teilen und die Karte zeigt nichts (emm1090)."""
+    try:
+        g, k = float(gewinn), float(kosten)
+    except (TypeError, ValueError):
+        return None
+    if k <= 0:
+        return None
+    return g / k * 100.0
+
+
+def auto_plan_tiefe(lagen, ziel, grenze_pct):
+    """WELCHE FERTIGUNGSTIEFE "AUTO BUILD PLAN" NIMMT (emm1061, Nutzer
+    27.11.2026: "einen button der einfach Auto Build Plan heisst und alles
+    perfekt einstellt ... 2 optionen cheapest Way oder Cheapest Time, also so
+    schnell wie moeglich bauen, so dass es sich aber dennoch lohnt").
+
+    `lagen` = [(schluessel, gewinn, marge_pct, bau_sekunden)] - je Stufe das,
+    was der Bauplan nach dem Umschalten WIRKLICH zeigt (gemessen, nicht
+    geschaetzt); gewinn/marge None = ohne Verkaufspreis nicht bewertbar.
+    `ziel` "profit": der hoechste Gewinn (Gleichstand: die kuerzere Bauzeit).
+    `ziel` "zeit": die kuerzeste Bauzeit unter den Stufen, die Gewinn machen
+    UND deren Marge mindestens `grenze_pct` ist (Nutzer-Entscheid: die
+    Ziel-Marge aus den Einstellungen); Gleichstand: der hoehere Gewinn.
+    Erreicht KEINE Stufe die Grenze, gewinnt der hoechste Gewinn - lieber
+    langsam verdienen als schnell nichts.
+    Rein -> (schluessel | None, grund) mit grund "profit" / "fastest" /
+    "none" (Grenze von keiner Stufe erreicht)."""
+    brauchbar = [l for l in (lagen or []) if l and l[1] is not None]
+    if not brauchbar:
+        return None, "none"
+
+    def _meister(ls):
+        return max(ls, key=lambda l: (float(l[1]), -float(l[3] or 0)))
+
+    if ziel != "zeit":
+        return _meister(brauchbar)[0], "profit"
+    try:
+        grenze = float(grenze_pct or 0)
+    except (TypeError, ValueError):
+        grenze = 0.0
+    lohnt = [l for l in brauchbar
+             if float(l[1]) > 0 and l[2] is not None and float(l[2]) >= grenze]
+    if not lohnt:
+        return _meister(brauchbar)[0], "none"
+    return min(lohnt, key=lambda l: (float(l[3] or 0), -float(l[1])))[0], "fastest"
+
+
+# Ab wann zwei Bauzeiten als "etwa gleich" gelten (emm1078) - dann
+# entscheiden die Runden. Eine SETZUNG, keine Messung (dem Nutzer gesagt).
+AUTO_RUNDEN_TOLERANZ = 0.10
+
+
+def auto_dec_schnell(vor, nach, grenze_pct, runden_vor=None, runden_nach=None):
+    """Ist die Decryptor-Wahl `nach` im Schnell-Modus BESSER als `vor`
+    (emm1061)? Lagen = (schluessel, gewinn, marge_pct, bau_sekunden).
+    Immer Bedingung: Gewinn bleibt, die Marge haelt die Grenze (ohne
+    Verkaufspreis entscheidet nur die Zeit).
+
+    OHNE Runden: nur wenn die Bauzeit WIRKLICH kuerzer ist.
+
+    MIT Runden (emm1078, Nutzer 27.11.2026, zweimal: "fastest build ist
+    nicht unbedingt am schnellsten ... fewest build slots ist schneller,
+    weil ich mehrere Bauslots gleichzeitig belegen kann und weniger
+    Bau-Runden habe" - und nach emm1076: "wird immernoch fastest build
+    decryptor gewaehlt"). GEMESSEN an seinen Bildern: mit den TE-Decryptoren
+    rechnet der Planer 4 d 15 h 10 m fuer die Endstufe, mit den
+    Runs-Decryptoren 4 d 15 h 31 m - 21 Minuten Unterschied, aber 5 und mehr
+    Runden statt einer. Der Planer rechnet jede Runde als SOFORT neu
+    gestartet; in Wirklichkeit muss er dafuer am Rechner sein. Deshalb:
+      - deutlich kuerzer (mehr als die Toleranz) gewinnt immer;
+      - bei ETWA GLEICHER Bauzeit (innerhalb der Toleranz) gewinnt, wer
+        WENIGER RUNDEN hat (weniger Neustarts von Hand);
+      - bei gleichen Runden entscheidet die Zeit.
+    Rein -> bool."""
+    try:
+        tv, tn = float(vor[3] or 0), float(nach[3] or 0)
+        if nach[2] is None or nach[1] is None:
+            if vor[2] is not None:
+                return False
+        elif not (float(nach[1]) > 0
+                  and float(nach[2]) >= float(grenze_pct or 0)):
+            return False
+        if runden_vor is None or runden_nach is None:
+            return tn < tv
+        rv, rn = int(runden_vor), int(runden_nach)
+        if tn < tv * (1.0 - AUTO_RUNDEN_TOLERANZ):
+            return True
+        if tn <= tv * (1.0 + AUTO_RUNDEN_TOLERANZ) and rn < rv:
+            return True
+        return rn <= rv and tn < tv
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
 DECRYPTOR_ZIELE = ("profit", "runs", "zeit", "chance")
 
 
@@ -6530,3 +10987,943 @@ def prozent_lesen(text):
     if not (0.0 <= v <= 100.0):
         return None
     return round(v, 2)
+
+
+# ---------------------------------------------------------------------------
+# BAUSTRUKTUREN SIND KEINE HANDELSPLAETZE (emm1132). Nutzer 29.11.2026 mit Bild
+# des "Buy from"-Dropdowns: "hier sind strukturen drin die keine market hubs
+# sein koennen, baustrukturen koennen kein markt Modul fitten" - auf die
+# Rueckfrage "Ja, ausblenden".
+# Ausgeblendet wird eine gemerkte Struktur, wenn sie im Structures-Reiter als
+# Baustruktur VERKNUEPFT ist UND ihr Typ dort ein Engineering Complex, eine
+# Refinery oder eine Astrahus ist. Fortizar und Keepstar bleiben - sein
+# eigener Handels-Keepstar ist zugleich Baustruktur.
+# EHRLICH: fuer Raitaru, Athanor, Tatara und Astrahus ist "kein Markt-Modul"
+# belegt (nur L/XL, keine Refinery); Azbel und Sotiyo KOENNTEN laut EVE-Uni-
+# Wiki eines tragen. Dass sie hier trotzdem verschwinden, ist der Entscheid
+# des Nutzers - wer in einer Azbel handelt, verknuepft sie nicht als
+# Baustruktur.
+# ---------------------------------------------------------------------------
+OHNE_MARKT_TYPEN = ("raitaru", "azbel", "sotiyo", "athanor", "tatara",
+                    "astrahus")
+
+
+def ohne_markt_ids(bau_structures, markt_cache=None) -> set:
+    """{structure_id}: verknuepfte Baustrukturen, die kein Hub sind. Rein.
+
+    (emm1137) PLUS jede Struktur, fuer die die ESI-Probe "kein Markt"
+    gemessen hat (`struct_market_cache[sid] is False`) - derselbe Filter,
+    den die Hub-Box oben, Regional Trading und Market Stocks schon immer
+    benutzen. Bis dahin kannten ihn die Dropdowns im Bauplan nicht: beim
+    Nutzer standen dort 14 Strukturen ohne Markt. "Unbekannt" (kein
+    Eintrag) blendet nichts aus."""
+    aus = set()
+    for _k, _v in (markt_cache or {}).items():
+        if _v is False:
+            try:
+                aus.add(int(_k))
+            except (TypeError, ValueError):
+                pass
+    for b in (bau_structures or []):
+        if str((b or {}).get("type") or "").lower() not in OHNE_MARKT_TYPEN:
+            continue
+        try:
+            sid = int(b.get("link_structure_id") or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        if sid:
+            aus.add(sid)
+    return aus
+
+
+# ---------------------------------------------------------------------------
+# FAHRTEN JE HUB (emm1134). Nutzer 29.11.2026 am Bild (drei Kauf-Hubs, Zeile
+# "2 trip(s) a 350'000 m3"): "ich habe 3 hubs gewaehlt.. wie ist das jetzt mit
+# den Trips? es braucht mindestens 3 trips nicht nur 2". Die Zeile teilte nur
+# das GESAMTVOLUMEN durch den Frachtraum - von jedem Hub, der etwas liefert,
+# faehrt aber mindestens eine Fuhre.
+# Aufgeteilt wird mit DENSELBEN Helfern wie die Einkaufslisten je Hub
+# (`industry.multihub_leiter` / `multihub_split`, Regel 8a). Was kein Hub-Buch
+# deckt, bleibt beim gescannten Hub (Schluessel "").
+# ---------------------------------------------------------------------------
+def fahrten_je_hub(mengen, vols, books, fracht, cap):
+    """{hub: [m3, Fahrten]} fuer die Einkaufsliste `mengen` {tid: Stueck}.
+    `books` = Hub-Buecher des Scans, `fracht` = ISK/m3 je Hub, `cap` =
+    Frachtraum in m3 (<= 0: Fahrten 0). Fahrten AUFgerundet, mindestens 1 je
+    Hub mit Volumen. Rein."""
+    import math
+    from .. import industry
+    m3 = {}
+    for tid, q in (mengen or {}).items():
+        try:
+            tid, q = int(tid), int(q or 0)
+        except (TypeError, ValueError):
+            continue
+        v = float((vols or {}).get(tid, 0) or 0)
+        if q <= 0 or v <= 0:
+            continue
+        lt = industry.multihub_leiter(books or {}, tid, fracht or {}, v)
+        teile, rest = industry.multihub_split(lt, q) if lt else ({}, q)
+        for hub, (n, _roh, _mit) in teile.items():
+            m3[hub] = m3.get(hub, 0.0) + n * v
+        if rest > 0:
+            m3[""] = m3.get("", 0.0) + rest * v
+    cap = float(cap or 0)
+    return {h: [x, (max(1, int(math.ceil(x / cap))) if cap > 0 else 0)]
+            for h, x in m3.items() if x > 0}
+
+
+# ---------------------------------------------------------------------------
+# TRANSPORT-ZEILE IN EINER ZEILE (emm1144). Nutzer 30.11.2026 mit Bild der
+# Kopfkarte: "diese Karte hier nimmt mir in der Hoehe zu viel Platz ... Die
+# Trip Warnung darf gerne kleiner sein". Die Warnung stand als eigene, 15 px
+# grosse Zeile UNTER der Volumen-Angabe; jetzt haengt sie in normaler Groesse
+# dahinter. Rein, damit die Zusammensetzung ohne Fenster pruefbar ist.
+# ---------------------------------------------------------------------------
+def transport_zeile(base, warnungen, farbe):
+    """Volumen-Text und Warnungen als EINE Zeile (HTML), Warnungen farbig
+    und fett, aber ohne eigene Schriftgroesse. Leere Teile fallen weg."""
+    teile = [str(base or "")]
+    for w in (warnungen or []):
+        if w:
+            teile.append(f'<span style="color:{farbe}; font-weight:700;">'
+                         f'{w}</span>')
+    return "  \u00b7  ".join(x for x in teile if x)
+
+
+# ---------------------------------------------------------------------------
+# RUECKFRACHT DER ENDPRODUKTE (emm1146). Nutzer 01.12.2026: "ich muss ja meine
+# gebauten Produkte auch wieder auf die Handelsstation zurueckbringen ...
+# fertig gebaute produkte haben einen viel hoeheren Kubik als einzelteile ...
+# Hinfahrt Raw Material Freight Costs / Retour Fahrt Endproduct Freight Costs".
+# Gerechnet wird mit DERSELBEN Fuhren-Regel wie die Hinfahrt
+# (`industry.fracht_fuhren`). Im Multi-Plan traegt jedes Ende die Fracht
+# seines EIGENEN Volumens - die Summe trifft die Gesamtkosten exakt.
+# ---------------------------------------------------------------------------
+def fracht_endprodukte(enden, vols, satz, cap, min_vol, pauschale):
+    """`enden` {tid: gebaute Stueck}, `vols` {tid: m3 je Stueck, gepackt}.
+    -> {"volumen", "fuhren", "kosten", "zuschlag", "je_ende": {tid: ISK},
+        "vol_je_ende": {tid: m3}}. Rein."""
+    from .. import industry
+    vol_je = {}
+    for tid, q in (enden or {}).items():
+        try:
+            v = float((vols or {}).get(int(tid), 0) or 0) * int(q or 0)
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            vol_je[int(tid)] = v
+    gesamt = float(sum(vol_je.values()))
+    f = industry.fracht_fuhren(gesamt, satz, cap, min_vol, pauschale)
+    je = ({x: f["kosten"] * v / gesamt for x, v in vol_je.items()}
+          if gesamt > 0 else {})
+    return {"volumen": gesamt, "fuhren": f["fuhren"], "kosten": f["kosten"],
+            "zuschlag": f["zuschlag"], "je_ende": je, "vol_je_ende": vol_je}
+
+
+def frachtraum_rueck(settings) -> float:
+    """FRACHTRAUM DER RUECKFAHRT (emm1147, Nutzer 01.12.2026: "Rueckfahrt und
+    hinfahrt Frachtkapazitaet kann unterschiedlich sein"). Eigener Wert
+    `bau_transport_m3_end`; 0/leer = derselbe Frachtraum wie auf der
+    Hinfahrt (`bau_transport_m3`) - so rechnet ohne Eingabe alles wie in
+    emm1146."""
+    def _z(k):
+        try:
+            return max(0.0, float((settings or {}).get(k, 0) or 0))
+        except (TypeError, ValueError):
+            return 0.0
+    return _z("bau_transport_m3_end") or _z("bau_transport_m3")
+
+
+# ---------------------------------------------------------------------------
+# STOCK LOCATIONS: ENTFERNTE ORTE (emm1151). Nutzer 01.12.2026: "ich moechte
+# gerne per rechtsklick locations entfernen aus der Liste, ich will sie
+# wiederholen in dem ich die Struktur neu verlinke".
+# Gemerkt wird je entferntem Ort, ob er beim letzten Hinsehen VERLINKT war.
+# Zurueck kommt er beim UEBERGANG "nicht verlinkt -> verlinkt" - also beim
+# Verlinken eines unverlinkten Orts, und bei einem verlinkten erst nach
+# Loesen und erneutem Verlinken ("neu verlinken"). So braucht es keinen Haken
+# an jeder der fuenf Stellen, die eine Verlinkung schreiben.
+# ---------------------------------------------------------------------------
+def lager_weg_abgleich(weg, verlinkt):
+    """`weg` {str(ort): war_verlinkt}, `verlinkt` = aktuell verlinkte
+    Ort-Nummern. -> (neues weg, [zurueckgeholte Orte als str]). Rein."""
+    try:
+        ver = {int(x) for x in (verlinkt or [])}
+    except (TypeError, ValueError):
+        ver = set()
+    bleibt, zurueck = {}, []
+    for o, war in dict(weg or {}).items():
+        try:
+            ist = int(o) in ver
+        except (TypeError, ValueError):
+            continue                      # kaputter Eintrag: verwerfen
+        if ist and not war:
+            zurueck.append(str(o))
+        else:
+            bleibt[str(o)] = bool(ist)
+    return bleibt, zurueck
+
+
+def lager_orte_ohne_weg(orte, weg):
+    """Die Ort-Liste von Stock locations OHNE die entfernten Orte (emm1151).
+    `orte` [(ort, name, menge)], `weg` = entfernte Orte (Schluessel als
+    Text). Eigene Funktion, damit die Zusage GERECHNET pruefbar ist - die
+    erste Mutation dagegen blieb blind, weil nur der Quelltext gelesen wurde."""
+    w = {str(x) for x in (weg or ())}
+    if not w:
+        return list(orte or [])
+    return [x for x in (orte or []) if str(x[0]) not in w]
+
+
+# ---------------------------------------------------------------------------
+# DIE KARTE ZEIGT DIE ZAHL DES FENSTERS (emm1158). Nutzer 01.12.2026: "warum
+# kopierst du nicht einfach genau die Profit Zahl vom Bauplan und laesst sie
+# in my blueprints anzeigen?" Das Fenster merkt seinen letzten Gewinn-Stand im
+# Plan (`fenster_stand`), die Karte zeigt ihn - solange er zu DIESEM Plan
+# passt: gleiche Menge, gleiche Endprodukte (`plan_sig`). Sonst rechnet die
+# Karte wie bisher selbst.
+# ---------------------------------------------------------------------------
+def plan_sig(qty, enden):
+    """Signatur eines Plans fuer den Abgleich Fenster <-> Karte: Menge und
+    Endprodukte (sortiert). JSON-fest (nur Listen und Zahlen)."""
+    try:
+        q = int(qty or 0)
+    except (TypeError, ValueError):
+        q = 0
+    out = []
+    for e in (enden or []):
+        try:
+            out.append([int(e[0]), int(e[1])])
+        except (TypeError, ValueError, IndexError):
+            continue
+    return [q, sorted(out)]
+
+
+def fenster_stand_gueltig(p):
+    """Der gemerkte Stand des Fensters, wenn er zu Plan `p` passt - sonst
+    None. Eingefrorene Plaene bleiben bei ihrer eigenen Rechnung (Einkauf
+    fest, Verkauf live)."""
+    fs = (p or {}).get("fenster_stand")
+    if not isinstance(fs, dict) or (p or {}).get("frozen"):
+        return None
+    try:
+        float(fs["profit"]); float(fs["total"]); float(fs["net_sell"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if fs.get("sig") != plan_sig(p.get("qty"), p.get("enden")):
+        return None
+    return fs
+
+
+# ---------------------------------------------------------------------------
+# SCIENCE-ZEIT JE ZUGEWIESENEM CHARAKTER (emm1161). Nutzer 01.12.2026: "Zeit
+# soll ueberall mit den richtigen Skills des von MoMa zugewiesenen charakters
+# gerechnet werden" - sein Bild: Medium EM Shield Reinforcer I, 3 x 16 Runs,
+# Spiel 09:27:56, MoMa 11 h 8 m. Nachgerechnet: MoMa 0,348 = Azbel 0,8 x Rig
+# 0,58 x Science 5 (0,75) OHNE Advanced Industry; das Spiel 0,296 = dasselbe
+# x 0,85. Die Zeit galt fuer EINEN Charakter je Blaupause (den der
+# Invention-Karte) - gefahren wird der Job aber von dem, dem der Run planner
+# ihn zuteilt (hier Peanut Motor, Advanced Industry 5).
+# ---------------------------------------------------------------------------
+def science_skills(sk):
+    """(Advanced Industry, Science) aus den Skills EINES Charakters -
+    Schluessel als Text oder Zahl. None, wenn keine Skills geladen sind."""
+    if not isinstance(sk, dict) or not sk:
+        return None
+    try:
+        return (int(sk.get("3388") or sk.get(3388) or 0),
+                int(sk.get("3402") or sk.get(3402) or 0))
+    except (TypeError, ValueError):
+        return None
+
+
+def science_zeit_je_char(sek, art, basis_skills, char_skills):
+    """Sekunden eines Science-Jobs fuer den Charakter, der ihn faehrt.
+    `sek` ist mit `basis_skills` (adv, sci) gerechnet; `char_skills` sind die
+    des zugewiesenen Charakters. `art` "copy" (Advanced Industry 3 %/Stufe
+    UND Science 5 %/Stufe) oder "inv" (nur Advanced Industry) - dieselben
+    Saetze wie `industry.science_jobzeit`. Fehlt eine der beiden Angaben,
+    bleibt `sek` unveraendert (lieber die alte Zahl als eine geratene)."""
+    try:
+        sek = float(sek or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not basis_skills or not char_skills:
+        return sek
+
+    def _f(sk):
+        adv = min(5, max(0, int(sk[0] or 0)))
+        sci = min(5, max(0, int(sk[1] or 0)))
+        f = 1.0 - 0.03 * adv
+        if art == "copy":
+            f *= 1.0 - 0.05 * sci
+        return f
+    try:
+        fb, fc = _f(basis_skills), _f(char_skills)
+    except (TypeError, ValueError, IndexError):
+        return sek
+    return sek * fc / fb if fb > 0 else sek
+
+
+def science_schnell_zuerst(auftraege, chars, dauer, tempo):
+    """DER SCHNELLERE CHARAKTER BEKOMMT DEN GROESSEREN JOB (emm1162, Nutzer
+    01.12.2026: "falls 2 charakter das selbe koennen der eine Aber schneller
+    ist, sollte der schnellere Charakter den groesseren Job bekommen. So
+    koennen wir nochmal Zeit einsparen, Zeit ist bei produktion ALLES!").
+
+    `auftraege` [(schluessel, n)], `chars` [(cid, slots)]; `dauer(schluessel)`
+    -> Sekunden eines Jobs (ohne Skills), `tempo(cid)` -> Zeitfaktor des
+    Charakters (kleiner = schneller). -> (auftraege, chars) neu gereiht:
+    laengster Job zuerst, schnellster Charakter zuerst - `science_verteilen`
+    fuellt die Charaktere der Reihe nach, also landet das Laengste beim
+    Schnellsten. Gleichstand behaelt die alte Reihenfolge (stabil). Rein.
+
+    MEHR SLOTS GEHT VOR (emm1301, Nutzer 07.12.2026: "achte darauf das
+    Charaktere mit mehr Bau/Science slots bevorzugt werden, lieber 1
+    charakter mit 10 Bauslots waehlen als 2 charakter mit je 5 Slots"):
+    die Charaktere stehen zuerst nach ihrer SLOT-ZAHL (meiste zuerst), erst
+    bei gleicher Slot-Zahl nach dem Tempo. Bei gleich grossen Charakteren
+    gilt also weiter emm1162; ein Charakter mit wenigen Science-Slots kommt
+    erst dran, wenn die grossen voll sind."""
+    def _z(fn, x, vorgabe):
+        try:
+            return float(fn(x))
+        except Exception:
+            return vorgabe
+    a = sorted(enumerate(list(auftraege or [])),
+               key=lambda x: (-_z(dauer, x[1][0], 0.0), x[0]))
+    def _slots(ch):
+        try:
+            return int(ch[1] or 0)
+        except (TypeError, ValueError, IndexError):
+            return 0
+    c = sorted(enumerate(list(chars or [])),
+               key=lambda x: (-_slots(x[1]), _z(tempo, x[1][0], 1.0), x[0]))
+    return [x for _i, x in a], [x for _i, x in c]
+
+
+def zeilen_nach_dauer(alist):
+    """Die Job-Zeilen EINES Charakters im Run planner: laengste Dauer oben,
+    kuerzeste unten (emm1164, Nutzer 01.12.2026: "sortiere auch gleich die
+    Jobs nach dauer lang oben kurz unten"). Dauer = `seconds` der Zuteilung
+    (die Wanduhr dieses Charakters fuer das Item); bei Gleichstand wie bisher
+    die meisten Runs zuerst. Nur die REIHENFOLGE der Anzeige - Zuteilung,
+    Zeiten und Haken-Schluessel bleiben. Rein."""
+    def _k(a):
+        try:
+            sek = float(a.get("seconds") or 0)
+        except (TypeError, ValueError):
+            sek = 0.0
+        try:
+            runs = int(a.get("runs") or 0)
+        except (TypeError, ValueError):
+            runs = 0
+        return (-sek, -runs)
+    return sorted(list(alist or []), key=_k)
+
+
+# ---------------------------------------------------------------------------
+# HAKEN OHNE ITEM-ZAEHLER (emm1165). NACHGESTELLT 01.12.2026 (Nutzerfrage "7
+# Runs, 4 gebaut, dann aendern sich die Skills - koennen Materialverluste
+# entstehen?"): Plan 7 Runs, ESI 4 geliefert, in `checked_runplan` liegt noch
+# der Schluessel einer Zeile ueber 7 Runs, der Zaehler je Item
+# (`_bd_runplan_erledigt`) steht aber auf 0 - z.B. weil der Nutzer den Haken
+# an der Zeile eines ANDEREN Charakters geloest hat und das Item danach
+# zurueckgewandert ist. `_rest_geliefert_jetzt` zaehlte dann 7 erledigt, das
+# Material fuer 3 Runs fiel von der Einkaufsliste. Grund: der emm747-Deckel
+# greift nur fuer Items im Haken-Stand, und der entsteht aus dem Zaehler.
+# Ein Haken ohne Zaehler ist kein frischer Klick (der fuehrt den Zaehler
+# immer mit) - er zaehlt deshalb nur, soweit ESI ihn belegt (Regel 3).
+# ---------------------------------------------------------------------------
+def haken_ohne_zaehler(hand, stand, belegt):
+    """`hand` {tid: abgehakte Runs aus den Zeilen-Schluesseln}, `stand` =
+    Haken-Stand (`haken_pruefen`, {tid: ...}), `belegt` {tid: Runs laut ESI}.
+    -> `hand`, wobei Items OHNE Eintrag im Stand auf das Belegte gedeckelt
+    sind. Items im Stand bleiben unberuehrt (die deckelt `haken_wirksam`)."""
+    out = {}
+    for t, n in (hand or {}).items():
+        try:
+            n = int(n or 0)
+        except (TypeError, ValueError):
+            continue
+        if t not in (stand or {}):
+            try:
+                n = min(n, max(0, int((belegt or {}).get(t, 0) or 0)))
+            except (TypeError, ValueError):
+                n = 0
+        out[t] = n
+    return out
+
+
+# ---------------------------------------------------------------------------
+# KOPIER-JOB AUF EINEM ANDEREN CHARAKTER (emm1168). Nutzer 01.12.2026 (zwei
+# Bilder): Shield Command Burst I und Small Core Defense Field Extender I
+# stehen im Run planner bei Leziris Gotflow, gestartet hat er sie mit dem
+# Charakter, der im Spiel 10/10 Science-Jobs faehrt - kein Punkt, weil die
+# Zeile nur Jobs IHRES Charakters ansah. Seine Vorgabe, woertlich: "job
+# derselben blaupause mit den exakt selben runs und jobs per kopie wenn alles
+# stimmt muss es genau dieser Auftrag sein".
+# ---------------------------------------------------------------------------
+def kopier_job_fremd(jobs, act, cname, job_runs, runs_je_kopie, verbraucht=None):
+    """Ein Job EINES ANDEREN Charakters, der exakt zu dieser Zeile passt:
+    gleiche Aktivitaet, gleiche Job-Runs (`runs`) UND gleiche Runs je Kopie
+    (`licensed_runs`). `jobs` = ESI-Jobs dieser Blaupause (Eintraege mit
+    char/status/runs/licensed_runs/job_id), `verbraucht` = job_ids, die schon
+    einer Zeile gehoeren. -> ("run"|"done", Charaktername, job_id) oder None.
+    Fehlt eine der beiden Zahlen im Job (alter Stand ohne `licensed_runs`),
+    passt er NICHT - lieber kein Punkt als ein geratener."""
+    try:
+        soll = (int(job_runs), int(runs_je_kopie))
+    except (TypeError, ValueError):
+        return None
+    if soll[0] <= 0 or soll[1] <= 0:
+        return None
+    weg = verbraucht if verbraucht is not None else set()
+    for j in (jobs or []):
+        try:
+            if int(j.get("activity_id") or 0) != int(act):
+                continue
+            ist = (int(j.get("runs") or 0), int(j.get("licensed_runs") or 0))
+        except (TypeError, ValueError):
+            continue
+        if not j.get("char") or j.get("char") == cname or ist != soll:
+            continue
+        if j.get("job_id") is not None and j.get("job_id") in weg:
+            continue
+        if j.get("status") == "ready":
+            return ("done", j.get("char"), j.get("job_id"))
+        if j.get("status") in ("active", "paused"):
+            return ("run", j.get("char"), j.get("job_id"))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# REGLER JE STUFE IM RUN PLANNER (emm1171). Nutzer 01./02.12.2026: "ich will
+# die einstellung im Runplaner wieder ... kein Dropdown wo man Tage angeben
+# kann sondern ein Regler zum ziehen pro Fuel / Component / Reactions ...
+# startet bei links (Schnell), zieht man ihn nach rechts werden die jobs so
+# verteilt dass es laenger dauert" und "wenn ich mehr Zeit investieren will
+# braucht es auch automatisch weniger charaktere (bevorzugt high Skill)".
+# Der Planer kann das laengst (`schedule_build(stage_ziel=...)`): mit einer
+# Zieldauer fasst er Runs auf weniger Slots zusammen und fuellt den
+# schnellsten Charakter zuerst (nachgestellt: 15 Jobs / 3 Charaktere -> 4
+# Jobs / 1 Charakter). Der Regler ist nur die Bedienung dazu.
+# ---------------------------------------------------------------------------
+REGLER_STUFEN = ("fuel", "unrefined", "reaction_1", "reaction_2",
+                 "component", "end")
+
+
+def regler_bereinigen(regler):
+    """{stufe: 1..100} - nur bekannte Stufen, nur Werte ueber 0 (0 = links =
+    so schnell wie moeglich, wird nicht gespeichert)."""
+    out = {}
+    for k, v in (regler or {}).items() if isinstance(regler, dict) else ():
+        try:
+            n = int(v or 0)
+        except (TypeError, ValueError):
+            continue
+        if str(k) in REGLER_STUFEN and n > 0:
+            out[str(k)] = min(100, n)
+    return out
+
+
+def regler_ziel_sekunden(regler, min_zeiten, max_zeiten):
+    """Reglerstellung -> {stufe: Zieldauer in Sekunden} fuer
+    `schedule_build(stage_ziel=...)`. Linear zwischen der Mindestdauer
+    (links) und der laengsten sinnvollen Dauer (rechts). Stufen ohne
+    Spielraum (max <= min) oder mit Regler links fehlen im Ergebnis."""
+    out = {}
+    for st, pct in regler_bereinigen(regler).items():
+        try:
+            lo = float((min_zeiten or {}).get(st) or 0)
+            hi = float((max_zeiten or {}).get(st) or 0)
+        except (TypeError, ValueError):
+            continue
+        if lo <= 0 or hi <= lo:
+            continue
+        out[st] = lo + (hi - lo) * pct / 100.0
+    return out
+
+
+def regler_vorschau(planen, regler, grenzen, copy_s=0, inv_s=0):
+    """WAS WUERDE DIESE REGLERSTELLUNG ERGEBEN? (emm1172, Nutzer 02.12.2026:
+    "wichtig ist, das ich waehrend dem ziehen die gesammtdauer sehen kann,
+    damit ich weiss wann ich loslassen muss"). Rechnet den Plan mit der
+    Stellung `regler` {stufe: 0..100} durch, OHNE etwas zu zeichnen.
+
+    `planen(stage_ziel)` -> Ergebnis von `schedule_build` (der Run planner
+    reicht seine eigenen Eingaben herein - dieselbe Rechnung wie beim
+    Loslassen, Regel 8a), `grenzen` = (min_zeiten, max_zeiten).
+    -> {"gesamt": Sekunden MIT Copying/Invention (`plan_gesamtzeit`),
+        "stufen": {stufe: Sekunden}, "chars": Zahl der Charaktere mit Jobs,
+        "jobs": Zahl der Jobs} oder None, wenn nicht rechenbar."""
+    try:
+        lo, hi = grenzen
+        res = planen(regler_ziel_sekunden(regler, lo, hi))
+        stt = dict(res.get("stage_times") or {})
+        end = float(stt.get("end") or 0)
+        gesamt, _ = plan_gesamtzeit(
+            max(0.0, float(res.get("total_seconds") or 0) - end), end,
+            copy_s, inv_s)
+        zu = res.get("assignments") or []
+        return {"gesamt": float(gesamt), "stufen": stt,
+                "chars": len({a.get("char_id") for a in zu}),
+                "jobs": sum(int(a.get("jobs") or 1) for a in zu)}
+    except Exception:
+        return None
+
+
+def je_job_regel(settings, runs_cap=None):
+    """EINGABE FUER DIE MENGE JE JOB (emm1177): wie viele Jobs kann ein Item
+    hoechstens werden? Fertigung = Fertigungs-Slots aller Charaktere mit
+    Komponenten- ODER Endprodukt-Rolle, Reaktion = Reaktions-Slots aller
+    Reaktions-Charaktere (Slots laut "Load skills"; unbekannt = 1).
+    BEWUSST DAS MAXIMUM, nicht die Zuteilung des Run planners: so haengt die
+    Menge nicht an der Reglerstellung. -> opts["je_job"] fuer
+    `industry.production_plan`."""
+    s = settings or {}
+    slots = s.get("bau_char_slots") or {}
+
+    def _liste(ids, idx):
+        aus = []
+        for c in ids:
+            try:
+                aus.append(max(1, int((slots.get(str(c)) or [1, 1])[idx] or 1)))
+            except (TypeError, ValueError, IndexError):
+                aus.append(1)
+        return aus
+
+    def _summe(ids, idx):
+        return sum(_liste(ids, idx))
+    mfg = set(s.get("bau_build_chars") or []) | set(s.get("bau_end_chars") or [])
+    rea = set(s.get("bau_reaction_chars") or [])
+    # FERTIGUNG: HOECHSTENS 2 x DER GROESSTE CHARAKTER (emm1190, Nutzer
+    # 02.12.2026 zur Reserve: "164 mio das ist genau 1x Frachtservice").
+    # GEMESSEN im Planer (`schedule_build`, `max_reasonable = 2 *
+    # max_char_slots`): ein Bauteil ohne Runs-Deckel bekommt nie mehr
+    # Slots - die Reserve fuer ALLE Slots aller Charaktere war zu gross.
+    # Reaktionen duerfen alle Reaktions-Slots nutzen (emm627), Kopien-Items
+    # laufen ueber `runs_cap`, Endprodukte ueber ihre Runs.
+    _ml1190 = _liste(mfg, 0)
+    _mfg1190 = min(sum(_ml1190), 2 * max(_ml1190)) if _ml1190 else 0
+    return {"jobs": {1: _mfg1190, 11: _summe(rea, 1)},
+            "runs_cap": {int(k): int(v) for k, v in (runs_cap or {}).items()
+                         if v}}
+
+
+def je_job_vergleich(plan_alt, plan_neu, preis_fn):
+    """WAS WUERDE DIE MENGE JE JOB AENDERN? (emm1177) Zwei Plaene aus
+    `production_plan` - heutige Regel und je Job - nebeneinander. Reine
+    Auskunft, nichts wird uebernommen.
+    -> {"zeilen": [(tid, heute, neu, weniger, isk)] (groesster Betrag
+    zuerst, nur geaenderte Rohmaterialien - Kauf UND aus Bestand gedeckt),
+    "isk": Kosten heute - neu,
+    "kosten_alt", "kosten_neu", "runs_weniger": gesparte Bau-Runs}."""
+    # BEDARF = KAUF + AUS BESTAND (emm1184, Nutzer-Bild 02.12.2026: "209 Mio
+    # weniger (0 materials)" bei leerer Tabelle). Im Plan mit Bestand deckt
+    # der Bestand alles - `buy` ist in BEIDEN Rechnungen leer, der
+    # Unterschied steckt in `stock_used`. Verglichen wird, was der Plan an
+    # Rohmaterial BRAUCHT, egal woher es kommt.
+    def _bedarf(plan):
+        out = {}
+        for _feld in ("buy", "stock_used"):
+            for _t, _q in ((plan or {}).get(_feld) or {}).items():
+                try:
+                    out[int(_t)] = out.get(int(_t), 0) + int(_q or 0)
+                except (TypeError, ValueError):
+                    continue
+        return out
+    a = _bedarf(plan_alt)
+    n = _bedarf(plan_neu)
+    zeilen = []
+    for tid in set(a) | set(n):
+        qa, qn = int(a.get(tid) or 0), int(n.get(tid) or 0)
+        if qa == qn:
+            continue
+        try:
+            p = float(preis_fn(tid) or 0)
+        except Exception:
+            p = 0.0
+        zeilen.append((tid, qa, qn, qa - qn, (qa - qn) * p))
+    zeilen.sort(key=lambda z: (-z[4], z[0]))
+    ka = float((plan_alt or {}).get("total_cost") or 0)
+    kn = float((plan_neu or {}).get("total_cost") or 0)
+    ra = (plan_alt or {}).get("build_runs") or {}
+    rn = (plan_neu or {}).get("build_runs") or {}
+    return {"zeilen": zeilen, "isk": ka - kn, "kosten_alt": ka,
+            "kosten_neu": kn,
+            "runs_weniger": int(sum(ra.values()) - sum(rn.values()))}
+
+
+SCIENCE_STUFEN = ("copy", "inv")
+
+
+def science_reihe(haken_da, gemerkt):
+    """GILT IN DIESER SCIENCE-STUFE "SCHNELLSTER ZUERST"? (emm1180, Nutzer
+    02.12.2026: "ploetzlich ... verstellt mir alle meine Runs in Invention",
+    dann "Ja, gleich lassen"). NACHGESTELLT: emm1162 reihte nur OHNE Haken
+    neu - der ERSTE Haken schaltete auf die alte Reihe zurueck und wuerfelte
+    die ganze Stufe um.
+    Jetzt: ohne Haken immer schnell zuerst (und der Plan MERKT sich das);
+    mit Haken gilt, was gemerkt ist. Ein alter Plan, der seine Haken unter
+    der alten Reihe bekam, hat nichts gemerkt und bleibt bei ihr - seine
+    Haken-Schluessel tragen den Charakter."""
+    return True if not haken_da else bool(gemerkt)
+
+
+def science_reihe_bereinigen(wert):
+    """Gemerkte Stufen als sortierte Liste, nur bekannte Namen."""
+    try:
+        return sorted({str(x) for x in (wert or [])
+                       if str(x) in SCIENCE_STUFEN})
+    except TypeError:
+        return []
+
+
+def je_job_caps(owned_bp, product_to_bp):
+    """{Produkt: Runs der KLEINSTEN eigenen Kopie} fuer alle Items, von
+    deren Blaupause Kopien im Bestand liegen (emm1189). Ein solches Item
+    laeuft in ceil(Runs / Runs je Kopie) Jobs - das koennen mehr sein als
+    Slots. Rein; ohne Bestand {}.
+
+    AUCH MIT ORIGINAL DANEBEN (emm1254, Befund der Durchsicht 04.12.2026,
+    NACHGESTELLT): bis hier galt "liegt ein Original dabei: kein Eintrag".
+    Der Run planner deckelt aber seit emm624 JEDEN Job auf die kleinste
+    Kopie, auch neben einem Original (`_bpc_runs_by_tid`) - zwei Regeln fuer
+    dieselbe Sache. Folge: 384 Runs, 1 Original + 3 Kopien a 10 Runs -> der
+    Planer startet 39 Jobs, die Materialrechnung nahm 10 an und kaufte 2'585
+    statt der noetigen 2'611 Stueck - 26 zu wenig (Regel 3: ein Job, der
+    nicht startet). Jetzt dieselbe Regel wie im Planer; der Plan kauft in
+    diesem Fall MEHR."""
+    bpo, klein = set(), {}
+    for b in (owned_bp or []):
+        try:
+            _bid = int(b.get("type_id"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if b.get("is_bpo"):
+            bpo.add(_bid)
+            continue
+        try:
+            _r = int(b.get("runs", 0) or 0)
+        except (TypeError, ValueError):
+            _r = 0
+        if _r >= 1:
+            klein[_bid] = min(klein.get(_bid, _r), _r)
+    aus = {}
+    if not klein:
+        return aus
+    for _t, _bp in (product_to_bp or {}).items():
+        try:
+            _b = int(_bp[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if _b in klein:
+            aus[int(_t)] = klein[_b]
+    return aus
+
+
+SCHNELL_PROBEN = (1, 2, 3, 5, 8)
+
+
+def planer_schnellste(planen, ziel, min_zeiten, max_zeiten, basis=None,
+                      proben=SCHNELL_PROBEN):
+    """DER REGLER LINKS IST WIRKLICH "SO SCHNELL WIE MOEGLICH" (emm1192).
+
+    NUTZER 02.12.2026 (Plan "All 4 Mainfaction Ships"): "bei components
+    slider runplaner wenn ich nach rechts ziehe wird aus 8T erstmal 5 Tage
+    wieso ?" NACHGESTELLT mit seinen gespeicherten Planer-Eingaben: ohne
+    Zieldauer plante `schedule_build` die Stufe mit 8,08 Tagen (78 Jobs,
+    ein Charakter mit 14 Jobs auf 10 Slots -> zweite Runde hinter einem
+    5,5-Tage-Job), mit 1 % Zieldauer 5,83 Tage (76 Jobs). Die Verteilung
+    ohne Ziel ist nicht die schnellste, die der Planer kann.
+
+    Deshalb probiert diese Funktion fuer jede Stufe OHNE Reglerstellung ein
+    paar kleine Zieldauern (`proben`, Prozent des Spielraums) und nimmt je
+    Stufe die mit der KUERZESTEN echten Stufendauer. Stufen mit
+    Reglerstellung (`ziel`) bleiben, wie der Nutzer sie will. NIE
+    SCHLECHTER als der Lauf ohne Probe: wird die Summe nicht kuerzer,
+    bleibt es beim Ausgangslauf.
+
+    `planen(stage_ziel)` -> Ergebnis von `schedule_build`.
+    -> (Ergebnis, {stufe: Zieldauer}) - die Karte enthaelt `ziel` plus die
+    gefundenen Proben."""
+    ziel = dict(ziel or {})
+    res0 = basis if basis is not None else planen(ziel or None)
+    try:
+        st0 = dict(res0.get("stage_times") or {})
+        frei = [st for st in REGLER_STUFEN
+                if st not in ziel
+                and float((min_zeiten or {}).get(st) or 0) > 0
+                and float((max_zeiten or {}).get(st) or 0)
+                > float((min_zeiten or {}).get(st) or 0) * 1.001]
+        if not frei:
+            return res0, ziel
+        best = {st: (float(st0.get(st) or 0), None) for st in frei}
+        for pct in proben:
+            z = dict(ziel)
+            z.update(regler_ziel_sekunden({st: pct for st in frei},
+                                          min_zeiten, max_zeiten))
+            r = planen(z)
+            stt = r.get("stage_times") or {}
+            for st in frei:
+                t = float(stt.get(st) or 0)
+                if 0 < t < best[st][0] - 1.0 and z.get(st):
+                    best[st] = (t, z[st])
+        voll = dict(ziel)
+        for st, (_t, zv) in best.items():
+            if zv:
+                voll[st] = zv
+        if voll == ziel:
+            return res0, ziel
+        res1 = planen(voll)
+        if (float(res1.get("total_seconds") or 0)
+                < float(res0.get("total_seconds") or 0) - 1.0):
+            return res1, voll
+        return res0, ziel
+    except Exception:
+        return res0, ziel
+
+
+INV_PUFFER_S = 86400.0        # 24 h zwischen Kopie fertig und Invention-Start
+
+
+def inv_jobs_frist(auftraege, slots, frist_s, copy_s=None,
+                   puffer_s=INV_PUFFER_S):
+    """"Auto-distribute" NACH FRIST (emm1193, Nutzer 02.12.2026): "Reaction
+    und Component Gesamtzeit aus dem Runplaner ... dass das Kopieren so lange
+    dauert wie es dauert, aber dass man dann 24h Zeit hat zum reagieren und
+    DANN Invention moeglichst langsame Slots (fuer weniger arbeit) aber die
+    invention Zeit muss kleiner sein als Reaction und Components zusammen ...
+    Auf Endprodukte bauen soll man nie warten muessen" - und: "der button
+    soll jede invention einzeln einstellen natuerlich".
+
+    JE BLAUPAUSE die WENIGSTEN gleichzeitigen Jobs k, mit denen ihre Kette
+        Kopieren(k) + Puffer + ceil(Versuche / k) x Sekunden je Versuch
+    die Frist haelt. `frist_s` = wann die Endprodukte starten koennen
+    (alles vor der End-Stufe im Run planner). Der Puffer zaehlt nur, wo
+    ueberhaupt kopiert wird (Relic-Invention kopiert nicht).
+
+    `auftraege` = [(bp, versuche, sek_je_versuch, hoechstens)] wie bei
+    `inv_jobs_verteilen`; `copy_s(bp, k)` -> Sekunden des Kopierjobs.
+    -> ({bp: Jobs}, [bp, die die Frist auch mit allen Jobs nicht halten])
+    oder (None, [...]), wenn es KEINE Frist gibt (Run planner noch nicht
+    gerechnet) oder die Slots dafuer nicht reichen - dann verteilt der
+    Aufrufer wie bisher so schnell wie moeglich. Rein."""
+    import math
+    try:
+        frist = float(frist_s or 0)
+    except (TypeError, ValueError):
+        frist = 0.0
+    if frist <= 0:
+        return None, []
+    out, spaet = {}, []
+    for bp, att, sek, cap in (auftraege or []):
+        try:
+            bp, att, cap = int(bp), int(att or 0), int(cap or 0)
+            sek = float(sek or 0)
+        except (TypeError, ValueError):
+            continue
+        if att <= 0:
+            continue
+        cap = max(1, min(cap or 1, att))
+        gefunden = None
+        for k in range(1, cap + 1):
+            try:
+                c = float(copy_s(bp, k) or 0) if copy_s else 0.0
+            except Exception:
+                c = 0.0
+            if (c + (float(puffer_s) if c > 0 else 0.0)
+                    + math.ceil(att / k) * sek) <= frist + 1e-6:
+                gefunden = k
+                break
+        if gefunden is None:
+            spaet.append(bp)
+            out[bp] = cap
+        else:
+            out[bp] = gefunden
+    if not out:
+        return None, spaet
+    try:
+        if int(slots or 0) > 0 and sum(out.values()) > int(slots):
+            return None, spaet
+    except (TypeError, ValueError):
+        pass
+    return out, spaet
+
+
+SCIENCE_VORLAUF_S = 12 * 3600.0     # Copying + Invention fertig, 12 h bevor
+#                                     die Endprodukte starten koennen
+
+
+def inv_jobs_frist_gesamt(auftraege, slots, ziel_s, dauer):
+    """"Auto-distribute" NACH FRIST FUER COPYING + INVENTION ZUSAMMEN
+    (emm1232, Nutzer 03.12.2026): "ich habe nicht bedacht das Copying und
+    inventions beide Science Slots belegen. Deswegen muss man dann in der
+    praxis doch immer warten ... man muesste Copying und Inventions
+    zusammen nehmen und diese beiden duerfen nicht laenger gehen als Fuel
+    Reactions Components minus ... 12 stunden" - und: "reichen die Slots
+    nicht, soll moma nicht einfach slots vergeben die nicht da sind, wir
+    versuchen dann einfach moeglichst nahe an die Zeit heranzukommen".
+
+    ERSETZT im Fenster `inv_jobs_frist` (emm1193): die pruefte JEDE
+    Blaupause fuer sich (Kopieren + 24 h + Invention). Gemessen an seinem
+    Plan: alles vor den Endprodukten 12 d 4 h, Copying 5 d 13 h + Invention
+    7 d 7 h = 12 d 20 h - 16 h Warten, weil sich die Jobs in den
+    Science-Slots stauen.
+
+    `auftraege` = [(bp, versuche, sek_je_versuch, hoechstens)] wie bei
+    `inv_jobs_verteilen`; `ziel_s` = so lange duerfen Copying + Invention
+    zusammen dauern (der Aufrufer zieht die 12 h ab); `dauer(plan)` ->
+    Sekunden, die der RUN PLANNER fuer Copying + Invention mit dieser
+    Verteilung rechnet (keine zweite Rechnung hier), oder None.
+
+    GESUCHT: die Verteilung mit den WENIGSTEN Jobs, die das Ziel haelt.
+    Kandidaten sind "jede Blaupause so wenige Jobs, dass ihre eigene Kette
+    hoechstens L dauert" fuer alle vorkommenden L - von wenigen zu vielen
+    Jobs, NIE mehr als `slots` zusammen. Dazu die schnellste Verteilung
+    von `inv_jobs_verteilen`. Haelt keine das Ziel, gewinnt die mit der
+    kuerzesten Dauer (so nah wie moeglich).
+    -> (plan, erreicht, sekunden) oder (None, False, None) ohne Ziel, ohne
+    Auftraege oder wenn `dauer` nichts liefert. Rein."""
+    import math
+    try:
+        ziel = float(ziel_s or 0)
+    except (TypeError, ValueError):
+        ziel = 0.0
+    liste = []
+    for bp, att, sek, cap in (auftraege or []):
+        try:
+            att, cap = int(att or 0), int(cap or 0)
+            sek = float(sek or 0)
+        except (TypeError, ValueError):
+            continue
+        if att <= 0:
+            continue
+        _ende1232 = max(1, min(cap or 1, att))     # Regler-Ende
+        liste.append((int(bp), att, sek, _ende1232))
+    if ziel <= 0 or not liste or dauer is None:
+        return None, False, None
+    try:
+        n_slots = max(int(slots or 0), len(liste))    # je Blaupause mind. 1
+    except (TypeError, ValueError):
+        n_slots = len(liste)
+
+    def _kette(att, sek, k):
+        return math.ceil(att / k) * sek
+
+    def _plan_fuer(grenze):
+        p = {}
+        for bp, att, sek, cap in liste:
+            k = 1
+            while k < cap and _kette(att, sek, k) > grenze + 1e-9:
+                k += 1
+            p[bp] = k
+        return p
+
+    grenzen = sorted({_kette(att, sek, k) for bp, att, sek, cap in liste
+                      for k in range(1, cap + 1)}, reverse=True)
+    plaene = []
+    for g in grenzen:                    # von wenigen zu vielen Jobs
+        p = _plan_fuer(g)
+        if sum(p.values()) > n_slots:
+            break                        # ab hier braeuchte es Slots, die es nicht gibt
+        if p not in plaene:
+            plaene.append(p)
+    schnell = inv_jobs_verteilen(auftraege, slots)
+    if (schnell and sum(schnell.values()) <= n_slots
+            and schnell not in plaene):
+        plaene.append(schnell)
+    if not plaene:
+        return None, False, None
+    gemessen = {}
+
+    def _d(i):
+        if i not in gemessen:
+            try:
+                v = dauer(dict(plaene[i]))
+                gemessen[i] = None if v is None else float(v)
+            except Exception:
+                gemessen[i] = None
+        return gemessen[i]
+
+    letzter = len(plaene) - 1
+    if _d(letzter) is None:
+        return None, False, None
+    # Haelt die Verteilung mit den MEISTEN Jobs das Ziel nicht (und auch die
+    # schnellste nicht), ist es nicht zu halten: so nah wie moeglich.
+    _voll = [i for i in {letzter, max(0, letzter - 1)} if _d(i) is not None]
+    if all(_d(i) > ziel + 1e-6 for i in _voll):
+        bester = min(_voll, key=lambda i: (_d(i), sum(plaene[i].values())))
+        return dict(plaene[bester]), False, _d(bester)
+    # Sonst: die ERSTE (wenigste Jobs), die das Ziel haelt - Halbierung,
+    # die Dauer faellt mit mehr Jobs.
+    lo = 0
+    hi = min(i for i in _voll if _d(i) <= ziel + 1e-6)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        v = _d(mid)
+        if v is not None and v <= ziel + 1e-6:
+            hi = mid
+        else:
+            lo = mid + 1
+    return dict(plaene[hi]), True, _d(hi)
+
+
+def mh_auto_scan_noetig(plan_id, locs, stand):
+    """SOLL DER BAUPLAN SEINE KAUF-HUBS BEIM OEFFNEN SELBST SCANNEN? (emm1203,
+    Nutzer 02.12.2026: "gespeicherte und gefrorene Plaene, bei denen ich
+    einst Multihub aktiviert habe, soll das bitte auch so gespeichert und
+    wieder geoeffnet werden, direkter Multihub-Scan erwarte ich").
+
+    Die Orderbuecher werden bewusst nie gespeichert (Preise veralten) und bei
+    jedem Oeffnen geleert - bis zum Knopf rechnete der Plan deshalb mit EINEM
+    Hub. Ja, wenn: der Plan gespeichert ist (`plan_id`), Kauf-Hubs gelten
+    (`locs` = _bd_buy_hub_locs(): Multi-Hub oder Solo-"Buy from") und noch
+    kein Buch da ist. Ein NEUER Plan hat nie Kauf-Hubs (Standard aus) - dort
+    bleibt es beim Knopf."""
+    if plan_id is None or not locs:
+        return False
+    return not ((stand or {}).get("books"))
+
+
+def plan_preis_quelle(hub_a, hub_quelle, hat_daten=None):
+    """AUS WELCHER PREISLISTE RECHNET EIN BAUPLAN? (emm1194)
+
+    NUTZER 02.12.2026: "seit wann macht All 4 Plan 17B gewinn ? das waren
+    vorher noch 5B" - er hatte die Struktur RD-G2R gescannt (2'274 Artikel).
+    Bauplan und Plan-Karte lasen `store.get_snapshot()` OHNE Quelle, also
+    die ZULETZT GESCANNTE Liste: 26 von 55 Kauf-Materialien hatten dort
+    keinen Preis (19,6 von 22,7 Mrd ISK), die Baukosten fielen von 27,8 auf
+    18,7 Mrd. Das Portfolio ist seit Sitzung 9 dagegen geschuetzt
+    (`get_hub_source`), der Bauplan war es nicht. Seine Antwort auf "aus
+    dem Kauf-Hub des Plans?": "ja davon solls kommen".
+
+    Reihenfolge: (1) der Kauf-Hub des Plans - "jita"/"st..."-Schluessel
+    oder ("struct", id); (2) der Hub des Hauptfensters (`hub_quelle`).
+    Eine Quelle zaehlt nur, wenn sie Daten hat (`hat_daten(quelle)`; ohne
+    Pruefer immer). -> Quellen-Schluessel oder None (dann bleibt dem
+    Aufrufer nur die zuletzt gescannte Liste). Rein bis auf die
+    Schluessel-Aufloesung."""
+    from .. import store as _st, hubs as _hb
+    kand = None
+    try:
+        if (isinstance(hub_a, (list, tuple)) and len(hub_a) == 2
+                and hub_a[0] == "struct"):
+            kand = _st.struct_source(int(hub_a[1]))
+        elif isinstance(hub_a, str) and hub_a:
+            _h = _hb.nach_schluessel(hub_a)
+            if _h is not None:
+                kand = _st.hub_source(int(_hb.hub_id_fuer(_h[2], _h[3])))
+    except (TypeError, ValueError, IndexError):
+        kand = None
+    for q in (kand, hub_quelle):
+        if not q:
+            continue
+        try:
+            if hat_daten is None or hat_daten(q):
+                return q
+        except Exception:
+            continue
+    return None

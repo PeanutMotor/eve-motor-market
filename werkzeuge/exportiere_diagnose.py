@@ -90,7 +90,9 @@ def main():
             nm = ch.get("character_name") or str(c)
             try:
                 a = esi._fetch_all_assets(cid, c)
-                for zl in lagerorte.zeilen_aus_assets(a, ctypes, nm, "char"):
+                for zl in lagerorte.zeilen_aus_assets(
+                        a, ctypes, nm, "char",
+                        frachter_typen=esi.frachter_type_ids_safe()):  # emm1316
                     hangar[int(zl["tid"])] = (hangar.get(int(zl["tid"]), 0)
                                               + int(zl.get("menge") or 0))
                     # JE BESITZER UND ORT (Nutzerfall 24.10.2026): MoMa

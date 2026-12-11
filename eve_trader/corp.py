@@ -97,7 +97,8 @@ def orte(assets) -> set:
 
 
 def corp_bestand(assets, divisions, location_ids=None, container_typen=None,
-                 ist_behaelter=None):
+                 ist_behaelter=None, frachter_typen=None,
+                 frachter_orte=None):
     """{type_id: Menge} aus den gewaehlten Hangar-Divisions einer Corp.
 
     `assets`: rohe Corp-Asset-Liste (ESI /corporations/{id}/assets/).
@@ -135,6 +136,15 @@ def corp_bestand(assets, divisions, location_ids=None, container_typen=None,
     summe = {}
     je_division = {}
     gesehen = set()
+    _frachter = set(frachter_typen or ())
+    _f_orte = ({int(x) for x in frachter_orte} if frachter_orte is not None
+               else orte)
+
+    def _frachter_ok(schiff):
+        # Nur Frachter an einem Ort, der zaehlt: ausdruecklich genannt
+        # (`frachter_orte`) oder - ohne Angabe - die Orte der Zaehlung
+        # selbst. Ohne beides zaehlt kein Laderaum (Regel 3).
+        return _f_orte is not None and wurzel_ort(schiff, by_id) in _f_orte
 
     def _zaehle(a):
         iid = a.get("item_id")
@@ -146,6 +156,14 @@ def corp_bestand(assets, divisions, location_ids=None, container_typen=None,
         if ist_behaelter(a):
             for c in by_parent.get(iid, []):
                 _zaehle(c)
+        elif _frachter and t in _frachter and _frachter_ok(a):
+            # LADERAUM EINES CORP-FRACHTERS (emm1243, REGEL CORP =
+            # CHARAKTER): dieselbe Regel wie beim eigenen Bestand - nur der
+            # Laderaum, nie Fittings oder Drohnen.
+            from .esi import ist_laderaum
+            for c in by_parent.get(iid, []):
+                if ist_laderaum(c.get("location_flag")):
+                    _zaehle(c)
 
     for a in assets or []:
         div = division_von(a.get("location_flag"))

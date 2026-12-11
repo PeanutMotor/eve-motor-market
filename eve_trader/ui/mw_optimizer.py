@@ -620,8 +620,8 @@ class Optimizer:
                 def _with_surplus(q):
                     # Gleicher Material-Puffer wie im Bauplan (_buy_surplus_qty),
                     # damit Volumen/Frachtfahrten zwischen beiden übereinstimmen.
-                    import math as _m
-                    return max(1, int(_m.ceil(q * (1 + surplus_pct / 100.0))))
+                    from .mw_helpers import puffer_menge      # emm1219
+                    return puffer_menge(q, surplus_pct)
 
                 for c in curve:
                     plan = plan_fn(c["qty"])

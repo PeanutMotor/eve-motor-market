@@ -842,6 +842,491 @@ class MultiBauplan:
         e["label"] = t("{name} (copy)").format(name=_alt)
         return e
 
+    # ------------------------------------------------ Merge build plans (emm1114)
+    # Nutzer 28.11.2026: "ich befuerchte das dieses pararell planing nicht
+    # funktioniert in der praxis" - "Merge Buildplan neuer Button es soll
+    # dann einfach alle erwaehlten Bauplaene verschmelzen und dann ist
+    # nurnoch ein einziger grosser Plan da. Es soll aber einen button geben
+    # der die Bauplaene wieder zuruecksetzt so wie sie vorher ungemerged da
+    # waren. Ein gemergter Bauplan soll auch violett werden".
+    #
+    # BAUART: der verschmolzene Plan ist ein gewoehnlicher Multi-Bauplan
+    # (Kopie des ERSTEN gewaehlten Plans + die Enden aller anderen, ueber
+    # `_multi_ende_anhaengen` - dieselbe Stelle wie "Add build plan"). Die
+    # alten Plaene verschwinden aus der Liste und liegen UNVERAENDERT in
+    # `merge_von` des neuen Plans; "Unmerge" legt sie zurueck und loescht den
+    # verschmolzenen. Ihre Job-Zuordnung (industry.db) bleibt dabei stehen,
+    # deshalb wird fuer sie NICHT `_delete_saved_plan` gerufen.
+    MERGE_WEG = ("planer_fest", "bp_res", "parallel_s", "parallel_warte_s",
+                 "parallel_mit_forschung", "planer_rest", "planer_eingabe",
+                 "forschung_eingabe", "runplan_bp_stand", "merge_von",
+                 # GERECHNETES DES ERSTEN PLANS (emm1116, Nutzer: "in my
+                 # blueprints steht build time 5 Tage, im bauplan selbst
+                 # 15d14h") - gehoert nicht zum grossen Plan; die Zeit
+                 # schreibt das Fenster beim Oeffnen (`_merge_zeit_merken`).
+                 "bauzeit_s", "seconds", "stage_times", "waves",
+                 "assignments", "merge_jobs", "covered_once")
+
+    def _merge_frozen(self, quellen):
+        """Der EINGEFRORENE Zustand des verschmolzenen Plans - oder None,
+        wenn nicht JEDER Plan eingefroren ist (dann entsteht der grosse
+        Plan aufgetaut und rechnet neu, wie ein neuer Multi-Bauplan).
+
+        Schnappschuss = SUMME der Schnappschuesse (`snapshot_summe`, kein
+        Neurechnen). Zeitpunkt = der FRUEHESTE: ab da zaehlen ESI-Jobs.
+        GRENZE: ein Job fuer ein Item, das nur ein SPAETER eingefrorener
+        Plan baut, zaehlt damit auch, wenn er zwischen den beiden
+        Einfrier-Zeitpunkten geliefert wurde. Preise/Indizes: der erste
+        Plan, ergaenzt um die der anderen. Bestand vom Einfrieren: je
+        Item der GROESSTE (dasselbe Lager, zu verschiedenen Zeiten
+        gesehen - addieren zaehlte es doppelt)."""
+        from .mw_helpers import snapshot_summe
+        fz = [(q.get("frozen") or {}) for q in quellen]
+        if not fz or not all(f.get("plan_snapshot") and f.get("ts")
+                             for f in fz):
+            return None
+        summe = snapshot_summe(
+            [self._plan_snapshot_unpack(f["plan_snapshot"]) for f in fz])
+        neu = {"ts": min(float(f["ts"]) for f in fz), "qty": 1}
+        for k in ("prices", "adjusted", "cost_idx"):
+            d = {}
+            for f in reversed(fz):
+                d.update({str(a): b for a, b in (f.get(k) or {}).items()})
+            neu[k] = d
+        st = {}
+        for f in fz:
+            for a, b in (f.get("stock") or {}).items():
+                a = str(a)
+                try:
+                    st[a] = max(st.get(a, 0), b)
+                except TypeError:
+                    st.setdefault(a, b)
+        neu["stock"] = st
+        _seen = [float(f["stock_seen_ts"]) for f in fz
+                 if f.get("stock_seen_ts")]
+        if len(_seen) == len(fz):
+            neu["stock_seen_ts"] = min(_seen)
+        neu["plan_snapshot"] = self._plan_snapshot_pack(summe)
+        # (emm1338) der gemerkte Skill-Faktor der Invention wandert mit -
+        # nur wenn ALLE Quellen ihn tragen (sonst rechnet die Karte live).
+        from .mw_helpers import inv_skill_mod_summe as _iss1338
+        _ism1338 = _iss1338([f.get("inv_skill_mod") for f in fz])
+        if _ism1338 is not None:
+            neu["inv_skill_mod"] = _ism1338
+        return neu
+
+    @staticmethod
+    def _merge_fortschritt(e, quellen):
+        """Haken, eingefuegte Bestaende und Reservierung der alten Plaene
+        in den grossen Plan uebernehmen (nur beim eingefrorenen Merge)."""
+        haken, runs, zeit, hand = [], {}, {}, {}
+        rmap, rvoll = {}, {}
+        for q in quellen:
+            for k in (q.get("checked_runplan") or []):
+                if k not in haken:
+                    haken.append(k)
+            for k, v in (q.get("checked_runplan_runs") or {}).items():
+                runs[k] = int(runs.get(k, 0) or 0) + int(v or 0)
+            for k, v in (q.get("checked_runplan_ts") or {}).items():
+                try:
+                    zeit[k] = max(float(zeit.get(k, 0) or 0), float(v or 0))
+                except (TypeError, ValueError):
+                    continue
+            for k, v in (q.get("manual_stock") or {}).items():
+                hand[k] = max(int(hand.get(k, 0) or 0), int(v or 0))
+            if q.get("reserve"):
+                for ziel, feld in ((rmap, "reserve_map"),
+                                   (rvoll, "reserve_map_voll")):
+                    for k, v in (q.get(feld) or {}).items():
+                        try:
+                            ziel[k] = ziel.get(k, 0) + v
+                        except TypeError:
+                            ziel.setdefault(k, v)
+        e["checked_runplan"] = haken
+        e["checked_runplan_runs"] = runs
+        e["checked_runplan_ts"] = zeit
+        e["manual_stock"] = hand
+        _mts = [float(q.get("manual_stock_ts") or 0) for q in quellen
+                if q.get("manual_stock_ts")]
+        e["manual_stock_ts"] = max(_mts) if _mts else None
+        e["reserve"] = any(bool(q.get("reserve")) for q in quellen)
+        e["reserve_map"] = rmap
+        if rvoll:
+            e["reserve_map_voll"] = rvoll
+        return e
+
+    @staticmethod
+    def _merge_waehlbar(p, kinder=()):
+        """Darf dieser Plan verschmolzen werden? Jeder offene Plan mit
+        Endprodukt - nicht abgeschlossen, kein Mitglied eines Buendels (das
+        Buendel selbst nimmt seine Mitglieder mit)."""
+        if not isinstance(p, dict) or p.get("done_manual"):
+            return False
+        if p.get("id") in (kinder or ()):
+            return False
+        try:
+            return int(p.get("type_id", 0) or 0) != 0
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _merge_gemischt(quellen):
+        """EINGEFROREN UND NICHT EINGEFROREN LASSEN SICH NICHT VERSCHMELZEN
+        (emm1121, Nutzer 29.11.2026: "das sollte dann auch so gemacht sein
+        dass es nicht moeglich ist gefroren und nicht gefroren zu mergen").
+        Der eingefrorene Teil ist eingekauft - ein Neurechnen mit dem
+        anderen zusammen wuerfe Einkauf und Runs um.
+        -> Namen der NICHT eingefrorenen Plaene, wenn gemischt; sonst []."""
+        fest, offen = [], []
+        for q in (quellen or []):
+            f = (q.get("frozen") or {}) if isinstance(q, dict) else {}
+            (fest if (f.get("plan_snapshot") and f.get("ts")) else offen
+             ).append(str(q.get("label") or q.get("item_name") or q.get("id")))
+        return offen if (fest and offen) else []
+
+    @classmethod
+    def _merge_enden(cls, p):
+        """[(tid, menge, me, te, own_bpc, own_bpc_runs)] eines Plans -
+        Einzelplan ODER Buendel."""
+        if cls._multi_ist_plan(p):
+            aus = []
+            for a, b in (p.get("enden") or []):
+                k = str(int(a))
+                aus.append((int(a), int(b),
+                            int((p.get("me_je_ende") or {}).get(k, 0) or 0),
+                            int((p.get("te_je_ende") or {}).get(k, 0) or 0),
+                            bool((p.get("own_bpc_je_ende") or {}).get(k, False)),
+                            int((p.get("own_bpc_runs_je_ende") or {}).get(k, 0)
+                                or 0)))
+            return aus
+        tid = int(p.get("type_id") or 0)
+        if tid <= 0:
+            return []
+        return [(tid, max(1, int(p.get("qty") or 1)),
+                 int(p.get("me", 0) or 0), int(p.get("te", 0) or 0),
+                 bool(p.get("own_bpc", False)),
+                 int(p.get("own_bpc_runs", 0) or 0))]
+
+    def _merge_plan_bauen(self, quellen, label=None):
+        """Der verschmolzene Eintrag aus >= 2 Plaenen (noch ohne
+        `merge_von`). Die Einstellungen des ERSTEN Plans gelten (Verkaufsort,
+        Reprocessing, Strukturen ...); gleiche Enden werden addiert, ME/TE
+        je Ende nimmt den ersten Plan, der das Ende nennt. None bei < 2."""
+        quellen = [q for q in (quellen or []) if isinstance(q, dict)]
+        if len(quellen) < 2:
+            return None
+        e = self._multi_kopie_von(quellen[0])
+        for _k in self.MERGE_WEG:
+            e.pop(_k, None)
+        for q in quellen[1:]:
+            for tid, qty, me, te, ob, obr in self._merge_enden(q):
+                e = self._multi_ende_anhaengen(e, tid, qty, me, te, ob, obr)
+            for _k in ("decryptor_map", "relic_map", "manual_attempts"):
+                _d = dict(e.get(_k) or {})
+                for a, b in (q.get(_k) or {}).items():
+                    _d.setdefault(str(a), b)
+                e[_k] = _d
+            for _k in ("blacklist_names", "blacklist_gruppen"):
+                _l = list(e.get(_k) or [])
+                for x in (q.get(_k) or []):
+                    if x not in _l:
+                        _l.append(x)
+                e[_k] = _l
+            e["invention"] = bool(e.get("invention")) or bool(q.get("invention"))
+            # WAS DER NUTZER JE PLAN ANGEKREUZT HAT, GILT ZUSAMMEN (Nutzer
+            # 28.11.2026: "bauplan behauptet ich besaesse blueprints nicht die
+            # ich aber ganz sicher besitze"). GEMESSEN an seinen Plaenen:
+            # `owned_bp` (die Kategorien, deren Blaupausen er besitzt) kam nur
+            # vom ERSTEN Plan - 6 Kategorien ohne Reaktionen; der zweite
+            # hatte 12 mit Reaktionen. Vereinigt werden die Listen, bei den
+            # Karten gilt je Schluessel der erste Plan, der ihn nennt.
+            for _k in ("owned_bp", "checkliste", "checkliste_hand"):
+                if isinstance(e.get(_k), list) and isinstance(q.get(_k), list):
+                    e[_k] = list(e[_k]) + [x for x in q[_k] if x not in e[_k]]
+                elif e.get(_k) is None and isinstance(q.get(_k), list):
+                    e[_k] = list(q[_k])
+            for _k in ("inv_split", "erz_bestand_stand", "struct_override",
+                       "auto_wahl"):
+                if isinstance(q.get(_k), dict):
+                    _d = dict(e.get(_k) or {})
+                    for a, b in q[_k].items():
+                        _d.setdefault(a, b)
+                    e[_k] = _d
+            if isinstance(q.get("rollen"), dict):
+                _r = {a: list(b) if isinstance(b, list) else b
+                      for a, b in (e.get("rollen") or {}).items()}
+                for a, b in q["rollen"].items():
+                    if isinstance(b, list):
+                        _l = list(_r.get(a) or []) if isinstance(
+                            _r.get(a), list) or a not in _r else None
+                        if _l is not None:
+                            _r[a] = _l + [x for x in b if x not in _l]
+                    else:
+                        _r.setdefault(a, b)
+                e["rollen"] = _r
+        if not self._multi_ist_plan(e):
+            return None
+        if not label:
+            namen = []
+            for q in quellen:
+                n = str(q.get("label") or q.get("item_name") or "").strip()
+                if n and n not in namen:
+                    namen.append(n)
+            label = t("Merged: {names}").format(
+                names=" + ".join(namen[:3]) + (" + \u2026" if len(namen) > 3 else ""))
+        e["label"] = e["item_name"] = str(label)
+        e["merged"] = True
+        # EINGEFROREN BLEIBT EINGEFROREN (emm1116): Einkauf, Runs, Haken und
+        # Reservierung der alten Plaene gelten weiter - nur der Run planner
+        # verteilt die Summe neu.
+        _fz1116 = self._merge_frozen(quellen)
+        if _fz1116 is not None:
+            e["frozen"] = _fz1116
+            self._merge_fortschritt(e, quellen)
+        return e
+
+    def _merge_ausfuehren(self, ids, label=None):
+        """Die Plaene `ids` zu EINEM verschmelzen. -> id des neuen Plans
+        oder None (weniger als zwei waehlbare)."""
+        import copy as _cp
+        plans = list(self.settings.get("bau_saved_plans") or [])
+        kinder = set(self._multi_gehoert_zu(plans))
+        by = {str(p.get("id")): p for p in plans if isinstance(p, dict)}
+        quellen = []
+        for i in ids or []:
+            p = by.get(str(i))
+            if p is not None and self._merge_waehlbar(p, kinder) \
+                    and p not in quellen:
+                quellen.append(p)
+        if self._merge_gemischt(quellen):
+            return None
+        neu = self._merge_plan_bauen(quellen, label)
+        if neu is None:
+            return None
+        weg = {str(q.get("id")) for q in quellen}
+        # MITGLIEDER ALTER BUENDEL GEHEN MIT - sonst staenden sie danach als
+        # eigene Plaene da und zaehlten doppelt.
+        for q in quellen:
+            for k in (q.get("quellen") or []):
+                if str(k) in by:
+                    weg.add(str(k))
+        neu["merge_von"] = [_cp.deepcopy(p) for p in plans
+                            if isinstance(p, dict) and str(p.get("id")) in weg]
+        # DIE JOBS DER ALTEN PLAENE GEHOEREN JETZT DEM GROSSEN (emm1116) -
+        # sonst gaelten sie als "fremd vergeben" und zaehlten nirgends.
+        # Gemerkt wird, woher jeder kam: "Unmerge" gibt sie zurueck.
+        if neu.get("frozen"):
+            from .. import store
+            _mj = {}
+            try:
+                for q in neu["merge_von"]:
+                    _ids = list(store.job_zuordnung_fuer_plan(q.get("id")))
+                    store.job_zuordnung_plan_wechsel(
+                        _ids, q.get("id"), neu["id"])
+                    for j in _ids:
+                        _mj[str(j)] = q.get("id")
+            except Exception as _mje:
+                self._log_exception("Merge: job assignment", str(_mje))
+            neu["merge_jobs"] = _mj
+        pos = min(i for i, p in enumerate(plans)
+                  if isinstance(p, dict) and str(p.get("id")) in weg)
+        rest = [p for p in plans
+                if not (isinstance(p, dict) and str(p.get("id")) in weg)]
+        pos = min(pos, len(rest))
+        rest.insert(pos, neu)
+        self.settings["bau_saved_plans"] = rest
+        if str(getattr(self, "_bd_open_plan_id", None)) in weg:
+            self._bd_open_plan_id = None
+        config.save_settings(self.settings)
+        self._reload_saved_plans()
+        return neu["id"]
+
+    def _merge_aufloesen(self, pid):
+        """"Unmerge": die alten Plaene kommen UNVERAENDERT zurueck (an die
+        Stelle des verschmolzenen), der verschmolzene Plan wird geloescht.
+        -> Anzahl zurueckgelegter Plaene (0 = nichts getan)."""
+        import copy as _cp
+        from .. import store
+        plans = list(self.settings.get("bau_saved_plans") or [])
+        ix = next((i for i, p in enumerate(plans)
+                   if isinstance(p, dict) and p.get("id") == pid
+                   and p.get("merge_von")), None)
+        if ix is None:
+            return 0
+        da = {str(p.get("id")) for p in plans if isinstance(p, dict)}
+        alt = [_cp.deepcopy(a) for a in (plans[ix].get("merge_von") or [])
+               if isinstance(a, dict) and str(a.get("id")) not in da]
+        if not alt:
+            return 0
+        plans_mj = dict(plans[ix].get("merge_jobs") or {})
+        plans[ix:ix + 1] = alt
+        self.settings["bau_saved_plans"] = plans
+        if getattr(self, "_bd_open_plan_id", None) == pid:
+            self._bd_open_plan_id = None
+        try:
+            # Erst die mitgenommenen Jobs an ihre alten Plaene ZURUECK
+            # (emm1116), dann den Rest des verschmolzenen Plans loeschen.
+            _zur = {}
+            for j, alt_pid in (plans_mj or {}).items():
+                _zur.setdefault(alt_pid, []).append(j)
+            for alt_pid, _js in _zur.items():
+                store.job_zuordnung_plan_wechsel(_js, pid, alt_pid)
+            store.job_zuordnung_loeschen(pid)
+            store.run_klicks_loeschen(pid)
+        except Exception as _mz:
+            self._log_exception("Unmerge: job assignment", str(_mz))
+        config.save_settings(self.settings)
+        self._reload_saved_plans()
+        return len(alt)
+
+    def _merge_aufloesen_fragen(self, pid):
+        """Erst fragen (der verschmolzene Plan samt Fortschritt geht weg)."""
+        from PySide6.QtWidgets import QMessageBox
+        p = next((x for x in (self.settings.get("bau_saved_plans") or [])
+                  if isinstance(x, dict) and x.get("id") == pid), None)
+        if p is None or not p.get("merge_von"):
+            return 0
+        if QMessageBox.question(
+                self, t("Unmerge build plan?"),
+                t("Bring back the {n} original build plans exactly as they "
+                  "were and delete the merged plan \u201e{name}\u201c? Its "
+                  "ticks and job progress are lost."
+                  ).format(n=len(p.get("merge_von") or []),
+                           name=str(p.get("label") or pid)),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No) != QMessageBox.Yes:
+            return 0
+        n = self._merge_aufloesen(pid)
+        if n:
+            self._flash_tip(t("{n} build plans are back as they were."
+                              ).format(n=n))
+        return n
+
+    def _merge_dialog(self):
+        """Knopf "Merge build plans" in My build plans: Plaene ankreuzen,
+        Name, "Merge". -> der Dialog (nicht ausgefuehrt) oder None."""
+        from PySide6.QtWidgets import (QDialog, QListWidget, QListWidgetItem,
+                                       QLineEdit, QMessageBox)
+        plans = [p for p in (self.settings.get("bau_saved_plans") or [])
+                 if isinstance(p, dict)]
+        kinder = set(self._multi_gehoert_zu(plans))
+        wahl = [p for p in plans if self._merge_waehlbar(p, kinder)]
+        if len(wahl) < 2:
+            QMessageBox.information(self, t("Merge build plans"), t(
+                "You need at least two open build plans to merge "
+                "(found: {n}).").format(n=len(wahl)))
+            return None
+        dlg = QDialog(self)
+        dlg.setWindowTitle(t("Merge build plans"))
+        dlg.setMinimumWidth(560)
+        v = QVBoxLayout(dlg)
+        info = QLabel(t(
+            "The ticked plans become ONE multi build plan; the old plans "
+            "leave the list. Frozen plans stay frozen: purchase, runs, "
+            "ticks and jobs are taken over, only the Run planner spreads "
+            "the runs anew. Plans that are all not frozen yet are calculated "
+            "anew as one plan. Frozen and not frozen cannot be mixed. "
+            "\u201eUnmerge\u201c brings the old plans back exactly as "
+            "they were."))
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color:{theme.MUTED};")
+        v.addWidget(info)
+        lst = QListWidget()
+        for p in wahl:
+            it = QListWidgetItem(str(p.get("label") or p.get("item_name")
+                                     or p.get("id")))
+            it.setFlags((it.flags() | Qt.ItemIsUserCheckable)
+                        & ~Qt.ItemIsSelectable)
+            it.setCheckState(Qt.Unchecked)
+            it.setData(Qt.UserRole, p.get("id"))
+            lst.addItem(it)
+        lst.setMinimumHeight(min(420, 30 * len(wahl) + 12))
+        v.addWidget(lst, 1)
+        zeile = QHBoxLayout()
+        zeile.addWidget(QLabel(t("Name:")))
+        name = QLineEdit()
+        name.setPlaceholderText(t("(automatic)"))
+        zeile.addWidget(name, 1)
+        v.addLayout(zeile)
+        kn = QHBoxLayout()
+        kn.addStretch(1)
+        ab = QPushButton(t("Cancel"))
+        ab.setIcon(icons.icon("close"))
+        ab.clicked.connect(lambda _c=False: dlg.reject())
+        los = QPushButton(" " + t("Merge"))
+        los.setObjectName("Primary")
+        los.setIcon(icons.icon("package"))
+        los.setEnabled(False)
+        kn.addWidget(ab)
+        kn.addWidget(los)
+        v.addLayout(kn)
+
+        def _gewaehlt():
+            return [lst.item(i).data(Qt.UserRole) for i in range(lst.count())
+                    if lst.item(i).checkState() == Qt.Checked]
+
+        lst.itemChanged.connect(
+            lambda _it=None: los.setEnabled(len(_gewaehlt()) >= 2))
+
+        def _los():
+            ids = _gewaehlt()
+            _by = {p.get("id"): p for p in wahl}
+            _off = self._merge_gemischt([_by[i] for i in ids if i in _by])
+            if _off:
+                QMessageBox.information(dlg, t("Merge build plans"), t(
+                    "Frozen and not frozen build plans cannot be merged "
+                    "together.\n\nNot frozen: {names}\n\nFreeze them "
+                    "first (after buying the materials) \u2013 or merge only "
+                    "plans that are all not frozen yet.").format(
+                        names=", ".join(_off)))
+                return
+            nid = self._merge_ausfuehren(ids, name.text().strip() or None)
+            if nid is None:
+                return
+            dlg.accept()
+            self._flash_tip(t("{n} build plans merged into one. "
+                              "\u201eUnmerge\u201c on its card brings them "
+                              "back.").format(n=len(ids)))
+
+        los.clicked.connect(lambda _c=False: _los())
+        self._merge_liste = lst
+        self._merge_name = name
+        self._merge_los = los
+        return dlg
+
+    def _merge_zeit_merken(self, gesamt):
+        """Die Bauzeit des OFFENEN verschmolzenen Plans in seinen Eintrag
+        schreiben (emm1116): einen eingefrorenen Plan speichert man nicht
+        neu, die Karte in My build plans soll trotzdem die Zahl des
+        Fensters zeigen. -> True = geschrieben."""
+        pid = getattr(self, "_bd_open_plan_id", None)
+        if pid is None or not gesamt:
+            return False
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if isinstance(p, dict) and p.get("id") == pid:
+                if not p.get("merged") or p.get("bauzeit_s") == int(gesamt):
+                    return False
+                p["bauzeit_s"] = int(gesamt)
+                config.save_settings_async(self.settings)
+                # DIE KARTE ZIEHT SOFORT NACH (Nutzer 28.11.2026: "zeigt
+                # immernoch 5 tage zu 15 Tagen") - der Wert stand im Eintrag,
+                # die offene Seite My build plans zeigte aber weiter den
+                # alten Text bis zum naechsten Neuaufbau.
+                try:
+                    _zl = (getattr(self, "_plan_zeit_labels", None)
+                           or {}).get(p.get("id"))
+                    if _zl is not None:
+                        _zl.setText(self._plan_zeit_text(p))
+                except RuntimeError:
+                    pass
+                return True
+        return False
+
+    def _merge_zeigen(self):
+        dlg = self._merge_dialog()
+        if dlg is not None:
+            dlg.exec()
+
     def _multi_ende_me_te_vorgabe(self, tid):
         """ME/TE eines NEUEN Endes im Multiplan (emm452, Nutzer "ja, wie
         Einzelplan"): dieselbe Regel wie ein neuer Einzelplan - die
@@ -1385,7 +1870,7 @@ class MultiBauplan:
     def _multi_ende_waehlen(self, ausser=None):
         """Kleiner Dialog "Endprodukt hinzufuegen": Item-Suche (dieselbe
         Liste wie "Neuer Bauplan") + Menge. Gibt (tid, name, qty) oder None."""
-        from PySide6.QtWidgets import QComboBox, QCompleter, QDialog
+        from PySide6.QtWidgets import QComboBox, QDialog
         pairs = getattr(self, "_build_picker_pairs", None)
         if not pairs:
             self._flash_tip(t("Run \u201eLoad recipes\u201c first."))
@@ -1399,11 +1884,10 @@ class MultiBauplan:
         for _nm, _tid in pairs:
             cb.addItem(_nm, _tid)
         cb.setCurrentIndex(-1); cb.setEditText("")
-        comp = cb.completer()
-        if comp:
-            comp.setCompletionMode(QCompleter.PopupCompletion)
-            comp.setFilterMode(Qt.MatchContains)
-            comp.setCaseSensitivity(Qt.CaseInsensitive)
+        # (emm1297) nur Namen, die so beginnen - derselbe Completer wie im
+        # Auswahlfenster "New build plan".
+        from .mw_basis import namens_completer
+        cb.setCompleter(namens_completer([_nm for _nm, _tid in pairs], cb))
         v.addWidget(cb)
         _zr = QHBoxLayout(); _zr.addWidget(QLabel(t("Quantity")))
         menge = QSpinBox(); menge.setRange(1, 100000000); menge.setValue(1)
@@ -1497,6 +1981,7 @@ class MultiBauplan:
                          if getattr(self, "_bd_owned_bp", None) is not None else None)
         e["force"] = bool(getattr(self, "_bd_force", False))
         e["prefer_build_if_owned"] = bool(getattr(self, "_bd_prefer_owned", False))
+        e["stock_paid"] = bool(self._bestand_bezahlt())          # emm1199
         if not e.get("label"):
             _d = self._offener_bauplan()
             _titel = str(_d.windowTitle() if _d is not None else "")
@@ -1740,17 +2225,18 @@ class MultiBauplan:
              t("Build cost/unit"), t("ISK/h"), t("Shared") + " (%)",
              t("Shared ISK")])
         tbl.verticalHeader().setVisible(False)
-        # GEMEINSAM = REAKTIONEN, DIE DEIN PLAN SELBST BAUT (emm451, Nutzer:
-        # "der einzige Ort, wo Overflow entsteht, ist bei Reactions") - nach
-        # der Production depth des Plans, fuer Plan UND Kandidat.
+        # GEMEINSAM = ALLES, WAS DEIN PLAN SELBST BAUT (emm1052, ersetzt
+        # emm451 "nur Reaktionen") - Komponenten und Reaktionen, nach der
+        # Production depth des Plans, fuer Plan UND Kandidat.
         for _c in (5, 6):
             _sh = tbl.horizontalHeaderItem(_c)
             if _sh is not None:
-                _sh.setToolTip(t("Part of this item that runs through reactions "
-                                 "your plan builds itself (at its production "
-                                 "depth) \u2013 only there do batches overflow. "
-                                 "Shared ISK = that value per unit; the list is "
-                                 "sorted by it."))
+                _sh.setToolTip(t("Part of this item made from components and "
+                                 "reactions your plan builds itself (at its "
+                                 "production depth) \u2013 the more is shared, "
+                                 "the smaller the material list stays. Shared "
+                                 "ISK = that value per unit; the list is sorted "
+                                 "by it."))
         tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         tbl.setSelectionBehavior(QTableWidget.SelectRows)
         tbl.setSelectionMode(QTableWidget.ExtendedSelection)
@@ -1884,9 +2370,13 @@ class MultiBauplan:
         # ALLES, was der Plan benutzt (gebaut, gekauft, aus dem Bestand),
         # nicht nur ueber seine Einkaufsliste (emm450, `synergie_anteil`).
         _pl0 = (getattr(self, "_bd_plan_ref", None) or {}).get("plan") or {}
-        _rp0 = set(getattr(getattr(self, "_bd_recipes", None),
-                           "reaction_products", None) or ())
-        plan_items = {x for x in (_pl0.get("build_runs") or {}) if x in _rp0}
+        # emm1052: gemeinsam = ALLES, was der Plan selbst baut (Komponenten
+        # UND Reaktionen), ohne seine Endprodukte - EINE Stelle in mw_helpers.
+        from .mw_helpers import vorschlag_plan_items
+        _typ0 = int(getattr(self, "_bd_type", 0) or 0)
+        _enden0 = ([int(_e) for _e, _q in (getattr(self, "_bd_buendel_enden", None) or [])]
+                   if _typ0 == industry.BUENDEL_ID else [_typ0])
+        plan_items = vorschlag_plan_items(_pl0.get("build_runs"), _enden0)
         _vnamen = dict(getattr(self, "_bd_names_ref", None) or {})
         pm = dict(getattr(self, "_bd_pricemap", None) or {})
         # Dieselben Plan-Optionen wie das Fenster (Strukturen, ME, Tiefe) -
@@ -1987,12 +2477,104 @@ class MultiBauplan:
         My Blueprints auf genau diesen Plan."""
         if not items:
             return
+        # emm1053: Stand VOR dem Anhaengen merken - danach kommt das
+        # Vorschlags-Fenster von selbst wieder nach vorn (s. unten).
+        _pos = self._multi_vorschlag_pos()
+        _enden_vor = self._multi_vorschlag_enden()
+        _bp_vor = self._offener_bauplan()
         if self._multi_offen_ungespeichert() is not None:
             self._multi_offen_ungespeichert_zu(items)
-            return
-        pid = getattr(self, "_bd_open_plan_id", None)
-        if pid is not None:
-            self._multi_enden_zu_plan(pid, items)
+        else:
+            pid = getattr(self, "_bd_open_plan_id", None)
+            if pid is not None:
+                self._multi_enden_zu_plan(pid, items)
+        self._multi_vorschlag_nachfuehren(_pos, _enden_vor, _bp_vor)
+
+    # VORSCHLAGS-FENSTER BLEIBT VORN (emm1053, Nutzer 27.11.2026: "wenn ich
+    # ein neues Endprodukt hinzufuegen will, schliesst sich der Bauplan kurz,
+    # laedt neu und oeffnet sich wieder, dann ist auch das Suggestions-Fenster
+    # wieder hinter dem Bauplan"). Das Neu-Oeffnen des Bauplans ist noetig,
+    # sobald ein Ende NEUE Items in die Kette bringt (emm317: Fertigungstiefe,
+    # ME-Karten, Strukturwahl entstehen beim Oeffnen). Das Vorschlags-Fenster
+    # geht deshalb danach von selbst an DERSELBEN Stelle wieder auf - frisch
+    # gerechnet, ohne das eben hinzugefuegte Produkt.
+    VORSCHLAG_WARTE_MS = 300
+    VORSCHLAG_WARTE_TICKS = 400      # 2 Minuten, dann gibt der Takt auf
+
+    def _multi_vorschlag_pos(self):
+        """Position des offenen Vorschlags-Fensters, sonst None."""
+        d = getattr(self, "_bd_vorschlag_dlg", None)
+        if d is None:
+            return None
+        try:
+            import shiboken6
+            if not shiboken6.isValid(d) or not d.isVisible():
+                return None
+            return d.pos()
+        except Exception:
+            return None
+
+    def _multi_vorschlag_enden(self):
+        """Die Endprodukte des offenen Plans als Menge (Buendel oder eines)."""
+        typ = int(getattr(self, "_bd_type", 0) or 0)
+        if typ == industry.BUENDEL_ID:
+            return {int(a) for a, _b in (getattr(self, "_bd_buendel_enden", None) or [])}
+        return {typ} if typ else set()
+
+    def _multi_vorschlag_neu_auf(self, pos):
+        """Altes Vorschlags-Fenster zu, neues an derselben Stelle nach vorn."""
+        alt = getattr(self, "_bd_vorschlag_dlg", None)
+        try:
+            import shiboken6
+            if alt is not None and shiboken6.isValid(alt):
+                alt.close()
+        except Exception as _ae:
+            self._log_exception("Multiplan-Vorschlag: altes Fenster", str(_ae))
+        neu = self._multi_vorschlag_fenster()
+        if neu is not None and pos is not None:
+            neu.move(pos)
+            neu.raise_()
+            neu.activateWindow()
+        return neu
+
+    def _multi_vorschlag_tick(self, pos, bp_vor):
+        """EIN Takt des Wartens: steht ein NEUES, fertig gerechnetes
+        Bauplan-Fenster, geht das Vorschlags-Fenster wieder auf -> True."""
+        d = self._offener_bauplan()
+        if d is None or d is bp_vor:
+            return False
+        if not (getattr(self, "_bd_plan_ref", None) or {}).get("plan"):
+            return False
+        self._multi_vorschlag_neu_auf(pos)
+        return True
+
+    def _multi_vorschlag_nachfuehren(self, pos, enden_vor, bp_vor):
+        """Nach dem Anhaengen: "now" (Fenster blieb, Enden geaendert),
+        "waiting" (Bauplan oeffnet neu - ein Takt holt das Fenster nach) oder
+        "none" (kein Vorschlags-Fenster offen / abgebrochen)."""
+        if pos is None:
+            return "none"
+        d = self._offener_bauplan()
+        if d is not None and d is bp_vor:
+            if self._multi_vorschlag_enden() == set(enden_vor or ()):
+                return "none"                 # abgebrochen - nichts geaendert
+            self._multi_vorschlag_neu_auf(pos)
+            return "now"
+        alt_t = getattr(self, "_bd_vorschlag_takt", None)
+        if alt_t is not None:
+            alt_t.stop()
+        takt = QTimer(self)
+        takt.setInterval(self.VORSCHLAG_WARTE_MS)
+        rest = {"n": int(self.VORSCHLAG_WARTE_TICKS)}
+
+        def _tick():
+            rest["n"] -= 1
+            if self._multi_vorschlag_tick(pos, bp_vor) or rest["n"] <= 0:
+                takt.stop()
+        takt.timeout.connect(lambda: _tick())
+        self._bd_vorschlag_takt = takt
+        takt.start()
+        return "waiting"
 
     def _multi_offen_einfuegbar(self, plan_id, auch_ungespeichert=False):
         """Kann ein Ende DIREKT ins offene Fenster (ohne Neu-Oeffnen)? Nur
@@ -2647,11 +3229,36 @@ class MultiBauplan:
         if tbl is None or dlg is None:
             return 0
         try:
-            if dlg.layout() is None:
+            # (emm1141) Der Inhalt liegt im Roll-Bereich des Fensters: sein
+            # Layout und dessen sichtbare Hoehe zaehlen, nicht das (fast
+            # leere) Aussen-Layout des Dialogs.
+            _rol1141 = getattr(dlg, "_roller1141", None)
+            _inh1141 = _rol1141.inhalt() if _rol1141 is not None else dlg
+            if _inh1141.layout() is None:
+                return 0
+            # EIN GEZOGENER WUNSCH GEWINNT (emm1142, Nutzer 30.11.2026 mit
+            # Bild, Details offen, Leiste rechts: "jetzt kann ich es nicht
+            # mehr groesser ziehen die Endprodukt liste"). Seit emm1141 rollt
+            # das Fenster, wenn der Inhalt nicht passt - die Liste muss dem
+            # Rest also nicht mehr weichen, sobald der Nutzer ihre Hoehe
+            # selbst gezogen hat (laufender Zug oder gemerkte Zeilenzahl).
+            # Nur die VORGABE (kein Wunsch) gibt weiter Zeilen ab.
+            _wunsch1142 = (int(getattr(self, "_bd_enden_zug1094", 0) or 0)
+                           or int(self.settings.get("bau_multi_enden_zeilen")
+                                  or 0))
+            if _rol1141 is not None and _wunsch1142 > 0:
                 return 0
             zh = (tbl.rowHeight(0) if tbl.rowCount() else 30) or 30
             rand = tbl.horizontalHeader().height() + 2 * tbl.frameWidth() + 2
-            unten = max(1, min(tbl.rowCount(), self.ENDEN_SICHTBAR))
+            # (emm1081, Nutzer 27.11.2026, drittes Mal: "wenn details
+            # ausgeklappt ist und man will die Endprodukte karte groesser
+            # ziehen, drueckt es Details zusammen"). Die Untergrenze stand
+            # bei ENDEN_SICHTBAR (5) - reichte der Platz nicht einmal dafuer
+            # (Details offen, Warnzeilen, groessere Windows-Schrift), blieb
+            # die Liste stehen und Qt quetschte den REST. Jetzt gibt die
+            # Liste nach, bis EINE Zeile uebrig ist (sie hat eine eigene
+            # Bildlaufleiste) - der Details-Block wird nie gequetscht.
+            unten = 1
             weg = 0
             # NACHFASSEN: nach dem Schrumpfen kann die Mindesthoehe des
             # Fensters noch einmal anders ausfallen (gemessen in b993: bei
@@ -2671,11 +3278,31 @@ class MultiBauplan:
                     _w1011 = _w1011.parentWidget()
                     if _w1011 is not None and _w1011.layout() is not None:
                         _w1011.layout().invalidate()
-                dlg.layout().activate()
+                _inh1141.layout().activate()
                 # Was das Fenster MINDESTENS braeuchte, minus was es hat. Das
                 # Layout rechnet das selbst (Regel 8a) - die Liste geht mit
                 # ihrer festen Hoehe 1:1 darin ein.
-                fehl = dlg.layout().minimumSize().height() - dlg.height()
+                # MIT DER ECHTEN FENSTERBREITE MESSEN (emm1140, Nutzer
+                # 30.11.2026, fuenfte Meldung: Liste aufgezogen -> unterste
+                # Zeile abgeschnitten; Details auf -> Zeilen uebereinander;
+                # Menge + Enter -> Liste faellt auf 3-4 Zeilen). GEMESSEN an
+                # der Testkopie: `minimumSize()` zaehlt umbrechende Zeilen
+                # (Warnzeile, Summenzeile) nur EINZEILIG - 1147 statt der
+                # wirklich noetigen 1189 px - und kippt je nach Zustand
+                # (Folge 7, 4, 7, 3 Zeilen beim Verkleinern; der "b993-
+                # Befund"). `totalMinimumHeightForWidth` rechnet den Umbruch
+                # bei der echten Breite mit: im selben Durchlauf nichts mehr
+                # gequetscht, Liste 7, 6, 5, 4 ... ohne Kippen.
+                # Mit der VOLLEN Fensterbreite: steht gerade die Leiste da,
+                # ist der Inhalt schmaler und bricht frueher um - gemessen
+                # gab die Liste dann eine Zeile zu viel ab (Folge 4, 3, 4).
+                _breite1141 = (_rol1141.width() if _rol1141 is not None
+                               else dlg.width())
+                _lay1140 = _inh1141.layout()
+                fehl = ((_lay1140.totalMinimumHeightForWidth(_breite1141)
+                         if _lay1140.hasHeightForWidth()
+                         else _lay1140.minimumSize().height())
+                        - dlg.height())
                 if fehl <= 0:
                     break
                 # Die GESETZTE Hoehe zaehlt, nicht die gerade gezeichnete
@@ -2684,11 +3311,26 @@ class MultiBauplan:
                 # alten 5 - die Pruefung sah "schon klein genug" und liess
                 # die 9 stehen.
                 jetzt = int(round((tbl.minimumHeight() - rand) / float(zh)))
+                # UNTER DIE VORGABE NUR, WENN ES REICHT (emm1081): kann die
+                # Liste den Fehlbetrag ganz freimachen (bis EINE Zeile bleibt),
+                # gibt sie auch unter ENDEN_SICHTBAR nach - dann wird der
+                # Details-Block nicht mehr gequetscht. Fehlt mehr, als sie
+                # hergeben kann (Fenster schlicht zu klein), bleibt es bei
+                # der Vorgabe: fuenf Zeilen zu opfern braechte dem Rest dann
+                # trotzdem keinen sauberen Platz.
+                _vorgabe1081 = max(1, min(tbl.rowCount(), self.ENDEN_SICHTBAR))
+                unten = 1 if fehl <= (jetzt - 1) * zh else _vorgabe1081
                 neu = max(unten, jetzt - int(math.ceil(fehl / float(zh))))
                 if neu >= jetzt:
                     break
                 tbl.setFixedHeight(rand + zh * neu)
                 weg += jetzt - neu
+                # Unter der Vorgabe nur EIN gerechneter Schritt, kein
+                # Nachfassen: die Mindesthoehe des Layouts kippt an manchen
+                # Grenzen (b993-Befund) - weiteres Nachfassen liesse die
+                # Liste sonst grundlos auf eine Zeile fallen.
+                if neu < _vorgabe1081:
+                    break
             return weg
         except RuntimeError:                 # Qt-Objekt schon geloescht
             pass
@@ -2940,11 +3582,39 @@ class MultiBauplan:
         # wenigen Enden EINES Buendels, dort waren es alle Plaene).
         tbl.setIconSize(QSize(24, 24))
         _bv.addWidget(tbl)
+
+        # RECHTSKLICK AUF EIN ENDPRODUKT (emm1064, Nutzer 27.11.2026: "im
+        # Bauplan Rechtsklick auf ein Produkt soll ebenfalls die options ->
+        # open market ingame mit sich bringen"). Die Tabelle hatte bisher gar
+        # kein Menue. "Copy" kommt vom Verteiler dazu.
+        def _enden_menue_bauen1064(pos):
+            # Bauen und Zeigen getrennt: die b-Suite baut das Menue, ohne
+            # dass ein echtes Popup offen bleibt.
+            _r1064 = tbl.rowAt(pos.y())
+            _i1064 = tbl.item(_r1064, 0) if _r1064 >= 0 else None
+            _t1064 = _i1064.data(Qt.UserRole) if _i1064 is not None else None
+            if not _t1064 or int(_t1064) <= 0:
+                return None
+            from .mw_basis import kontext_menue as _km1064
+            _m1064 = _km1064(tbl)
+            self._markt_aktion(_m1064, int(_t1064))
+            self._wo_liegt_aktion(_m1064, int(_t1064), _i1064.text())
+            return _m1064
+
+        def _enden_menue1064(pos):
+            _m1064 = _enden_menue_bauen1064(pos)
+            if _m1064 is not None:
+                _m1064.exec(tbl.viewport().mapToGlobal(pos))
+        from .mw_basis import kopier_menue as _kop1064
+        _kop1064(tbl, _enden_menue1064)
+        self._bd_multi_enden_menue_bauen = _enden_menue_bauen1064
         # HOEHE ZIEHEN (emm991, Nutzer 22.11.2026): Griff direkt unter der
         # Tabelle. Gemerkt wird die ZEILENZAHL, nicht die Pixelhoehe - die
         # haengt an Schrift und Oberflaechen-Groesse. 0 = Vorgabe
         # (ENDEN_SICHTBAR). Nie mehr Zeilen, als es Enden gibt: darunter
         # stuende ein leerer Streifen (b85).
+        self._bd_enden_zug1094 = 0               # neues Fenster: kein Zug
+
         def _griff_rand991():
             return (tbl.horizontalHeader().height()
                     + 2 * tbl.frameWidth() + 2)
@@ -2958,45 +3628,91 @@ class MultiBauplan:
             _n = _griff_zeilen991(px)
             _zh = (tbl.rowHeight(0) if tbl.rowCount() else 30) or 30
             tbl.setFixedHeight(_griff_rand991() + _zh * _n)
+            # (emm1142) Der Zug gilt schon WAEHREND der Pruefung - sonst
+            # schoebe sie die Liste beim ersten Ziehen wieder zusammen.
+            self._bd_enden_zug1094 = _n
             # emm993: nur so weit, wie Platz ist - gemerkt wird, was wirklich
             # steht, nicht was die Maus wollte.
             self._multi_enden_platz_pruefen()
             self._bd_enden_zeilen991 = _griff_zeilen991(tbl.height())
+            self._bd_enden_zug1094 = _n          # Wunsch des laufenden Zugs
 
         def _griff_fertig991():
+            self._bd_enden_zug1094 = 0           # Zug beendet
             _n = int(getattr(self, "_bd_enden_zeilen991", 0) or 0)
             if _n > 0:
                 self.settings["bau_multi_enden_zeilen"] = _n
                 config.save_settings(self.settings)
 
         def _griff_zurueck991():
+            self._bd_enden_zug1094 = 0
             self._bd_enden_zeilen991 = 0
             self.settings["bau_multi_enden_zeilen"] = 0
             config.save_settings(self.settings)
             _griff_ziehen991(_griff_rand991() + ((tbl.rowHeight(0) or 30)
                                                  * self.ENDEN_SICHTBAR))
             self._bd_enden_zeilen991 = 0
+            self._bd_enden_zug1094 = 0           # der Hilfs-Zug oben zaehlt nicht
 
-        def _hoehe_setzen993():
-            """Tabellenhoehe = Vorgabe oder gezogener Wunsch - und danach
-            NIE mehr, als im Fenster Platz ist (emm993)."""
+        def _wunsch_hoehe1093():
+            """Hoehe = Vorgabe oder gezogener Wunsch, danach so weit
+            schrumpfen, wie im Fenster Platz fehlt."""
             _zh = tbl.rowHeight(0) if tbl.rowCount() else 30
             _n_sicht = max(1, min(tbl.rowCount(), self.ENDEN_SICHTBAR))
             # emm991: selbst gezogene Zeilenzahl gilt statt der Vorgabe.
             _wunsch991 = int(self.settings.get("bau_multi_enden_zeilen") or 0)
+            # Ein GERADE laufender Zug am Griff gilt vor dem gemerkten Wert
+            # (emm1094, von b991 gefangen): sonst setzte der verzoegerte
+            # Nachlauf die Liste mitten im Ziehen auf den alten Wunsch
+            # zurueck.
+            _zug1094 = int(getattr(self, "_bd_enden_zug1094", 0) or 0)
+            if _zug1094 > 0:
+                _wunsch991 = _zug1094
             if _wunsch991 > 0:
                 _n_sicht = max(1, min(tbl.rowCount(), _wunsch991))
             tbl.setFixedHeight(tbl.horizontalHeader().height()
                                + (_zh or 30) * _n_sicht
                                + 2 * tbl.frameWidth() + 2)
             self._multi_enden_platz_pruefen()
+
+        def _nach1093():
+            # NACH DER EREIGNISRUNDE VOM WUNSCH AUS NEU (emm1093, Nutzer
+            # 28.11.2026: "wenn ich die endprodukt karte groesser ziehe und
+            # dann die quantity aendere, rutscht die endproduktkarte wieder
+            # zusammen und wird ganz klein"). Bisher schrumpften die zwei
+            # verzoegerten Pruefungen NUR: hatte die erste Messung mitten
+            # im Neuaufbau zu wenig Platz gesehen, blieb die Liste klein,
+            # auch wenn der Platz Augenblicke spaeter wieder da war. Jetzt
+            # setzen sie erst wieder die gewuenschte Hoehe und pruefen
+            # dann - die Liste kommt zurueck, sobald es passt.
+            try:
+                _wunsch_hoehe1093()
+            except RuntimeError:             # Fenster inzwischen geschlossen
+                pass
+        self._bd_multi_hoehe_nach = _nach1093            # b-Suite
+
+        def _hoehe_setzen993():
+            """Tabellenhoehe = Vorgabe oder gezogener Wunsch - und danach
+            NIE mehr, als im Fenster Platz ist (emm993)."""
+            _wunsch_hoehe1093()
+            # AUCH WENN DAS FENSTER KLEINER WIRD (emm1081): bisher pruefte
+            # die Liste nur beim Ziehen am Griff und beim Auf-/Zuklappen der
+            # Details - wer das Fenster verkleinerte, quetschte den Rest
+            # (gemessen: 133 px Fehlbetrag bei 1200 px Fensterhoehe).
+            _dlg1081 = getattr(self, "_bd_dialog", None)
+            if _dlg1081 is not None:
+                from .mw_basis import bei_groesse as _bg1081
+                # NUR PRUEFEN (schrumpfen), nicht neu setzen: sonst wuerfe
+                # jede Groessenaenderung eine gerade gezogene, noch nicht
+                # gemerkte Hoehe wieder um.
+                _bg1081(_dlg1081, lambda: self._multi_enden_platz_nachfassen())
             # ... UND NOCH EINMAL NACH DER EREIGNISRUNDE (emm1011): was der
             # Neuaufbau erst danach zeigt (Warnzeilen, Details), zaehlt mit.
-            QTimer.singleShot(0, self._multi_enden_platz_nachfassen)
+            QTimer.singleShot(0, _nach1093)
             # Die Mindesthoehe des Fensters steht erst fest, wenn auch die
             # nachgezogenen Texte gesetzt sind (gemessen: 1258 gleich danach,
             # 1378 kurz spaeter) - deshalb ein zweites Nachfassen.
-            QTimer.singleShot(250, self._multi_enden_platz_nachfassen)
+            QTimer.singleShot(250, _nach1093)
 
         def _hoehe_neu993():
             try:
@@ -3409,6 +4125,7 @@ class MultiBauplan:
                 for tid, _k in reihen:
                     r = tbl.rowCount(); tbl.insertRow(r)
                     _it0 = QTableWidgetItem(names.get(tid, f"#{tid}"))
+                    _it0.setData(Qt.UserRole, int(tid))   # Rechtsklick (emm1064)
                     _px0 = _ende_icon(tid)
                     if _px0 is not None and not _px0.isNull():
                         _it0.setIcon(QIcon(_px0))
@@ -3517,7 +4234,8 @@ class MultiBauplan:
             _hoehe_setzen993()
             self._multi_enden_spalten(tbl)
 
-        def _gewinn_nachziehen(satz=0.0, fracht=0.0, extra=0.0, gesamt=None):
+        def _gewinn_nachziehen(satz=0.0, fracht=0.0, extra=0.0, gesamt=None,
+                               fracht_ende=None):
             """Gewinn je Endprodukt NETTO - damit die Spalte dasselbe meint
             wie der grosse "Total profit" darunter.
 
@@ -3530,7 +4248,11 @@ class MultiBauplan:
             from ..sprache import t as _txt
             # fuers Umsortieren gemerkt (emm852): nach dem Neuaufbau muss
             # derselbe Nachzug wieder laufen, sonst stehen Striche.
-            self._bd_multi_gewinn_args = (satz, fracht, extra, gesamt)
+            # (emm1146) `fracht_ende` {tid: ISK}: die Rueckfracht traegt jedes
+            # Ende nach seinem EIGENEN Volumen, nicht nach Kostenanteil.
+            self._bd_multi_gewinn_args = (satz, fracht, extra, gesamt,
+                                          fracht_ende)
+            _fe1146 = fracht_ende or {}
             je = getattr(self, "_bd_multi_je", None) or {}
             reihen = getattr(self, "_bd_multi_reihen", None) or []
             lbl = getattr(self, "_bd_multi_gewinn_lbl", None)
@@ -3566,9 +4288,12 @@ class MultiBauplan:
                 _je_st = float(k.get("je_stueck") or 0.0) * _skala
                 # Kosten/Stk-Spalte mit derselben Zahl, die hier abgezogen wird.
                 tbl.setItem(r, 7, NumericItem(isk(_je_st, suffix=False), _je_st))
+                _fe_st = float(_fe1146.get(tid) or _fe1146.get(int(tid))
+                               or 0.0) / menge
                 g = (float(sell) * (1.0 - float(satz or 0.0))
                      - _je_st
-                     - (_zuschlag * anteil / menge))
+                     - (_zuschlag * anteil / menge)
+                     - _fe_st)
                 summe += g * menge
                 it = NumericItem(isk(g, suffix=False), g)
                 it.setForeground(QColor(theme.GREEN if g >= 0 else theme.RED))
@@ -3583,7 +4308,7 @@ class MultiBauplan:
                 # Anteil an Fracht/Extra - genau der Nenner der grossen
                 # Marge (prof / (total + Fracht + Extra)); Summe ueber die
                 # Enden gewichtet = die Marge oben.
-                _kost_st = _je_st + (_zuschlag * anteil / menge)
+                _kost_st = _je_st + (_zuschlag * anteil / menge) + _fe_st
                 if _kost_st > 0:
                     _mg = g / _kost_st * 100.0
                     it_m = NumericItem(f"{_mg:+.1f} %", _mg)
@@ -3674,9 +4399,9 @@ class MultiBauplan:
                     _r = f.get("region_id") or f.get("region")
                     return (int(_r) if _r else None), str(f.get("name") or key[1])
             return None, str(key[1])
-        for k, lbl, region, _station in hubs.NPC_HUBS:
-            if k == key:
-                return int(region), str(lbl)
+        _h1111 = hubs.nach_schluessel(key)         # auch Zusatz-Station
+        if _h1111 is not None:
+            return int(_h1111[2]), str(_h1111[1])
         return None, str(key)
 
     def _sugg_pct_fragen(self, vorgabe, hubname=""):
@@ -3799,12 +4524,11 @@ class MultiBauplan:
                 if p:
                     aus[int(tid)] = float(p)
             return aus
-        for k, _lbl, region, station in hubs.NPC_HUBS:
-            if k == key:
-                for tid, _q in enden:
-                    lad = esi.fetch_type_orders(int(tid), station, region)
-                    s = (lad or {}).get("sell") or []
-                    if s:
-                        aus[int(tid)] = float(s[0][0])
-                break
+        _h1111 = hubs.nach_schluessel(key)         # auch Zusatz-Station
+        if _h1111 is not None:
+            for tid, _q in enden:
+                lad = esi.fetch_type_orders(int(tid), _h1111[3], _h1111[2])
+                s = (lad or {}).get("sell") or []
+                if s:
+                    aus[int(tid)] = float(s[0][0])
         return aus

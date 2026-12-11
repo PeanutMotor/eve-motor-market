@@ -31,7 +31,7 @@ from ..workers import Worker
 from . import icons
 from ..sprache import t
 from . import theme
-from .mw_basis import (FensterVorneHalter, IskGroupedSpin, IskMillionSpin,
+from .mw_basis import (tippen_ohne_stern, combo_index_von, FensterVorneHalter, IskGroupedSpin, IskMillionSpin,
                        MinimizableDialog, combos_ohne_mausrad, isk,
                        tab_icon, tab_icon_at)
 
@@ -90,6 +90,965 @@ class BauplanFenster:
             "is likely too low. Settings \u2192 \u201eFind the best character "
             "automatically\u201c."
         ).format(tax=f"{_tax:g}", broker=f"{_br:g}")
+
+    # ------------------------------------------------ Build in parallel (emm1094)
+    def _parallel_ids(self):
+        """ids der Plaene, die gerade gleichzeitig gebaut werden - nur die,
+        die es noch gibt und die nicht abgeschlossen sind."""
+        # (emm1096) AUFGETAUT = RAUS: ein aufgetauter Plan rechnet seine Runs
+        # wieder um, seine feste Zuteilung gilt dann nicht mehr - er gibt
+        # Rollen und Blaupausen frei.
+        da = {str(p.get("id")) for p in (self.settings.get("bau_saved_plans") or [])
+              if isinstance(p, dict) and not p.get("done_manual")
+              and p.get("frozen")}
+        return [x for x in (str(y) for y in (self.settings.get("bau_parallel") or []))
+                if x in da]
+
+    @staticmethod
+    def _parallel_waehlbar(p):
+        """Darf dieser Plan gleichzeitig gebaut werden? Nur eingekauft und
+        eingefroren, nicht abgeschlossen (emm1095)."""
+        return bool(isinstance(p, dict) and p.get("frozen")
+                    and not p.get("done_manual"))
+
+    def _parallel_belegt(self):
+        """(Rollen, Blaupausen), die ANDERE gleichzeitig gebaute Plaene
+        belegen - aus Sicht des gerade offenen Plans."""
+        from .mw_helpers import parallel_belegt
+        # (emm1105) OHNE die Bedingung "Fenster steht schon": die Rollen
+        # werden gesetzt, BEVOR das Fenster gebaut ist.
+        offen = getattr(self, "_bd_open_plan_id", None)
+        return parallel_belegt(self.settings.get("bau_saved_plans") or [],
+                               self._parallel_ids(), ausser=offen)
+
+    def _parallel_cap_fuer_plan(self, cap):
+        """Blaupausen-Stueckzahlen fuer den Run planner des offenen Plans:
+        eigene Zuteilung, sonst Besitz minus das von anderen Reservierte."""
+        from .mw_helpers import parallel_cap
+        ids = self._parallel_ids()
+        if not ids:
+            return cap
+        offen = getattr(self, "_bd_open_plan_id", None)
+        eigene = None
+        if offen is not None and str(offen) in ids:
+            p = next((x for x in (self.settings.get("bau_saved_plans") or [])
+                      if str(x.get("id")) == str(offen)), None)
+            eigene = {int(a): int(b) for a, b in
+                      ((p or {}).get("bp_res") or {}).items()}
+        _rollen, fremde = self._parallel_belegt()
+        return parallel_cap(cap, eigene, fremde)
+
+    def _parallel_fest_lauf(self, jobs, chars):
+        """(jobs, chars, kwargs) aus der festgeschriebenen Eingabe des
+        offenen Plans - None, wenn er nicht gleichzeitig gebaut wird oder
+        seine feste Eingabe nicht zu den Jobs passt."""
+        from .mw_helpers import planer_fest_anwenden
+        offen = getattr(self, "_bd_open_plan_id", None)
+        if offen is None or str(offen) not in self._parallel_ids():
+            return None
+        p = next((x for x in (self.settings.get("bau_saved_plans") or [])
+                  if str(x.get("id")) == str(offen)), None)
+        return planer_fest_anwenden((p or {}).get("planer_fest"), jobs, chars)
+
+    def _parallel_rollen_bereinigen(self):
+        """Rollen, die ein anderer gleichzeitig gebauter Plan belegt, aus den
+        geltenden Rollen-Listen nehmen - sonst rechnete der Run planner mit
+        einem Charakter, dessen Haken ausgegraut ist. -> belegte Rollen."""
+        belegt, _bp = self._parallel_belegt()
+        for (cid, key) in belegt:
+            liste = [int(c) for c in (self.settings.get(key) or [])]
+            if cid in liste:
+                self.settings[key] = [c for c in liste if c != cid]
+        return belegt
+
+    def _parallel_dialog(self):
+        """Knopf "Build in parallel" in My build plans: Plaene waehlen, MoMa
+        verteilt Charakter-Rollen und Blaupausen so, dass die Plaene etwa
+        gleich lange brauchen."""
+        from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout,
+                                       QLabel, QPushButton, QVBoxLayout)
+        if getattr(self, "_bd_dialog", None) is not None:
+            try:
+                if self._bd_dialog.isVisible():
+                    QMessageBox.information(self, t("Build in parallel"), t(
+                        "Close the open build plan first \u2013 its character "
+                        "roles would otherwise be overwritten."))
+                    return None
+            except RuntimeError:
+                pass
+        dlg = QDialog(self)
+        dlg.setWindowTitle(t("Build in parallel"))
+        dlg.setMinimumWidth(620)
+        v = QVBoxLayout(dlg)
+        kopf = QLabel(t(
+            "<b>What this does:</b> MoMa takes several of your frozen build "
+            "plans together and works out one split of your characters, "
+            "slots and blueprints for all of them \u2013 so that you can "
+            "build several plans at the same time with your characters, "
+            "and they take about equally long.<br><br>"
+            "<b>After \u201eDistribute\u201c nothing shifts any more:</b> "
+            "each plan keeps its characters, roles and blueprints, its run "
+            "planner stays as it is. A role given to one plan (e.g. "
+            "\u201eBuild\u201c of a character) is greyed out in every "
+            "other plan. Plans already running keep what they have; a "
+            "plan you add later gets what is still free."))
+        kopf.setTextFormat(Qt.RichText)
+        kopf.setWordWrap(True)
+        v.addWidget(kopf)
+        ids = set(self._parallel_ids())
+        boxen = {}
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if not isinstance(p, dict) or p.get("done_manual"):
+                continue
+            cb = QCheckBox(str(p.get("label") or p.get("item_name") or "?"))
+            # NUR EINGEKAUFTE, EINGEFRORENE PLAENE (emm1095, Nutzer
+            # 28.11.2026: "bevor ich build parallel druecken darf muss ein
+            # plan eingekauft haben und eingefroren sein ... vorher sollte
+            # man sie nicht auswaehlen koennen"). Ein offener Plan rechnet
+            # seine Runs noch um - eine Verteilung darauf waere nach dem
+            # naechsten Oeffnen schon wieder falsch.
+            fest = self._parallel_waehlbar(p)
+            hat = bool(p.get("planer_eingabe")) and fest
+            cb.setEnabled(hat)
+            cb.setChecked(hat and str(p.get("id")) in ids)
+            if not fest:
+                cb.setToolTip(t("Buy the materials and freeze this plan "
+                                "first (\u201eFreeze plan \u2013 purchase "
+                                "done\u201c)."))
+                cb.setText(cb.text() + "  \u2013  " + t("not frozen yet"))
+            elif not hat:
+                cb.setToolTip(t("Open this plan and save it once \u2013 then "
+                                "MoMa knows its jobs."))
+                cb.setText(cb.text() + "  \u2013  " + t("open and save once"))
+            v.addWidget(cb)
+            boxen[str(p.get("id"))] = cb
+        # WER DARF WAS? (emm1107) - dieselbe Tafel wie im Run planner: je
+        # Charakter Build / React / Inv / Copy. Ohne Haken wird der
+        # Charakter fuer diese Rolle nicht verteilt.
+        from PySide6.QtWidgets import QGridLayout, QScrollArea, QWidget
+        v.addWidget(QLabel(t(
+            "<b>Characters to use:</b> untick what a character must not "
+            "do for these plans \u2013 e.g. a trading character that is "
+            "not at your build structures.")))
+        _tafel = QWidget()
+        _gl = QGridLayout(_tafel)
+        _gl.setContentsMargins(4, 2, 4, 2); _gl.setHorizontalSpacing(14)
+        _gl.setVerticalSpacing(2)
+        for _sp, (_rk, _rl) in enumerate(self._ROSTER_ROLES):
+            _kl = QLabel(t(_rl))
+            _kl.setObjectName("Muted")
+            _gl.addWidget(_kl, 0, _sp + 1, Qt.AlignHCenter)
+        _aus_jetzt = self._parallel_aus()
+        char_boxen = {}
+        try:
+            _alle_chars = sorted(
+                store.list_characters(),
+                key=lambda c: str(c.get("character_name") or "").lower())
+        except Exception as _lc1107:
+            _alle_chars = []
+            self._log_exception("Build in parallel: characters", str(_lc1107))
+        # HAKEN DIREKT NEBEN DEM NAMEN, EINE LINIE JE ZEILE, ALLE SICHTBAR
+        # (emm1108, Nutzer-Bilder 28.11.2026: "Hier werden nicht alle
+        # charaktere gezeigt" - "ah man kann scrollen, das ist nicht
+        # erkenntlich genug" - "ich haette gerne linien sonst verliert mein
+        # auge die verbindung ... sie liegen auch viel zu weit
+        # auseinander"). Der freie Platz liegt jetzt RECHTS der Haken; bis
+        # PAR_TAFEL_OHNE_SCROLLEN Charaktere steht die ganze Tafel da.
+        self._parallel_linien = []
+        for _zl, _c in enumerate(_alle_chars, start=1):
+            _cid = int(_c["character_id"])
+            _nl = QLabel(str(_c.get("character_name") or _cid))
+            _rk_tip = t("Right-click: use only this character.")
+            _nl.setToolTip(_rk_tip)
+            _nl.setContextMenuPolicy(Qt.CustomContextMenu)
+            _nl.customContextMenuRequested.connect(
+                lambda _p, c=_cid: self._parallel_tafel_nur(c))
+            _gl.addWidget(_nl, 2 * _zl, 0)
+            for _sp, (_rk, _rl) in enumerate(self._ROSTER_ROLES):
+                _cb = QCheckBox()
+                _cb.setChecked(_cid not in _aus_jetzt.get(_rk, set()))
+                _cb.toggled.connect(
+                    lambda an, c=_cid, k=_rk: self._parallel_aus_setzen(c, k, an))
+                _cb.setToolTip(_rk_tip)
+                _cb.setContextMenuPolicy(Qt.CustomContextMenu)
+                _cb.customContextMenuRequested.connect(
+                    lambda _p, c=_cid: self._parallel_tafel_nur(c))
+                _gl.addWidget(_cb, 2 * _zl, _sp + 1, Qt.AlignHCenter)
+                char_boxen[(_cid, _rk)] = _cb
+            _li = QFrame()
+            _li.setFixedHeight(1)
+            _li.setStyleSheet(f"background:{theme.BORDER}; border:none;")
+            _gl.addWidget(_li, 2 * _zl + 1, 0, 1, len(self._ROSTER_ROLES) + 1)
+            self._parallel_linien.append(_li)
+        _gl.setColumnStretch(len(self._ROSTER_ROLES) + 1, 1)
+        _gl.setColumnMinimumWidth(0, 180)
+        _sc = QScrollArea()
+        _sc.setWidgetResizable(True)
+        _sc.setFrameShape(QScrollArea.NoFrame)
+        _sc.setWidget(_tafel)
+        PAR_TAFEL_OHNE_SCROLLEN = 24
+        if len(_alle_chars) <= PAR_TAFEL_OHNE_SCROLLEN:
+            _sc.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            _sc.setMinimumHeight(_tafel.sizeHint().height() + 4)
+        else:
+            _sc.setMinimumHeight(420)
+        self._parallel_tafel_sc = _sc
+        v.addWidget(_sc)
+        _tz = QHBoxLayout()
+        _ta = QPushButton(" " + t("Tick all"))
+        _ta.setIcon(icons.icon("check"))
+        _ta.clicked.connect(
+            lambda _c=False: self._parallel_tafel_setzen(lambda c, k: True))
+        _tn = QPushButton(" " + t("Untick all"))
+        _tn.setIcon(icons.icon("close"))
+        _tn.clicked.connect(
+            lambda _c=False: self._parallel_tafel_setzen(lambda c, k: False))
+        _tz.addWidget(_ta); _tz.addWidget(_tn); _tz.addStretch(1)
+        v.addLayout(_tz)
+        self._parallel_tafel_knoepfe = (_ta, _tn)
+        self._parallel_char_boxen = char_boxen
+        erg = QLabel("")
+        erg.setWordWrap(True)
+        erg.setTextFormat(Qt.RichText)
+        v.addWidget(erg)
+
+        def _zeige(text):
+            # DAS FENSTER WAECHST MIT (emm1110, Nutzer-Bild 28.11.2026:
+            # "die zusammenfassung verschiebt sich hinein in die
+            # charakter liste solange bis ich das fenster groesser
+            # ziehe").
+            erg.setText(text)
+            self._parallel_dialog_passen(dlg)
+        if ids:
+            _zeige(self._parallel_summe_text(sorted(ids)))
+        zeile = QHBoxLayout()
+        los = QPushButton(" " + t("Distribute"))
+        los.setIcon(icons.icon("columns"))
+        los.setObjectName("Primary")
+        frei = QPushButton(" " + t("Dissolve parallel build"))
+        frei.setIcon(icons.icon("lock_open"))
+        frei.setToolTip(t("Ends building in parallel: no role and no "
+                          "blueprint is reserved any more, every plan "
+                          "calculates on its own again. You are asked "
+                          "whether the material reservation of these plans "
+                          "should be released as well."))
+        zu = QPushButton(" " + t("Close"))
+        zu.setIcon(icons.icon("close"))
+        # DEN REST NEU VERTEILEN (emm1099, Nutzer "2 ja").
+        rest_btn = QPushButton(" " + t("Redistribute the rest"))
+        rest_btn.setIcon(icons.icon("refresh"))
+        rest_btn.setEnabled(bool(ids))
+        rest_btn.setToolTip(t(
+            "For plans already being built in parallel: what is "
+            "delivered, ticked or running in the game stays as it is "
+            "\u2013 only the runs not started yet are spread over all "
+            "characters again. Each plan knows its open runs from the "
+            "last time its Run planner was open."))
+        zeile.addWidget(los); zeile.addWidget(rest_btn)
+        zeile.addWidget(frei)
+        zeile.addStretch(1); zeile.addWidget(zu)
+        v.addLayout(zeile)
+        zu.clicked.connect(lambda _c=False: dlg.accept())
+
+        def _freigeben():
+            _alt = self._parallel_ids()
+            # MATERIAL-RESERVIERUNG (Nutzer 28.11.2026: "ebenso muss eine
+            # material reservierungsfreigabe gewaehrleistet sein"). Sie ist
+            # je Plan (das Schloss auf der Karte) und schuetzt gekauftes
+            # Material - darum wird GEFRAGT, nicht still geloest.
+            _mat = False
+            _n_res = sum(1 for _p in (self.settings.get("bau_saved_plans") or [])
+                         if isinstance(_p, dict) and str(_p.get("id")) in _alt
+                         and _p.get("reserve"))
+            if _n_res:
+                _mat = (QMessageBox.question(
+                    dlg, t("Dissolve parallel build"), t(
+                        "{n} of these plans hold a material reservation. "
+                        "Release it as well? Then other plans may use "
+                        "that material again.").format(n=_n_res),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                    == QMessageBox.Yes)
+            self._parallel_lade(dlg, t("Dissolving \u2026"))
+            try:
+                _geloest = self._parallel_aufloesen(material=_mat)
+                self._parallel_phase(t("Refreshing the plan list \u2026"))
+                if hasattr(self, "_reload_saved_plans"):
+                    self._reload_saved_plans()
+            finally:
+                self._parallel_lade_zu()
+            for cb in boxen.values():
+                cb.setChecked(False)
+            rest_btn.setEnabled(False)
+            _zeige(t("Dissolved \u2013 no role and no blueprint is "
+                          "reserved any more.")
+                        + ((" " + t("Material reservation of {n} plan(s) "
+                                     "released.").format(n=_geloest))
+                           if _geloest else ""))
+        frei.clicked.connect(lambda _c=False: _freigeben())
+
+        def _verteilen():
+            wahl = [pid for pid, cb in boxen.items() if cb.isChecked()]
+            if len(wahl) < 2:
+                _zeige(t("Tick two or more build plans."))
+                return
+            # SCHON VERTEILT? DANN FRAGEN (emm1110). Gemessen an seinen
+            # Plaenen: er aenderte die Charakter-Haken und drueckte
+            # "Distribute" - aber ein schon verteilter Plan bleibt, wie er
+            # ist (emm1096), also aenderte sich nichts, und ein Plan baute
+            # mit 2 statt 9 Charakteren (5,09 statt 2,66 Tage). Ein
+            # ausdruecklicher Klick darf neu verteilen - nach Rueckfrage.
+            _lauf1110 = set(self._parallel_ids())
+            _pl1110 = {str(p.get("id")): p for p in
+                       (self.settings.get("bau_saved_plans") or [])
+                       if isinstance(p, dict)}
+            _neu1110 = [w for w in wahl if w not in _lauf1110
+                        or not (_pl1110.get(w) or {}).get("planer_fest")]
+            _ganz1110 = False
+            if not _neu1110:
+                if QMessageBox.question(
+                        dlg, t("Build in parallel"), t(
+                            "These plans are already distributed. "
+                            "Distribute them again from scratch \u2013 with "
+                            "the characters ticked now? Runs already "
+                            "delivered or running stay as they are."),
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.Yes) != QMessageBox.Yes:
+                    return
+                _ganz1110 = True
+            los.setEnabled(False)
+            _zeige(t("Calculating \u2026"))
+            self._parallel_lade(dlg, t("Calculating \u2026"))
+            try:
+                ergebnis = self._parallel_rechnen(
+                    wahl, neu_verteilen=_ganz1110)
+                self._parallel_phase(t("Refreshing the plan list \u2026"))
+                if hasattr(self, "_reload_saved_plans"):
+                    self._reload_saved_plans()
+            finally:
+                self._parallel_lade_zu()
+                los.setEnabled(True)
+            _zeige(self._parallel_text(ergebnis))
+            rest_btn.setEnabled(bool(self._parallel_ids()))
+        los.clicked.connect(lambda _c=False: _verteilen())
+
+        def _rest_verteilen():
+            lauf = sorted(self._parallel_ids())
+            if not lauf:
+                rest_btn.setEnabled(False)
+                return
+            rest_btn.setEnabled(False)
+            _zeige(t("Calculating \u2026"))
+            self._parallel_lade(dlg, t("Calculating \u2026"))
+            try:
+                ergebnis = self._parallel_rechnen(lauf, neu_verteilen=True)
+                self._parallel_phase(t("Refreshing the plan list \u2026"))
+                if hasattr(self, "_reload_saved_plans"):
+                    self._reload_saved_plans()
+            finally:
+                self._parallel_lade_zu()
+                rest_btn.setEnabled(True)
+            _zeige(self._parallel_text(ergebnis))
+        rest_btn.clicked.connect(lambda _c=False: _rest_verteilen())
+        self._parallel_rest_btn = rest_btn
+        self._parallel_dlg = dlg
+        self._parallel_boxen = boxen
+        self._parallel_erg_lbl = erg
+        self._parallel_los = los
+        return dlg
+
+    def _parallel_dialog_passen(self, dlg):
+        """Den Dialog so hoch machen, wie sein Inhalt gerade braucht. Ein
+        Text mit Zeilenumbruch meldet seine neue Hoehe nicht von selbst an
+        ein schon offenes Fenster - er malte sonst ueber die Tafel darueber.
+        Passt es nicht auf den Bildschirm, darf die Charakter-Tafel
+        schrumpfen und bekommt ihre Bildlaufleiste. -> gesetzte Hoehe."""
+        from PySide6.QtWidgets import QApplication
+        lay = dlg.layout()
+        if lay is None:
+            return dlg.height()
+        lay.activate()
+        breite = max(dlg.width(), dlg.minimumWidth())
+        hoehe = max(lay.totalHeightForWidth(breite) if lay.hasHeightForWidth()
+                    else 0, lay.sizeHint().height())
+        try:
+            sch = dlg.screen() or QApplication.primaryScreen()
+            grenze = int(sch.availableGeometry().height()) - 60
+        except Exception:
+            grenze = 0
+        sc = getattr(self, "_parallel_tafel_sc", None)
+        if grenze > 200 and hoehe > grenze and sc is not None:
+            try:
+                sc.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+                sc.setMinimumHeight(max(120, sc.minimumHeight() - (hoehe - grenze)))
+                lay.activate()
+                hoehe = grenze
+            except RuntimeError:
+                pass
+        if dlg.height() < hoehe:
+            dlg.resize(breite, hoehe)
+        return hoehe
+
+    def _parallel_aufloesen(self, material=False):
+        """Das gleichzeitige Bauen beenden: keine Rolle, keine Blaupause
+        ist mehr belegt, jeder Plan rechnet wieder fuer sich (seine feste
+        Eingabe gilt nur, solange er in der Gruppe ist). `material=True`
+        gibt zusaetzlich die Material-Reservierung dieser Plaene frei.
+        -> Anzahl Plaene, deren Material-Reservierung geloest wurde."""
+        alt = set(self._parallel_ids())
+        geloest = 0
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if not isinstance(p, dict) or str(p.get("id")) not in alt:
+                continue
+            p.pop("planer_fest", None)
+            p.pop("bp_res", None)
+            p.pop("parallel_s", None)
+            for _k1099 in ("parallel_warte_s", "parallel_mit_forschung",
+                           "planer_rest"):
+                p.pop(_k1099, None)
+            if material and p.get("reserve"):
+                p["reserve"] = False
+                geloest += 1
+        self.settings["bau_parallel"] = []
+        config.save_settings(self.settings)
+        return geloest
+
+    def _parallel_zeigen(self):
+        # (emm1108) auch das Oeffnen sagt, dass etwas passiert.
+        self._parallel_lade(self, t("Opening \u2026"))
+        try:
+            dlg = self._parallel_dialog()
+        finally:
+            self._parallel_lade_zu()
+        if dlg is not None:
+            dlg.exec()
+
+    def _parallel_lade(self, eltern, text):
+        """Kleines Ladefenster, solange gerechnet wird (emm1108, Nutzer
+        28.11.2026: "bleibt MoMa lange stehen und es sieht aus als ob es
+        freezed, dabei rechnet es, aber niemand weiss es ... kleines
+        ladefenster einfuegen"). Ohne Abbrechen-Knopf - die Rechnung
+        schreibt am Ende in die Plaene, ein halber Stand waere schlimmer
+        als Warten. -> das Fenster (mit `_parallel_lade_zu` schliessen)."""
+        from PySide6.QtWidgets import QApplication, QProgressDialog
+        d = QProgressDialog(text, "", 0, 0, eltern or self)
+        d.setCancelButton(None)
+        d.setWindowTitle(t("Build in parallel"))
+        d.setWindowModality(Qt.WindowModal)
+        d.setMinimumDuration(0)
+        d.setAutoClose(False)
+        d.setAutoReset(False)
+        d.setMinimumWidth(380)
+        d.show()
+        self._parallel_lade_dlg = d
+        self._parallel_lade_texte = [text]
+        QApplication.processEvents()
+        return d
+
+    def _parallel_phase(self, text):
+        """Dem offenen Ladefenster sagen, was gerade laeuft."""
+        d = getattr(self, "_parallel_lade_dlg", None)
+        if d is None:
+            return
+        try:
+            from PySide6.QtWidgets import QApplication
+            d.setLabelText(text)
+            self._parallel_lade_texte.append(text)
+            QApplication.processEvents()
+        except RuntimeError:
+            self._parallel_lade_dlg = None
+
+    def _parallel_lade_zu(self):
+        d = getattr(self, "_parallel_lade_dlg", None)
+        self._parallel_lade_dlg = None
+        if d is not None:
+            try:
+                d.close()
+                d.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _parallel_aus(self):
+        """{Rollen-Schluessel: {cid}}: was ein Charakter beim gleichzeitigen
+        Bauen NICHT tun darf (emm1107, Nutzer 28.11.2026: "gewisse
+        charaktere komplett aus der entscheidung heraus nehmen, zbsp meinen
+        jita trading charakter der eh nicht auf den Bau strukturen im
+        Nullsec ist"). Gespeichert wird die ABWAHL - ein neu verknuepfter
+        Charakter ist damit von selbst dabei."""
+        roh = self.settings.get("bau_parallel_aus")
+        aus = {}
+        for k in self._ROLLEN_KEYS:
+            menge = set()
+            for c in ((roh or {}).get(k) or []) if isinstance(roh, dict) else []:
+                try:
+                    menge.add(int(c))
+                except (TypeError, ValueError):
+                    continue
+            aus[k] = menge
+        return aus
+
+    def _parallel_aus_setzen(self, cid, key, darf):
+        """Haken im Dialog: Charakter `cid` darf Rolle `key` (nicht)."""
+        aus = self._parallel_aus()
+        if darf:
+            aus[key].discard(int(cid))
+        else:
+            aus[key].add(int(cid))
+        self.settings["bau_parallel_aus"] = {k: sorted(v) for k, v in aus.items()}
+        config.save_settings(self.settings)
+
+    def _parallel_tafel_setzen(self, darf):
+        """Die ganze Charakter-Tafel auf einmal setzen (emm1109, Nutzer
+        28.11.2026: "hier die moeglichkeit alle abwaehlen, alle waehlen,
+        rechtsklick nur das waehlen"). `darf(cid, key)` -> bool. EIN
+        Speichern statt eines je Haken."""
+        boxen = getattr(self, "_parallel_char_boxen", None) or {}
+        aus = {k: set() for k in self._ROLLEN_KEYS}
+        for (cid, key), cb in boxen.items():
+            an = bool(darf(cid, key))
+            if not an:
+                aus[key].add(int(cid))
+            try:
+                cb.blockSignals(True)
+                cb.setChecked(an)
+                cb.blockSignals(False)
+            except RuntimeError:
+                continue
+        self.settings["bau_parallel_aus"] = {k: sorted(v) for k, v in aus.items()}
+        config.save_settings(self.settings)
+
+    def _parallel_tafel_nur(self, cid):
+        """Rechtsklick auf eine Zeile: NUR dieser Charakter bleibt
+        angehakt (alle vier Rollen), alle anderen sind abgewaehlt."""
+        self._parallel_tafel_setzen(lambda c, _k: int(c) == int(cid))
+
+    def _parallel_besitz_frisch(self):
+        """Den Blaupausen-Besitz FRISCH aus ESI holen, ohne einen offenen
+        Bauplan anzufassen (emm1099). Charaktere UND Corp (derselbe Abruf
+        wie der Blueprints-Reiter - Regel CORP = CHARAKTER).
+        -> (freie Blaupausen, {bp: [im Job]}, [wer nicht geantwortet hat])"""
+        namen = ("_bd_bp_im_job", "_bd_bp_fehler", "_bd_bp_fehler_bekannt",
+                 "_bd_bp_corp_info", "_bd_bp_im_vertrag", "_bd_bp_woanders",
+                 "_bd_bp_vertrag_fehler")
+        _fehlt = object()
+        merk = {n: getattr(self, n, _fehlt) for n in namen}
+        try:
+            frei = list(self._bd_fetch_all_owned_blueprints(
+                force=True, merken=False) or [])
+            im_job = dict(getattr(self, "_bd_bp_im_job", None) or {})
+            _bekannt = set(getattr(self, "_bd_bp_fehler_bekannt", None) or [])
+            fehler = [f for f in (getattr(self, "_bd_bp_fehler", None) or [])
+                      if f not in _bekannt]
+        except Exception as _e1099:
+            self._log_exception("Build in parallel: blueprints", str(_e1099))
+            frei, im_job, fehler = [], {}, ["ESI"]
+        finally:
+            for n, v in merk.items():
+                if v is _fehlt:
+                    try:
+                        delattr(self, n)
+                    except AttributeError:
+                        pass
+                else:
+                    setattr(self, n, v)
+        return frei, im_job, fehler
+
+    def _parallel_zeit_aus_fenster(self, gesamt, warte):
+        """Die Gesamtzeit des offenen, gleichzeitig gebauten Plans in seinen
+        Eintrag schreiben (emm1105). GEMESSEN: die Baustufen sind
+        festgeschrieben und stimmen auf die Sekunde, die Forschung nicht -
+        wie viele Versuche eine Invention braucht, haengt an den Skills des
+        ZUGETEILTEN Charakters, und das weiss erst das Fenster (Verteilung
+        26,2 Tage Invention, Fenster mit dem zugeteilten Charakter 19,1).
+        Statt zwei Zahlen stehen zu lassen, gilt ab dem ersten Oeffnen die
+        des Fensters - auf der Plan-Karte und in der Summe. -> True, wenn
+        geschrieben."""
+        if not getattr(self, "_bd_planer_fest_aktiv", False):
+            return False
+        pid = getattr(self, "_bd_open_plan_id", None)
+        if pid is None or str(pid) not in set(self._parallel_ids()):
+            return False
+        try:
+            g, w = int(float(gesamt or 0)), int(float(warte or 0))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if g <= 0:
+            return False
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if isinstance(p, dict) and str(p.get("id")) == str(pid):
+                if (p.get("parallel_s"), p.get("parallel_warte_s"),
+                        p.get("parallel_mit_forschung")) != (g, w, True):
+                    p["parallel_s"], p["parallel_warte_s"] = g, w
+                    p["parallel_mit_forschung"] = True
+                    config.save_settings_async(self.settings)
+                    # (emm1109, Nutzer-Bild: Kopf-Karte "9 d 7 h", Dialog
+                    # "8 d 3 h") - die offene Seite My build plans zieht
+                    # sofort nach, nicht erst beim naechsten Neuaufbau.
+                    try:
+                        _zl1109 = (getattr(self, "_plan_zeit_labels", None)
+                                   or {}).get(p.get("id"))
+                        if _zl1109 is not None:
+                            _zl1109.setText(self._plan_zeit_text(p))
+                        self._plan_parallel_info_setzen()
+                    except RuntimeError:
+                        pass
+                return True
+        return False
+
+    def _parallel_rest_merken(self):
+        """Die noch OFFENEN Runs des offenen, gleichzeitig gebauten Plans in
+        seinen Eintrag schreiben (emm1099) - daraus rechnet "Redistribute
+        the rest", ohne jeden Plan zu oeffnen. -> True, wenn gemerkt."""
+        pid = getattr(self, "_bd_open_plan_id", None)
+        if pid is None or str(pid) not in set(self._parallel_ids()):
+            return False
+        rest = self._rest_runs_jetzt()
+        if rest is None:
+            return False
+        neu = {str(int(k)): int(v) for k, v in sorted(rest.items())}
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if isinstance(p, dict) and str(p.get("id")) == str(pid):
+                if (p.get("planer_rest") or {}).get("runs") != neu:
+                    import time as _t1099
+                    p["planer_rest"] = {"ts": int(_t1099.time()), "runs": neu}
+                    config.save_settings_async(self.settings)
+                return True
+        return False
+
+    def _parallel_rechnen(self, wahl, neu_verteilen=False):
+        """Verteilung fuer die gewaehlten Plan-ids rechnen UND in die Plaene
+        schreiben (Rollen, Blaupausen-Zuteilung, Zeit). -> Ergebnis.
+        `neu_verteilen=True` ("Redistribute the rest", emm1099): ALLE
+        gewaehlten Plaene werden neu verteilt, gerechnet mit ihren noch
+        offenen Runs."""
+        from .mw_helpers import (PAR_ROLLEN, PAR_FORSCHUNG, parallel_verteilen,
+                                 parallel_forschung)
+        plaene = {str(p.get("id")): p
+                  for p in (self.settings.get("bau_saved_plans") or [])
+                  if isinstance(p, dict)}
+        wahl = [w for w in (str(x) for x in wahl)
+                if w in plaene and plaene[w].get("planer_eingabe")
+                and self._parallel_waehlbar(plaene[w])]
+        # WER SCHON GLEICHZEITIG GEBAUT WIRD, BLEIBT WIE ER IST (emm1096):
+        # ein spaeter dazugenommener Plan bekommt nur, was frei ist - ein
+        # gestarteter Plan wird nie umverteilt. "Release all" loest alles.
+        from .mw_helpers import (planer_fest_bauen, parallel_belegt,
+                                 parallel_cap)
+        from .mw_helpers import (parallel_cap_frisch, planer_rest_eingabe,
+                                 planer_teile, forschung_zeit,
+                                 parallel_forschung_zeit, plan_gesamtzeit,
+                                 PAR_UNENDLICH)
+        # DER BESITZ KOMMT FRISCH AUS ESI (emm1099, Nutzer "1 ja") - nicht
+        # vom letzten Speichern. Antwortet ESI nicht vollstaendig, bleibt es
+        # beim gespeicherten Stand, und das Ergebnis sagt es (ein
+        # gescheiterter Abruf ist kein "du hast sie nicht", emm479).
+        self._parallel_phase(t("Loading your blueprints from ESI \u2026"))
+        _frei1099, _job1099, _bpf1099 = self._parallel_besitz_frisch()
+        self._parallel_phase(t("Distributing characters and blueprints \u2026"))
+        # RUNS-DECKEL OHNE INVENTION-KOPIEN (emm1113) - braucht kein ESI.
+        try:
+            from .mw_helpers import runs_cap_ohne_t1, eingabe_t1_bps
+            _rec1113 = industry.recipes_cached()
+            for w in wahl:
+                _e1113 = plaene[w]["planer_eingabe"]
+                _e1113["per_item_runs_cap"] = {
+                    str(a): int(b) for a, b in runs_cap_ohne_t1(
+                        _e1113.get("per_item_runs_cap"),
+                        _rec1113.product_to_bp,
+                        eingabe_t1_bps(
+                            _e1113, _rec1113.product_to_bp,
+                            getattr(_rec1113, "invention_for_bpc", None)),
+                        enden={j["tid"] for j in (_e1113.get("jobs") or [])
+                               if j.get("is_end")},
+                        activity_max_runs=getattr(
+                            _rec1113, "activity_max_runs", None)).items()}
+        except Exception as _r1113:
+            self._log_exception("Build in parallel: runs cap", str(_r1113))
+        _frisch1099 = bool(_frei1099 or _job1099) and not _bpf1099
+        if _frisch1099:
+            try:
+                _rec1099 = industry.recipes_cached()
+                for w in wahl:
+                    _e0 = plaene[w]["planer_eingabe"]
+                    _e0["per_item_cap"] = {
+                        str(a): int(b) for a, b in parallel_cap_frisch(
+                            _e0, _frei1099, _job1099, _rec1099.product_to_bp,
+                            getattr(_rec1099, "invention_for_bpc", None)).items()}
+            except Exception as _c1099:
+                _frisch1099 = False
+                self._log_exception("Build in parallel: fresh ownership",
+                                    str(_c1099))
+        _alt_ids = self._parallel_ids()
+        bleibt = [w for w in wahl if w in _alt_ids
+                  and plaene[w].get("planer_fest")]
+        if neu_verteilen:
+            bleibt = []
+        neu_wahl = [w for w in wahl if w not in bleibt]
+        _bel_rollen, _bel_bp = parallel_belegt(
+            [plaene[w] for w in bleibt], bleibt)
+        _rk = {k: r for r, k, _f, _s in PAR_ROLLEN}
+        _vergeben = {(cid, _rk[key]) for (cid, key) in _bel_rollen
+                     if key in _rk}
+        eingaben = {}
+        _aus1107 = self._parallel_aus()
+        for w in neu_wahl:
+            e = dict(plaene[w]["planer_eingabe"])
+            e["per_item_cap"] = {str(a): int(b) for a, b in parallel_cap(
+                {int(a): int(b) for a, b in (e.get("per_item_cap") or {}).items()},
+                None, _bel_bp).items()}
+            if neu_verteilen:
+                e = planer_rest_eingabe(
+                    e, (plaene[w].get("planer_rest") or {}).get("runs"))
+            # ABGEWAEHLTE ROLLEN (emm1107): der Charakter steht dafuer gar
+            # nicht zur Wahl - der Verteiler sieht ihn nicht.
+            e["chars"] = [
+                dict(c,
+                     can_mfg=bool(c.get("can_mfg"))
+                     and int(c["id"]) not in _aus1107["bau_build_chars"],
+                     can_react=bool(c.get("can_react"))
+                     and int(c["id"]) not in _aus1107["bau_reaction_chars"])
+                for c in (e.get("chars") or [])]
+            eingaben[w] = e
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            erg = parallel_verteilen(
+                eingaben,
+                fortschritt=lambda a, b: _app.processEvents() if _app else None,
+                vergeben=_vergeben)
+        finally:
+            QApplication.restoreOverrideCursor()
+        rollen_alt = {w: (plaene[w].get("rollen") or {}) for w in neu_wahl}
+        # Forschungs-Rollen der laufenden Plaene bleiben bei ihnen.
+        from .mw_helpers import PAR_FORSCHUNG as _PF1096
+        _f_belegt = {(cid, key) for (cid, key) in _bel_rollen if key in _PF1096}
+        # FORSCHUNG NACH ZEIT (emm1099, Nutzer "3 ja"): kennt JEDER Plan
+        # seine Copying-/Invention-Jobs (seit emm1099 mitgespeichert), werden
+        # die Science-Charaktere nach Dauer verteilt und die Zeit zaehlt mit.
+        # Fehlt sie einem Plan (vor emm1099 gespeichert), bleibt es fuer
+        # alle beim alten Weg nach Koepfen - und das Ergebnis sagt es.
+        _fe1099 = {w: plaene[w].get("forschung_eingabe") for w in neu_wahl}
+        # (emm1107) abgewaehlte Forscher fallen aus beiden Listen.
+        for w in neu_wahl:
+            if isinstance(_fe1099[w], dict):
+                _fe1099[w] = dict(
+                    _fe1099[w],
+                    copy_chars=[x for x in (_fe1099[w].get("copy_chars") or [])
+                                if int(x[0]) not in _aus1107["bau_copy_chars"]],
+                    inv_chars=[x for x in (_fe1099[w].get("inv_chars") or [])
+                               if int(x[0]) not in _aus1107["bau_invention_chars"]])
+        _f_ok1099 = bool(neu_wahl) and all(
+            isinstance(_fe1099[w], dict) for w in neu_wahl)
+        _f_slots1099 = {}
+        if _f_ok1099:
+            # (emm1106) zuerst die Charaktere, die fuer den Plan schon
+            # bauen oder reagieren - ein Charakter, ein Plan.
+            _heim1106 = {w: set(erg["rollen"][w]["mfg"])
+                         | set(erg["rollen"][w]["react"]) for w in neu_wahl}
+            forsch, _f_slots1099 = parallel_forschung_zeit(
+                _fe1099, _f_belegt, heim=_heim1106)
+        else:
+            forsch = parallel_forschung(
+                [(w, sum(int(j.get("runs") or 0) for j in eingaben[w].get("jobs") or []
+                         if j.get("is_end"))) for w in neu_wahl], rollen_alt)
+            for w in neu_wahl:
+                for key in _PF1096:
+                    forsch[w][key] = [c for c in forsch[w][key]
+                                      if (int(c), key) not in _f_belegt]
+        erg["stages"] = dict(erg["zeit"])
+        erg["wait"] = {}
+        for w in neu_wahl:
+            p = plaene[w]
+            neu = dict(p.get("rollen") or {})
+            for rolle, key, _f, _s in PAR_ROLLEN:
+                neu[key] = [int(c) for c in erg["rollen"][w][rolle]]
+            for key in PAR_FORSCHUNG:
+                neu[key] = [int(c) for c in forsch[w][key]]
+            p["rollen"] = neu
+            p["bp_res"] = {str(int(a)): int(b) for a, b in erg["bp"][w].items()}
+            z = erg["zeit"][w]
+            # MIT COPYING + INVENTION (emm1099): dieselbe Formel wie das
+            # Fenster (`plan_gesamtzeit`) - die Endprodukte warten auf die
+            # T2-Kopien, alles davor laeuft daneben.
+            _warte = 0.0
+            _fw = _fe1099.get(w) if _f_ok1099 else None
+            if _fw and z != PAR_UNENDLICH and (_fw.get("kopie") or _fw.get("inv")):
+                _capw = dict(eingaben[w].get("per_item_cap") or {})
+                _capw.update({str(int(a)): int(b)
+                              for a, b in erg["bp"][w].items()})
+                _vor, _end = planer_teile(eingaben[w], erg["chars"][w], _capw)
+                _cp, _iv = forschung_zeit(
+                    _fw, _f_slots1099[w]["bau_copy_chars"],
+                    _f_slots1099[w]["bau_invention_chars"])
+                z, _warte = plan_gesamtzeit(_vor, _end, _cp, _iv)
+                erg["zeit"][w] = z
+            erg["wait"][w] = _warte
+            p["parallel_s"] = None if z == float("inf") else int(z)
+            p["parallel_warte_s"] = (None if _warte == float("inf")
+                                     else int(_warte))
+            p["parallel_mit_forschung"] = bool(_f_ok1099)
+            # DIE FESTE EINGABE (emm1096) - mit ihr rechnet der Run planner
+            # dieses Plans ab jetzt, bis neu verteilt oder freigegeben wird.
+            # Immer mit ALLEN Jobs des Plans (auch beim Rest-Verteilen: das
+            # Fenster zeigt den ganzen Plan und dimmt das Erledigte).
+            p["planer_fest"] = planer_fest_bauen(
+                dict(eingaben[w], jobs=p["planer_eingabe"].get("jobs") or []),
+                erg["chars"][w], erg["bp"][w])
+        for w in bleibt:
+            erg["zeit"][w] = float(plaene[w].get("parallel_s") or 0)
+            erg["stages"][w] = (erg["zeit"][w]
+                                - float(plaene[w].get("parallel_warte_s") or 0))
+            erg["wait"][w] = float(plaene[w].get("parallel_warte_s") or 0)
+            erg["allein"][w] = None
+            _r = plaene[w].get("rollen") or {}
+            erg["rollen"][w] = {
+                "mfg": list(_r.get("bau_build_chars") or []),
+                "react": list(_r.get("bau_reaction_chars") or [])}
+        self.settings["bau_parallel"] = list(wahl)
+        config.save_settings(self.settings)
+        erg["namen"] = {w: str(plaene[w].get("label") or "?") for w in wahl}
+        erg["bp_fresh"] = _frisch1099
+        erg["bp_failed"] = list(_bpf1099)
+        erg["research"] = bool(_f_ok1099) or not neu_wahl
+        erg["rest_mode"] = bool(neu_verteilen)
+        # WER TEILT SICH EINE KNAPPE BLAUPAUSE? (Nutzer: "vielleicht auch
+        # eine anzeige (warten auf Plan 1)") - nur dort warten Plaene
+        # wirklich aufeinander: Rollen gehoeren immer genau EINEM Plan.
+        erg["scarce_plans"] = {
+            int(_t): [erg["namen"][w] for w in neu_wahl
+                      if any(int(j["tid"]) == int(_t)
+                             for j in eingaben[w].get("jobs") or [])]
+            for _t, _n, _b, _a in (erg.get("scarce") or [])}
+        self._parallel_ergebnis = erg
+        return erg
+
+    def _parallel_summe_fuer(self, ids):
+        """Zeit, Gewinn und Marge der Plaene `ids` zusammen - Zeit aus der
+        Verteilung (`parallel_s`), Gewinn/Kosten aus der Karten-Schaetzung."""
+        from .mw_helpers import parallel_summe
+        est = getattr(self, "_plan_est_res", None) or {}
+        zeilen = []
+        for p in (self.settings.get("bau_saved_plans") or []):
+            if not isinstance(p, dict) or str(p.get("id")) not in {str(i) for i in ids}:
+                continue
+            e = est.get(str(p.get("id")))
+            if e and e.get("profit") is not None:
+                kosten = (float(e.get("cost") or 0) + float(e.get("extra") or 0)
+                          + float(e.get("own_trip") or 0))
+                zeilen.append((p.get("parallel_s"), float(e["profit"]), kosten))
+            else:
+                zeilen.append((p.get("parallel_s"), None, None))
+        return parallel_summe(zeilen)
+
+    def _parallel_summe_text(self, ids):
+        """Die Summenzeile des Dialogs: bis wann alle fertig sind und was
+        am Ende zusammen herauskommt."""
+        from .mw_basis import isk
+        s = self._parallel_summe_fuer(ids)
+        if not s["zeit"] and s["gewinn"] is None:
+            return ""
+        teile = []
+        if s["zeit"]:
+            teile.append(t("All plans finished after <b>{z}</b>").format(
+                z=self._fmt_dur(s["zeit"])))
+        if s["gewinn"] is not None:
+            _f = theme.GREEN if s["gewinn"] >= 0 else theme.RED
+            teile.append(t("profit together <b style='color:{f}'>{p}</b>").format(
+                f=_f, p=isk(s["gewinn"])))
+            if s["marge"] is not None:
+                teile.append(t("margin <b style='color:{f}'>{m} %</b>").format(
+                    f=_f, m=f"{s['marge']:+.1f}"))
+        text = " \u00b7 ".join(teile)
+        if s["no_est"]:
+            text += "<br>" + t(
+                "{n} plan(s) have no profit estimate yet \u2013 they are "
+                "missing in the profit and margin.").format(n=s["no_est"])
+        return text
+
+    def _parallel_text(self, erg):
+        """Ergebnis der Verteilung als kurzer Text fuer den Dialog."""
+        zeilen = []
+        for pid, name in (erg.get("namen") or {}).items():
+            z, a = erg["zeit"].get(pid), erg["allein"].get(pid)
+            r = erg["rollen"].get(pid) or {}
+            if z == float("inf"):
+                zeilen.append(t(
+                    "<b>{name}</b>: no character left for one of its stages "
+                    "\u2013 tick fewer plans.").format(name=name))
+                continue
+            # Je Plan die BAUSTUFEN (so ist "alone" vergleichbar); das
+            # Warten auf Copying + Invention steht dahinter (emm1099).
+            _zs1099 = (erg.get("stages") or {}).get(pid, z)
+            _w1099 = float((erg.get("wait") or {}).get(pid) or 0)
+            zeilen.append(t(
+                "<b>{name}</b>: {z} in parallel (alone {a}) \u00b7 "
+                "{b} build / {r} reaction character(s)").format(
+                    name=name, z=self._fmt_dur(_zs1099),
+                    a=("\u2013" if a in (None, float("inf")) else self._fmt_dur(a)),
+                    b=len(r.get("mfg") or []), r=len(r.get("react") or []))
+                + ((" \u00b7 " + t("+ {w} waiting for copying + invention"
+                                     ).format(w=self._fmt_dur(_w1099)))
+                   if 0 < _w1099 < float("inf") else ""))
+        if erg.get("scarce"):
+            zeilen.append(t(
+                "Too few blueprints to give every plan one: {liste} \u2013 "
+                "these jobs have to take turns in the game.").format(
+                    liste=", ".join(f"{n} ({b})" for _t, n, b, _a
+                                    in erg["scarce"][:8])))
+            # WER WARTET AUF WEN (emm1099): nur bei diesen Sorten.
+            _sp1099 = erg.get("scarce_plans") or {}
+            for _t, n, _b, _a in erg["scarce"][:8]:
+                if len(_sp1099.get(int(_t)) or []) > 1:
+                    zeilen.append(t("{name}: shared by {plans}").format(
+                        name=n, plans=" / ".join(_sp1099[int(_t)])))
+        _sum1097 = self._parallel_summe_text(list((erg.get("namen") or {})))
+        if _sum1097:
+            zeilen.append("")
+            zeilen.append(_sum1097)
+        if not erg.get("research", False):
+            zeilen.append(t("Times are the build stages only, without waiting "
+                            "for copying + invention.") + " " + t(
+                "Open and save every plan once \u2013 then copying + "
+                "invention are included."))
+        if erg.get("rest_mode"):
+            zeilen.append(t(
+                "Calculated with the runs still open in each plan (as "
+                "of the last time its Run planner was open)."))
+        if erg.get("bp_fresh") is False:
+            zeilen.append(t(
+                "Blueprints: ESI did not answer completely \u2013 "
+                "calculated with the blueprints known at the last save."))
+        elif erg.get("bp_fresh"):
+            zeilen.append(t("Blueprints loaded fresh from ESI."))
+        return "<br>".join(zeilen)
+
+
+    def _bd_knoepfe_angleichen(self, fokus, *andere):
+        """\"Expand\"/\"Collapse\" und \"Details\" so gross machen wie
+        \"Focus\" (emm1091): derselbe Knopf-Stil (der eigene kleine mit
+        11-px-Schrift faellt weg), dieselbe Breite und Hoehe. Die Breite
+        ist die des breitesten der drei - gemessen, nicht geraten (auf
+        Windows sind Knoepfe breiter als im Testlauf). -> (Breite, Hoehe)."""
+        ziel = [b for b in andere if b is not None]
+        breite = fokus.sizeHint().width()
+        hoehe = fokus.sizeHint().height()
+        for b in ziel:
+            b.setStyleSheet("")
+            b.setMinimumSize(0, 0)
+            b.setMaximumSize(16777215, 16777215)
+            # Der Klapp-Knopf wechselt zwischen zwei Texten - die Breite
+            # muss fuer den LAENGEREN reichen, sonst springt sie beim Klick.
+            _alt = b.text()
+            for _tx in (_alt, t("Collapse"), t("Expand")) \
+                    if b is not andere[-1] else (_alt,):
+                b.setText(_tx)
+                breite = max(breite, b.sizeHint().width())
+            b.setText(_alt)
+            hoehe = max(hoehe, b.sizeHint().height())
+        fokus.setMinimumSize(breite, hoehe)    # darf wachsen ("Exit focus")
+        for b in ziel:
+            b.setFixedSize(breite, hoehe)
+        return breite, hoehe
 
     def _bd_fokus_ziele(self):
         """Was der Fokus-Modus wegklappt (emm578): die Endprodukte-Karte
@@ -632,7 +1591,11 @@ class BauplanFenster:
                 assets = esi.fetch_corporation_assets(client_id, cid, corp_id)
                 for _o in _corp.orte(assets):
                     out["orte"].setdefault(int(_o), cid)
-                summe, je_div = _corp.corp_bestand(assets, divisions, loc_ids, _ctypes)
+                from .mw_helpers import verlinkte_struktur_ids as _vsi1243
+                summe, je_div = _corp.corp_bestand(
+                    assets, divisions, loc_ids, _ctypes,
+                    frachter_typen=esi.frachter_type_ids_safe(),
+                    frachter_orte=_vsi1243(self.settings))
                 for _t, _q in summe.items():
                     out["summe"][int(_t)] = out["summe"].get(int(_t), 0) + int(_q)
             except Exception as _ae:
@@ -686,6 +1649,148 @@ class BauplanFenster:
     # Rezeptstruktur (Standard aus). Aus: kein Rechenpfad beruehrt. Die
     # Logik liegt in eve_trader/reprocess.py, die Ausbeute-Formel in industry
     # (gegen die Messung vom 18.09.2026 geprueft).
+
+    def _bd_buy_ansicht_material(self, plan):
+        """Material der Einkaufsliste zu Buy-Order-Preisen (emm1258) ->
+        Ergebnis von `buy_order_material` plus "broker"/"quelle"/"n", oder
+        None, wenn der Plan nichts kauft.
+
+        Buy-Order-Preise aus DERSELBEN Preisliste wie die Sell-Preise des
+        Plans (`_bau_plan_snapshot` des Kauf-Hubs, Spalte buy_max); Tick wie
+        die Shopping list (`_overbid_price`). Broker Fee: die der
+        Einstellungen am Kauf-Hub (`_fees_for_hub` ohne Charakter) - der
+        Bauplan kennt keinen Kaeufer-Charakter, der Tooltip nennt den
+        Satz."""
+        from .mw_helpers import buy_order_material
+        buy = (plan or {}).get("buy") or {}
+        if not buy:
+            return None
+        hub = getattr(self, "_bd_buy_hub_a", None)
+        bm = {}
+        for s in (self._bau_plan_snapshot(hub) or []):
+            try:
+                if float(s.get("buy_max") or 0) > 0:
+                    bm[int(s["type_id"])] = float(s["buy_max"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        # (emm1272, zweite Durchsicht) DIE BROKER FEE DES EINKAUFS-HUBS: mit
+        # `None` kam immer der Block der Einstellungen zurueck - der gilt am
+        # Scan-Hub. Jetzt die des Gebuehren-Charakters AM Kauf-Hub (seine
+        # Standings dort); ohne ihn weiter der Block.
+        _tax, broker, quelle = self._fees_for_hub(
+            self.settings, self.settings.get("fees_char_id"), hub or "jita")
+        pm = getattr(self, "_bd_pricemap", None) or {}
+        erg = buy_order_material(buy, bm, pm.get, broker, self._overbid_price)
+        erg["broker"] = float(broker or 0.0)
+        erg["quelle"] = quelle
+        erg["n"] = (len(erg["mit_order"]) + len(erg["sell_preis"])
+                    + len(erg["ohne_preis"]))
+        return erg
+
+    def _bd_buy_pille(self, karte, neu_rechnen):
+        """Die kleine Pille "Sell | Buy" in der Titelzeile der Build-cost-
+        Karte (emm1258). So hoch wie die Titelschrift - sie soll nicht
+        ablenken. Ein Klick stellt die Ansicht um und rechnet neu."""
+        from PySide6.QtWidgets import QWidget as _QW1258
+        from ..sprache import t as _txt
+        box = _QW1258()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        b_sell = QPushButton(_txt("Sell"))
+        b_buy = QPushButton(_txt("Buy"))
+        _h = max(15, int(karte.cap_lbl.sizeHint().height()) + 1)
+        for _b in (b_sell, b_buy):
+            _b.setCheckable(True)
+            _b.setCursor(Qt.PointingHandCursor)
+            _b.setFocusPolicy(Qt.NoFocus)
+            _b.setFixedHeight(_h)
+            lay.addWidget(_b)
+        self._bd_buy_btns = (b_sell, b_buy)
+
+        def _wahl(buy):
+            if bool(getattr(self, "_bd_buy_ansicht", False)) != bool(buy):
+                self._bd_buy_ansicht = bool(buy)
+                neu_rechnen()
+            else:
+                self._bd_buy_pille_stil()
+        b_sell.clicked.connect(lambda: _wahl(False))
+        b_buy.clicked.connect(lambda: _wahl(True))
+        karte.cap_row.addWidget(box)
+        self._bd_buy_pille_stil()
+        return box
+
+    def _bd_buy_pille_stil(self, eingefroren=False):
+        """Pille, Karten-Titel und Tooltip auf den Stand der Ansicht
+        (emm1258). Aktiv "Sell" = grau, aktiv "Buy" = Amber; die drei
+        Karten tragen bei "Buy" den Zusatz "\u00b7 buy orders" im Titel -
+        eine Zahl mit anderer Bedeutung bekommt einen anderen Namen."""
+        from ..sprache import t as _txt
+        btns = getattr(self, "_bd_buy_btns", None)
+        if not btns:
+            return
+        an = bool(getattr(self, "_bd_buy_ansicht", False))
+        info = getattr(self, "_bd_bo_info", None) if an else None
+
+        def _css(aktiv, farbe, links):
+            # Rundung und Schrift aus dem Thema (aa885/aa170), nichts
+            # fest eingetippt.
+            _r = (f"border-top-left-radius:{theme.RAD_PILLE}; "
+                  f"border-bottom-left-radius:{theme.RAD_PILLE};"
+                  if links else
+                  f"border-top-right-radius:{theme.RAD_PILLE}; "
+                  f"border-bottom-right-radius:{theme.RAD_PILLE};"
+                  f" border-left:none;")
+            _bg = farbe if aktiv else "transparent"
+            _fg = (theme.BG if (aktiv and farbe == theme.AMBER) else
+                   theme.TEXT if aktiv else theme.MUTED)
+            return (f"QPushButton{{background:{_bg}; color:{_fg}; "
+                    f"border:1px solid {theme.BORDER}; {_r} "
+                    f"padding:0px 7px; font-size:11px; font-weight:700;}}"
+                    f"QPushButton:disabled{{color:{theme.MUTED};}}")
+        btns[0].setStyleSheet(_css(not an, theme.BORDER, True))
+        btns[1].setStyleSheet(_css(an, theme.AMBER, False))
+        for _b, _on in ((btns[0], not an), (btns[1], an)):
+            _b.blockSignals(True)
+            _b.setChecked(_on)
+            _b.blockSignals(False)
+            _b.setEnabled(not eingefroren)
+        tip = _txt(
+            "Material prices for Build cost, Total profit and Margin.\n"
+            "Sell: you buy the missing materials right away from the sell "
+            "orders (as always).\n"
+            "Buy: you buy them with your own buy orders \u2013 one tick above "
+            "the best buy order, plus the broker fee.\n"
+            "Only this view changes: shopping list, build-or-buy, saving, "
+            "freezing and the sell list keep the sell prices.")
+        if eingefroren:
+            tip += "\n\n" + _txt("Frozen plan: the purchase is fixed, so "
+                                 "there is nothing to switch.")
+        elif info:
+            tip += "\n\n" + _txt(
+                "Now: {mit} of {n} items priced with a buy order, {sell} at "
+                "the sell price (no buy order at the hub, or it would cost "
+                "more), {ohne} without any price.\nBroker fee {pct} % "
+                "({quelle}). Build cost at sell prices: {alt}; with buy "
+                "orders: {neu}.").format(
+                    mit=len(info["mit_order"]), n=info["n"],
+                    sell=len(info["sell_preis"]),
+                    ohne=len(info["ohne_preis"]),
+                    pct=f"{info['broker'] * 100:.2f}",
+                    quelle=info.get("quelle") or "\u2013",
+                    alt=f"{float(info.get('total_sell') or 0):,.0f}".replace(",", "'"),
+                    neu=f"{float(info.get('total') or 0):,.0f}".replace(",", "'"))
+        for _b in btns:
+            _b.setToolTip(tip)
+        for _k in (getattr(self, "_bd_buy_karten", None) or ()):
+            _lbl = getattr(_k, "cap_lbl", None)
+            if _lbl is None:
+                continue
+            if info:
+                _lbl.setText(f"{_k.cap_text} \u00b7 " + _txt("buy orders"))
+                _lbl.setStyleSheet(f"font-size:11px; color:{theme.AMBER};")
+            else:
+                _lbl.setText(_k.cap_text)
+                _lbl.setStyleSheet("font-size:11px;")
 
     def _reprocess_struktur(self):
         """Die Struktur, an der reprocesst wird: die gewaehlte, sonst die
@@ -1601,6 +2706,52 @@ class BauplanFenster:
             self._log_exception("Plan-Kosten nachfuehren", str(_pk_e))
         return False
 
+    def _bd_fenster_stand_merken(self, prof, total, gross, fees, extra,
+                                 transport, plan=None):
+        """Den Stand des Fensters im gespeicherten Plan merken (emm1158/1159).
+        Die Karte in "My build plans" rechnet mit AKTUELLEN Preisen selbst,
+        nimmt aber den BESTAND von hier (`stock`) - nur die Items, die der
+        Plan kauft, baut oder aus dem Bestand nimmt, nicht das ganze Lager.
+        Gewinn/Kosten stehen zum Nachsehen dabei. Ohne Gewinn nichts."""
+        if prof is None:
+            return False
+        from .mw_helpers import plan_sig
+        import time as _t1158
+        try:
+            _pl = plan or {}
+            # (emm1208, 03.12.2026) `stock_used` MUSS DABEI SEIN. Mit
+            # "Stock counts as already paid" (emm1198) rechnet der Plan
+            # keine `stock_cost_items` mehr - und alles, was GANZ aus dem
+            # Hangar kommt (weder gekauft noch gebaut), fiel hier heraus.
+            # GEMESSEN an "All 4 Mainfaction Ships": dem gemerkten Bestand
+            # fehlten 14 Materialien, darunter 132 Mio Tritanium; die Karte
+            # kaufte 109 Mio Tritanium, die das Fenster aus dem Hangar
+            # nimmt (Karte 21,8 Mrd Baukosten, Fenster 19,5 Mrd).
+            _noetig = (set(_pl.get("buy") or {}) | set(_pl.get("build_runs") or {})
+                       | set(_pl.get("stock_cost_items") or {})
+                       | set(_pl.get("stock_used") or {}))
+            _st = (getattr(self, "_bd_opts", None) or {}).get("stock") or {}
+            _stock = {}
+            for _tid in _noetig:
+                try:
+                    _m = int(_st.get(_tid) or _st.get(int(_tid)) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if _m > 0:
+                    _stock[str(int(_tid))] = _m
+            return self._plan_kosten_nachfuehren(fenster_stand={
+                "profit": float(prof), "total": float(total or 0),
+                "net_sell": float(gross or 0) - float(fees or 0),
+                "extra": float(extra or 0),
+                "transport": float(transport or 0),
+                "ts": _t1158.time(),
+                "stock": _stock,
+                "sig": plan_sig(getattr(self, "_bd_qty", 1),
+                                getattr(self, "_bd_buendel_enden", None))})
+        except Exception as _e1158:
+            self._log_exception("Fenster-Stand merken", str(_e1158))
+            return False
+
     def _haken_ohne_job_pruefen(self, result):
         """Hand-Haken, zu denen ESI 30 Minuten spaeter bei KEINEM
         verknuepften Charakter einen Job kennt, wieder entfernen (emm350).
@@ -1803,6 +2954,191 @@ class BauplanFenster:
                 "mengen": _mengen, "posten": _posten,
                 "rest_modus": _rest_modus, "rest_da": _rest_da}
 
+    # ------------------------------------------------------------------
+    # RUECKFRACHT DER ENDPRODUKTE (emm1146) - die Zutaten fuer
+    # `mw_helpers.fracht_endprodukte`. Satz 0 (Vorgabe) = keine Rueckfracht,
+    # kein Plan rechnet anders, bis der Nutzer das Feld fuellt.
+    # GEKAUFTE Enden ("Buy end products that are cheaper to buy") werden
+    # nicht gebaut und also nicht zurueckgefahren.
+    # ------------------------------------------------------------------
+    def _bd_fracht_endprodukte(self, plan, type_id, qty):
+        from .mw_helpers import fracht_endprodukte, frachtraum_rueck
+        leer = {"volumen": 0.0, "fuhren": 0, "kosten": 0.0, "zuschlag": 0.0,
+                "je_ende": {}, "vol_je_ende": {}}
+        try:
+            satz = float(self.settings.get("bau_transport_rate_end", 0) or 0)
+        except (TypeError, ValueError):
+            satz = 0.0
+        if satz <= 0:
+            return leer
+        try:
+            enden = {}
+            _eb = list(getattr(self, "_bd_buendel_enden", None) or [])
+            if type_id == industry.BUENDEL_ID and _eb:
+                for _tid, _menge in _eb:
+                    enden[int(_tid)] = (enden.get(int(_tid), 0)
+                                        + int(_menge) * max(1, int(qty or 1)))
+            elif type_id:
+                enden[int(type_id)] = int(qty or 0)
+            gebaut = {int(_tid) for _tid, _runs in
+                      (((plan or {}).get("build_runs")) or {}).items() if _runs}
+            if gebaut:
+                enden = {_tid: _m for _tid, _m in enden.items()
+                         if _tid in gebaut}
+            if not enden:
+                return leer
+            vols, _fehlt = self._item_volumes_with_esi_fix(list(enden.keys()))
+            return fracht_endprodukte(
+                enden, vols, satz,
+                frachtraum_rueck(self.settings),      # emm1147
+                self.settings.get("bau_transport_min_vol", 0),
+                self.settings.get("bau_transport_min_flat", 0))
+        except Exception as _e1146:
+            self._log_exception("Rueckfracht Endprodukte", str(_e1146))
+            return leer
+
+    def _bd_fracht_end_kosten(self) -> float:
+        """ISK der Rueckfracht im zuletzt gerechneten Plan (0 ohne)."""
+        try:
+            return float((getattr(self, "_bd_fracht_end", None)
+                          or {}).get("kosten") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _bd_fracht_end_tip(self) -> str:
+        _f = getattr(self, "_bd_fracht_end", None) or {}
+        return t("ISK/m\u00b3 \u00d7 packaged volume of the built end products: {v} m\u00b3 in {n} trip(s). A trip below the freight minimum costs the flat fee. Bought end products do not count.").format(
+            v=f"{float(_f.get('volumen') or 0):,.0f}".replace(",", "'"),
+            n=int(_f.get("fuhren") or 0))
+    # ------------------------------------------------------------------
+    # MESSMODUS FUER DEN REZEPTBAUM (emm1145) - NUR PROTOKOLL, KEIN VERHALTEN.
+    # Der Baum ist der groesste Brocken je Neurechnen (Profil 29.11.2026:
+    # `add_node` 15 s ueber drei Laeufe, rund 12'000 Zeilen). Bevor er bei
+    # unveraendertem Inhalt stehen bleiben darf, wird am ECHTEN Plan gemessen:
+    # (a) wie lange der Baum-Aufbau je Lauf dauert ("plan rebuild #n: X s
+    # (tree Y s)") und (b) ob er sich nach einem stillen Abruf ueberhaupt
+    # geaendert hat ("plan tree: unchanged|CHANGED after stock|esi").
+    # Nutzer 01.12.2026: "kannst du dann bitte einen vorher/nacher Test
+    # machen um wirklich sicher zu gehen dass nichts kaputt gemacht wurde".
+    # WARUM NUR DER BAUM und nicht das ganze Neurechnen: das Neurechnen
+    # wertet Fristen gegen die Uhr aus (Haken-Frist 65 min, Verlust seit 1 h,
+    # Reservierungs-Sperre am Bestands-Zeitstempel) - es bei gleichen Daten
+    # zu ueberspringen liesse Einkaufsliste und Warnungen stehen. Der Baum
+    # zeigt nur Plan-Entscheidungen.
+    # ------------------------------------------------------------------
+    def _bd_baum_bild(self):
+        """(Zeilen, Pruefsumme) dessen, was der Rezeptbaum gerade ZEIGT:
+        je Zeile Tiefe, alle Spaltentexte, Haken, versteckt, Farbe und
+        Tooltip der ersten Spalte. Bewusst OHNE Aufklapp-Zustand (kein
+        Inhalt) und ohne die eingesetzten Knoepfe. None ohne Baum."""
+        tw = getattr(self, "_bd_rezept_baum", None)
+        if tw is None:
+            return None
+        import zlib
+        try:
+            sp = tw.columnCount()
+            n, crc = 0, 0
+            stapel = [(tw.topLevelItem(i), 0)
+                      for i in range(tw.topLevelItemCount() - 1, -1, -1)]
+            while stapel:
+                it, tiefe = stapel.pop()
+                n += 1
+                teil = [str(tiefe)]
+                teil += [it.text(c) for c in range(sp)]
+                teil += [str(it.data(0, Qt.CheckStateRole)),
+                         "1" if it.isHidden() else "0",
+                         it.foreground(0).color().name(), it.toolTip(0)]
+                crc = zlib.crc32("\x1f".join(teil).encode("utf-8", "replace"),
+                                 crc)
+                for i in range(it.childCount() - 1, -1, -1):
+                    stapel.append((it.child(i), tiefe + 1))
+            return (n, crc)
+        except RuntimeError:                 # Qt-Objekt schon geloescht
+            return None
+
+    def _bd_baum_messen(self, vor, quelle):
+        """Bild VOR einem Neurechnen gegen das Bild danach halten und das
+        Ergebnis ins Schrittprotokoll schreiben. -> True unveraendert,
+        False geaendert, None nicht messbar."""
+        nach = self._bd_baum_bild()
+        if vor is None or nach is None:
+            return None
+        gleich = (vor == nach)
+        try:
+            self._log_step("plan tree: %s after %s (%d -> %d rows)"
+                           % ("unchanged" if gleich else "CHANGED", quelle,
+                              vor[0], nach[0]))
+        except Exception:
+            pass
+        return gleich
+
+    # ------------------------------------------------------------------
+    # EIN NEURECHNEN STATT ZWEI (emm1143). Gemessen 30.11.2026 ("All 4
+    # Mainfaction Ships"): beim Oeffnen lief rebuild() dreimal (4,7 + 5,2 +
+    # 5,1 s) - einmal im Aufbau, einmal nach dem Bestands-Abruf, einmal nach
+    # "Alles aus ESI". Die zwei Abrufe laufen GLEICHZEITIG, der Bestand ist
+    # zuerst fertig (5 s gegen 9 s); dasselbe Paar feuert alle 5 Minuten.
+    # Laeuft der ESI-Abruf noch, rechnet der Bestand deshalb NICHT selbst
+    # neu, sondern merkt eine Schuld - der ESI-Abruf rechnet gleich ohnehin,
+    # und zwar mit dem dann schon abgelegten Bestand. Endet der ESI-Abruf
+    # OHNE Neurechnen (Fehler), wird die Schuld dort bezahlt; als Netz
+    # zusaetzlich nach 30 s. An den Zahlen des Plans aendert das nichts.
+    # ------------------------------------------------------------------
+    # IN BEIDE RICHTUNGEN (emm1149). Gemessen 01.12.2026 am Plan "All 4
+    # Mainfaction Ships": in drei von sechs 5-Minuten-Takten war der ESI-
+    # Abruf VOR dem Bestands-Abruf fertig - dann rechneten doch beide (4,8 +
+    # 5,2 s), weil nur der Bestand auf ESI wartete, nicht umgekehrt. Jetzt
+    # wartet, wer zuerst fertig ist, auf den anderen; gerechnet wird einmal,
+    # mit beiden Staenden. Der Bestands-Abruf hat keinen eigenen Fehlerweg,
+    # deshalb gilt sein Laeuft-Merker hoechstens `STOCK_BUSY_MAX_S` - danach
+    # (und als Netz nach 30 s) rechnet der ESI-Abruf selbst.
+    STOCK_BUSY_MAX_S = 60.0
+
+    def _bd_anderer_abruf_laeuft(self, quelle):
+        """Laeuft gerade der JEWEILS ANDERE der beiden Abrufe?"""
+        if quelle == "esi":
+            seit = getattr(self, "_bd_stock_busy_seit", None)
+            if seit is None:
+                return False
+            import time as _t1149
+            return (_t1149.monotonic() - float(seit)) < self.STOCK_BUSY_MAX_S
+        return bool(getattr(self, "_bd_esi_busy", False))
+
+    def _bd_rebuild_oder_sammeln(self, quelle="bestand"):
+        """Nach einem Hintergrund-Abruf neu rechnen - oder, wenn der andere
+        Abruf noch laeuft, nur vormerken. -> True, wenn gerechnet wurde."""
+        fn = getattr(self, "_bd_full_rebuild", None)
+        if fn is None:
+            return False
+        if self._bd_anderer_abruf_laeuft(quelle):
+            self._bd_rebuild_schuld = True
+            try:
+                self._log_step("plan rebuild: held after %s (%s load running)"
+                               % (quelle, "stock" if quelle == "esi" else "esi"))
+            except Exception:
+                pass
+            QTimer.singleShot(30000, lambda: self._bd_rebuild_schuld_zahlen())
+            return False
+        self._bd_rebuild_schuld = False
+        _vor1145 = self._bd_baum_bild()        # emm1145: nur Messung
+        fn()
+        self._bd_baum_messen(_vor1145, quelle)
+        return True
+
+    def _bd_rebuild_schuld_zahlen(self):
+        """Ein vorgemerktes Neurechnen nachholen. -> True, wenn gerechnet."""
+        if not getattr(self, "_bd_rebuild_schuld", False):
+            return False
+        self._bd_rebuild_schuld = False
+        fn = getattr(self, "_bd_full_rebuild", None)
+        try:
+            if fn is None or self._offener_bauplan() is None:
+                return False
+        except Exception:
+            return False
+        fn()
+        return True
+
     def _show_build_detail(self, type_id, name, res):
         from ..sprache import t as _txt   # `t` ist hier lokal belegt
         from PySide6.QtWidgets import (QDialog, QTreeWidget, QTreeWidgetItem,
@@ -1867,6 +3203,7 @@ class BauplanFenster:
         # OBENDRAUF erscheinen.
 
         self._bd_dialog = dlg
+        self._inv_angewandt1340 = None   # emm1345: Vergleichsstand je Fenster
         dlg.finished.connect(lambda *_a: setattr(self, "_bd_dialog", None))
         # ... und nach dem Schliessen, sobald die Ereignisschleife frei ist.
         from PySide6.QtCore import QTimer as _QT1034
@@ -1898,7 +3235,17 @@ class BauplanFenster:
             QTimer.singleShot(0, lambda: self._load_char_slots(silent=True))
         dlg.setMinimumSize(820, 420)
         dlg.resize(1400, 820)
-        v = QVBoxLayout(dlg); v.setContentsMargins(18, 14, 18, 14); v.setSpacing(9)
+        # DER INHALT LIEGT IN EINEM ROLL-BEREICH (emm1141): passt er nicht
+        # ins Fenster, rollt das ganze Fenster, statt dass Qt alles unter die
+        # Mindesthoehe drueckt. `v` bleibt das Layout, in das alles kommt.
+        from .mw_basis import FensterRoller as _Roller1141
+        _aussen1141 = QVBoxLayout(dlg)
+        _aussen1141.setContentsMargins(0, 0, 0, 0); _aussen1141.setSpacing(0)
+        _roller1141 = _Roller1141(dlg)
+        _aussen1141.addWidget(_roller1141)
+        dlg._roller1141 = _roller1141
+        v = QVBoxLayout(_roller1141.inhalt())
+        v.setContentsMargins(18, 14, 18, 14); v.setSpacing(9)
 
         endp_card = QFrame(); endp_card.setObjectName("Card")
         endp_card.setStyleSheet(
@@ -2681,6 +4028,15 @@ class BauplanFenster:
             "whose margin is at least that of this plan \u2013 sorted by shared "
             "materials. Right-click adds them to this plan."))
         _vor_act.triggered.connect(lambda *_a: self._multi_vorschlag_fenster())
+        # "SKILLS" (emm1068, Nutzer 27.11.2026: "unter Tools Dropdown ein
+        # button Skills - alle noetigen skills fuer diesen Bauplan
+        # aufgelistet und daneben alle charaktere").
+        _skl_act = _tools_menu.addAction(icons.icon("target"), _txt("Skills"))
+        _skl_act.setToolTip(_txt(
+            "All skills a character needs to start the jobs of this build "
+            "plan, with the level of every character \u2013 red where a "
+            "character is still at level 0."))
+        _skl_act.triggered.connect(lambda *_a: self._plan_skills_fenster())
         _tool_pairs = ((_refz_act, refz_btn), (_esi_act, esi_all_btn),
                        (_opt_act, optimizer_btn), (_lad_act, ladder_btn))
         for _a, _b in _tool_pairs:
@@ -2758,6 +4114,9 @@ class BauplanFenster:
                 _ct_act.setVisible(bool(_ist_cap))
         # CHECKLISTE AN/AUS (emm1044): der Weg zurueck, wenn man sie mit dem
         # Kreuz an der Karte ausgeblendet hat.
+        # (emm1210, 03.12.2026) Der Eintrag "Material-Rundung: Ersparnis"
+        # (emm1177) ist WEG - Nutzer: "ausserdem braucht es diesen button
+        # nicht unter Tools". Er stuerzte ohnehin ab (Zahlenzelle ohne Wert).
         _tools_menu.addSeparator()
         _cl_act = _tools_menu.addAction(icons.icon("clipboard"), _txt("Checklist"))
         _cl_act.setCheckable(True)
@@ -2781,12 +4140,76 @@ class BauplanFenster:
                                   # ein None hier haette jede Pruefung
                                   # stillschweigend durchgewunken.
                                   "nach": _nach_act,
-                                  "contract": _ct_act, "vorschlag": _vor_act}
+                                  "contract": _ct_act, "vorschlag": _vor_act,
+                                  "skills": _skl_act}
         # Holder-Muster wie gehabt: der Einfrier-Handler ruft _refz_sync["fn"],
         # egal wann er das erste Mal laeuft.
         _refz_sync["fn"] = _sync_tools_menu
         tools_btn.setMenu(_tools_menu)
         ctrl.addWidget(tools_btn)
+        # "AUTO BUILD PLAN" (emm1061, Nutzer 27.11.2026: "einen button der
+        # einfach Auto Build Plan heisst und alles perfekt einstellt ...
+        # 2 optionen"). EIN Amber-Dropdown wie die Auto-Decryptoren: kein
+        # Eintrag vorgewaehlt, eine Auswahl LOEST AUS (`_auto_bauplan`) und
+        # springt zurueck. Charaktere fasst es nie an.
+        from PySide6.QtGui import QPalette as _QPal1061
+        _ap_cb = QComboBox()
+        for _z1061, _t1061, _i1061, _tip1061 in (
+                ("profit", _txt("Auto build plan: most profit"), "trophy", _txt(
+                    "Sets the whole plan for the highest profit: compressed ore "
+                    "on, unrefined reactions off, the production depth with the "
+                    "most profit (every depth is calculated once), the most "
+                    "profitable decryptor for every blueprint, invention jobs "
+                    "spread over your science slots. Your characters, "
+                    "quantities, structures and freight are not touched.")),
+                ("zeit", _txt("Auto build plan: fastest that still pays"),
+                 "clock", _txt(
+                    "Sets the whole plan for the shortest build time that still "
+                    "reaches your target margin (Settings): compressed ore on, "
+                    "unrefined reactions off, the fastest production depth above "
+                    "that margin, the decryptors that really build fastest, jobs spread "
+                    "over your science slots. If no depth reaches the margin, "
+                    "the most profitable one is taken. Your characters, "
+                    "quantities, structures and freight are not touched."))):
+            _ap_cb.addItem(icons.icon(_i1061), _t1061, _z1061)
+            _ap_cb.setItemData(_ap_cb.count() - 1, _tip1061, Qt.ToolTipRole)
+        _ap_cb.setPlaceholderText(_txt("Auto build plan \u2026"))
+        _ap_cb.setCurrentIndex(-1)
+        _ap_cb.setMinimumHeight(34)
+        _ap_cb.setToolTip(_txt(
+            "Sets up the whole build plan in one go \u2013 production depth, "
+            "reprocessing, decryptors and invention jobs. Pick the goal. "
+            "Your characters are never changed."))
+        _ap_cb.setStyleSheet(
+            f"QComboBox{{color:{theme.AMBER}; font-weight:700; "
+            f"padding:6px 34px 6px 12px; border-radius:{theme.RAD}; "
+            f"border:1.5px solid {theme.AMBER};}}")
+        _pal1061 = _ap_cb.palette()
+        _pal1061.setColor(_QPal1061.PlaceholderText, QColor(theme.AMBER))
+        _ap_cb.setPalette(_pal1061)
+        # So breit wie der laengste Eintrag (emm1065): die Auswahl bleibt
+        # im Dropdown stehen und stand sonst abgeschnitten da ("...: mo").
+        _ap_cb.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        try:
+            _ap_cb.view().setMinimumWidth(
+                _ap_cb.fontMetrics().horizontalAdvance(
+                    _txt("Auto build plan: fastest that still pays")) + 90)
+        except Exception:
+            pass
+        from .mw_basis import ohne_mausrad as _om1061
+        _om1061(_ap_cb)
+        _ap_cb.activated.connect(lambda _ix: self._auto_bauplan_waehlen(_ix))
+        from .mw_basis import listen_tipps as _lt1062a
+        _lt1062a(_ap_cb)
+        from .mw_basis import dropdown_pfeil as _dp1071a
+        _dp1071a(_ap_cb, theme.AMBER)               # als Dropdown erkennbar
+        self._bd_auto_plan_cb = _ap_cb
+        self._auto_wahl_zeigen()                    # gemerkte Auswahl (emm1065)
+        ctrl.addWidget(_ap_cb)
+        # (emm1362) "?" RECHTS NEBEN "AUTO BUILD PLAN" (Nutzer 11.12.2026):
+        # der Rundgang durch das Bauplan-Fenster.
+        self._bd_hilfe_btn = self._hilfe_knopf("buildplan")
+        ctrl.addWidget(self._bd_hilfe_btn)
         # "+ ENDPRODUKT" (Nutzer-Entscheid 26.09.2026: "direkt aus einem
         # Bauplan ein Multibauplan erstellen"): haengt ein weiteres Ende an
         # den offenen Plan - ein Einzelplan wird dabei zum Buendel.
@@ -2864,11 +4287,13 @@ class BauplanFenster:
         _hlbl = QLabel(_txt("Sell in:")); _hlbl.setStyleSheet(f"color:{theme.MUTED};")
         _moved_ctrl.append(_hlbl)
         sellhub_cb = QComboBox()
+        tippen_ohne_stern(sellhub_cb)               # emm1127
         sellhub_cb.setMinimumWidth(130); sellhub_cb.setMaximumWidth(210)
         for _lbl, _key in self._sell_hub_choices(self._market_structures()):
             sellhub_cb.addItem(_lbl, _key)
         _wanthub = getattr(self, "_bd_sell_hub", None) or "jita"
-        _hix = sellhub_cb.findData(_wanthub)
+        # emm1212: nicht findData - das findet ein ("struct", id) nie.
+        _hix = combo_index_von(sellhub_cb, _wanthub)
         sellhub_cb.setCurrentIndex(_hix if _hix >= 0 else 0)
         sellhub_cb.setToolTip(_txt(
             "WHERE do you sell the end product? That changes two "
@@ -2888,8 +4313,15 @@ class BauplanFenster:
             _fn = getattr(self, "_bd_full_rebuild", None)
             if _fn is not None:
                 _fn()
+            self._hub_wahl_sichern()            # emm1131
             self._fetch_hub_sell_price(type_id)
         sellhub_cb.currentIndexChanged.connect(_pick_sell_hub)
+        # (emm1305) BEIM OEFFNEN: der Preis am gemerkten Verkaufsort wird
+        # geholt, sobald das Fenster steht (nur wenn der Ort ein anderer als
+        # der gescannte Hub ist) - s. `_verkaufspreis_nachladen`. Ueber ein
+        # Lambda (spaete Bindung), nach dem Aufbau des Fensters.
+        QTimer.singleShot(0, lambda _d=dlg, _t=type_id:
+                          self._verkaufspreis_nachladen(_d, _t))
         # GEBUEHR DER STRUKTUR (emm1006): zwei Felder DIREKT NEBEN dem
         # "Sell in"-Dropdown, in DERSELBEN Zeile (eigene Zeilen drueckten den
         # Details-Bereich auf seinem Schirm zusammen - im Bild gesehen).
@@ -2911,7 +4343,11 @@ class BauplanFenster:
             "it in and press Enter \u2013 it is remembered for this structure. "
             "The fixed SCC surcharge is added by itself. Empty = not set: "
             "the fee of your sell character applies. NPC hubs are "
-            "calculated from skills and standings.")
+            "calculated from skills and standings.") + "\n" + _txt(
+            "If the field shows \u201eauto\u201c, Eve MoMa has read the fee "
+            "from your own wallet (broker fee bookings of orders you placed "
+            "in this structure) \u2013 you only need to type a value if it "
+            "is wrong.")
 
         def _feld1006(platzhalter):
             le = _LE1006()
@@ -2943,6 +4379,14 @@ class BauplanFenster:
                 _w1013.setVisible(bool(_sid))
             _v = _e.get("broker")
             brk1006.setText(f"{float(_v):.2f}" if _v is not None else "")
+            # (emm1324) LEER = AUTOMATISCH: steht nichts im Feld, gilt der
+            # aus den eigenen Wallet-Buchungen abgeleitete Wert - er steht
+            # als Platzhalter da (Regel 7: keine versteckte Zahl rechnet).
+            _a1324 = ((self.settings.get("struct_fees_auto") or {}).get(_sid)
+                      or {}) if _sid else {}
+            brk1006.setPlaceholderText(
+                _txt("{pct} auto").format(pct=f"{float(_a1324['broker']):.2f}")
+                if _a1324.get("broker") is not None else "%")
 
         def _sf_uebernehmen1006():
             """ENTER (oder Feld verlassen): lesen, merken, EINMAL rechnen -
@@ -2997,6 +4441,7 @@ class BauplanFenster:
         _bhlbl = QLabel(_txt("Buy from:")); _bhlbl.setStyleSheet(f"color:{theme.MUTED};")
         _buyhub_ctrl.append(_bhlbl)
         buyhub_a_cb = QComboBox()
+        tippen_ohne_stern(buyhub_a_cb)               # emm1127
         # Kein 210-px-Deckel mehr (emm722, Nutzer: "dropdfown sehr schnmall
         # teilweise kann man Hubname nicht lesen") - der stammte aus der
         # engen "Details"-Spalte (emm619); in der Karte darf der Name Platz
@@ -3006,7 +4451,8 @@ class BauplanFenster:
         for _lbl, _key in self._sell_hub_choices(self._market_structures()):
             buyhub_a_cb.addItem(_lbl, _key)
         _wantbuya = getattr(self, "_bd_buy_hub_a", None)
-        _baix = buyhub_a_cb.findData(_wantbuya) if _wantbuya else 0
+        _baix = (combo_index_von(buyhub_a_cb, _wantbuya)        # emm1212
+                 if _wantbuya else 0)
         buyhub_a_cb.setCurrentIndex(_baix if _baix >= 0 else 0)
         buyhub_a_cb.setToolTip(_txt(
             "Additional hub A for purchasing materials for THIS plan. Empty "
@@ -3021,18 +4467,21 @@ class BauplanFenster:
             _fn = getattr(self, "_bd_full_rebuild", None)
             if _fn is not None:
                 _fn()
+            self._hub_wahl_sichern()            # emm1131
         buyhub_a_cb.currentIndexChanged.connect(_pick_buy_hub_a)
         _buyhub_ctrl.append(buyhub_a_cb)
 
         _bhlbl2 = QLabel(_txt("+ optional:")); _bhlbl2.setStyleSheet(f"color:{theme.MUTED};")
         _buyhub_ctrl.append(_bhlbl2)
         buyhub_b_cb = QComboBox()
+        tippen_ohne_stern(buyhub_b_cb)               # emm1127
         buyhub_b_cb.setMinimumWidth(170)   # s. buyhub_a_cb (kein Deckel)
         buyhub_b_cb.addItem(_txt("(none)"), None)
         for _lbl, _key in self._sell_hub_choices(self._market_structures()):
             buyhub_b_cb.addItem(_lbl, _key)
         _wantbuyb = getattr(self, "_bd_buy_hub_b", None)
-        _bbix = buyhub_b_cb.findData(_wantbuyb) if _wantbuyb else 0
+        _bbix = (combo_index_von(buyhub_b_cb, _wantbuyb)        # emm1212
+                 if _wantbuyb else 0)
         buyhub_b_cb.setCurrentIndex(_bbix if _bbix >= 0 else 0)
         buyhub_b_cb.setToolTip(_txt(
             "Second additional hub B, only counts while \u201eActivate Multi-Hub\u201c is on."))
@@ -3043,6 +4492,7 @@ class BauplanFenster:
             _fn = getattr(self, "_bd_full_rebuild", None)
             if _fn is not None:
                 _fn()
+            self._hub_wahl_sichern()            # emm1131
         buyhub_b_cb.currentIndexChanged.connect(_pick_buy_hub_b)
         _buyhub_ctrl.append(buyhub_b_cb)
         # emm722: DRITTER Kauf-Hub (Nutzer 25.10.2026: "und lass 3 Hubs
@@ -3057,12 +4507,14 @@ class BauplanFenster:
         _bhlbl3.setStyleSheet(f"color:{theme.MUTED};")
         _buyhub_ctrl.append(_bhlbl3)
         buyhub_c_cb = QComboBox()
+        tippen_ohne_stern(buyhub_c_cb)               # emm1127
         buyhub_c_cb.setMinimumWidth(170)   # s. buyhub_a_cb (kein Deckel)
         buyhub_c_cb.addItem(_txt("(none)"), None)
         for _lbl, _key in self._sell_hub_choices(self._market_structures()):
             buyhub_c_cb.addItem(_lbl, _key)
         _wantbuyc = getattr(self, "_bd_buy_hub_c", None)
-        _bcix = buyhub_c_cb.findData(_wantbuyc) if _wantbuyc else 0
+        _bcix = (combo_index_von(buyhub_c_cb, _wantbuyc)        # emm1212
+                 if _wantbuyc else 0)
         buyhub_c_cb.setCurrentIndex(_bcix if _bcix >= 0 else 0)
         buyhub_c_cb.setToolTip(_txt(
             "Third additional hub C, only counts while \u201eActivate Multi-Hub\u201c is on."))
@@ -3073,6 +4525,7 @@ class BauplanFenster:
             _fn = getattr(self, "_bd_full_rebuild", None)
             if _fn is not None:
                 _fn()
+            self._hub_wahl_sichern()            # emm1131
         buyhub_c_cb.currentIndexChanged.connect(_pick_buy_hub_c)
         _buyhub_ctrl.append(buyhub_c_cb)
         _cf = self.settings.get("char_fees") or {}
@@ -3260,6 +4713,19 @@ class BauplanFenster:
         # Also: wo schon eigener Bestand eingesetzt wurde, wird das Item OHNE
         # Preisvergleich gebaut. Ob Bestand ueberhaupt VERWENDET wird, haengt
         # dagegen an "Assets abziehen" - nicht an diesem Haken.
+        # BESTAND ZAEHLT ALS BEZAHLT (emm1198). Je Plan gespeichert, neuer
+        # Plan immer aus (emm1199/1200).
+        paid_cb = _QCheckBox(_txt("Stock counts as already paid"))
+        paid_cb.setChecked(self._bestand_bezahlt())
+        paid_cb.setToolTip(_txt(
+            "On: material taken from your stock costs 0 in this plan - an "
+            "earlier plan already paid for it. Off: it is valued at what "
+            "it would cost to replace (the cheaper of buying or building).\n\n"
+            "Changes only the cost and profit shown. Quantities, the "
+            "shopping list and build-or-buy stay the same. Saved with each "
+            "build plan, new plans start with it off; frozen plans keep "
+            "their numbers."))
+        self._bd_paid_cb = paid_cb                        # fuer die b-Suite
         pbtn = _QCheckBox(_txt("Use what you have, even if buying "
                                "would be cheaper"))
         pbtn.setChecked(_prefer_on)
@@ -3361,8 +4827,46 @@ class BauplanFenster:
         # greifen, wenn ein Attribut gar nicht bzw. auf None gesetzt ist.
         _catv = self._cat_me_te_defaults(self.settings)
         self._bd_esi_me_boxes = {}
+        # DER EINE SCHALTER (emm1101) - ersetzt die drei Haken "Track via
+        # ESI" je Karte. Gespeichert wie bisher in `bau_me_aus_esi`, nur
+        # fuer alle drei Kategorien zugleich.
+        from PySide6.QtWidgets import QComboBox as _QCB1101
+        _mod_row = QHBoxLayout(); _mod_row.setSpacing(6)
+        _mod_row.addWidget(QLabel(_txt("Components, fuel blocks, tools:")))
+        _mod_cb = _QCB1101()
+        _mod_cb.addItem(_txt("Worst own blueprint (ESI)"), True)
+        _mod_cb.addItem(_txt("Always fully researched (ME {m} / TE {e})").format(
+            m=config.KOMPONENTEN_ME_FEST, e=config.BP_TE_VOLL), False)
+        _mod_cb.setCurrentIndex(0 if self._bd_esi_me_aktiv("components") else 1)
+        _mod_cb.setToolTip(_txt(
+            "Worst own blueprint: ME/TE come from your own blueprints "
+            "(ESI) \u2013 per item the worst one found; without an own "
+            "blueprint ME {m} / TE {e} applies.\nAlways fully researched: "
+            "every component, fuel block and tool blueprint counts as ME "
+            "{m} / TE {e} \u2013 if one of yours is researched less, the "
+            "job needs more material in the game than the plan buys.\n"
+            "Hulls always use your own blueprints.").format(
+                m=config.KOMPONENTEN_ME_FEST, e=config.BP_TE_VOLL))
 
-        def _cat_chip(label, me_attr, te_attr, tip, kat_key=None):
+        def _mod_um(_i=0):
+            _an = bool(_mod_cb.currentData())
+            _sch = self.settings.get("bau_me_aus_esi")
+            _sch = dict(_sch) if isinstance(_sch, dict) else {}
+            for _k in config.KATEGORIEN_MIT_SCHALTER:
+                _sch[_k] = _an
+            self.settings["bau_me_aus_esi"] = _sch
+            config.save_settings(self.settings)
+            # Der Punkt am "Neu berechnen"-Knopf muss angehen (der Marker
+            # wird erst SPAETER gebaut, deshalb ueber getattr).
+            _sync = getattr(self, "_bd_sync_recalc_marker", None)
+            if _sync is not None:
+                _sync()
+        _mod_cb.currentIndexChanged.connect(_mod_um)
+        _mod_row.addWidget(_mod_cb, 1)
+        cat_outer.addLayout(_mod_row)
+        self._bd_bp_modus_cb = _mod_cb
+
+        def _cat_chip(label, me_attr, te_attr, tip, fest=None):
             chip = QFrame()
             chip.setStyleSheet(
                 f"QFrame{{background:{theme.PANEL2}; "
@@ -3392,42 +4896,27 @@ class BauplanFenster:
             st.setToolTip(tip)
             row.addWidget(st)
             cl.addLayout(row)
-            # UMSCHALTER ESI <-> HANDEINGABE (Nutzer, Sitzung 16: "Zusaetzlich
-            # moechte ich, dass man umschalten kann auf manuelle Eingabe").
-            # ANGEHAKT = die echten Werte der eigenen Blaupausen gelten,
-            # schlechteste Kopie je Bauteil. Die Drehfelder sind dann
-            # GESPERRT statt versteckt - sonst waere unklar, ob sie noch
-            # wirken. Sie greifen weiter fuer Bauteile, zu denen KEINE eigene
-            # Blaupause gefunden wird.
-            if kat_key:
-                esi_cb = QCheckBox(_txt("Track via ESI"))
-                esi_cb.setToolTip(_txt(
-                    "Takes ME/TE from your own blueprints (ESI) instead of the fields "
-                    "next to it \u2013 per component the WORST copy found.\nUntick = your "
-                    "numbers next to it apply again.\nWithout an own blueprint for a "
-                    "component, the fields always apply."))
-                esi_cb.setChecked(self._bd_esi_me_aktiv(kat_key))
-                sm.setEnabled(not esi_cb.isChecked())
-                st.setEnabled(not esi_cb.isChecked())
-
-                def _esi_um(an, _sm=sm, _st=st, _k=kat_key):
-                    _sm.setEnabled(not an)
-                    _st.setEnabled(not an)
-                    _sch = self.settings.get("bau_me_aus_esi")
-                    _sch = dict(_sch) if isinstance(_sch, dict) else {}
-                    _sch[_k] = bool(an)
-                    self.settings["bau_me_aus_esi"] = _sch
-                    config.save_settings(self.settings)
-                    # Der Punkt am "Neu berechnen"-Knopf muss angehen - sonst
-                    # steht der Schalter um, die Zahlen oben aber noch auf dem
-                    # alten Stand, und nichts sagt es. Der Marker wird erst
-                    # SPAETER gebaut, deshalb ueber getattr.
-                    _sync = getattr(self, "_bd_sync_recalc_marker", None)
-                    if _sync is not None:
-                        _sync()
-                esi_cb.toggled.connect(_esi_um)
-                cl.addWidget(esi_cb)
-                self._bd_esi_me_boxes[kat_key] = esi_cb
+            if fest is not None:
+                # FEST, NICHT VERSTECKT (emm1101, Regel 7a): die Felder
+                # zeigen die Zahlen, mit denen gerechnet wird, wenn der
+                # Schalter auf "voll ausgeforscht" steht oder keine
+                # eigene Blaupause da ist - drehen laesst sich nichts.
+                sm.setValue(int(fest[0])); st.setValue(int(fest[1]))
+                sm.setEnabled(False); st.setEnabled(False)
+                _ft = _txt(
+                    "Fixed: these numbers apply with \u201eAlways fully "
+                    "researched\u201c and wherever you own no blueprint. "
+                    "With \u201eWorst own blueprint (ESI)\u201c your own "
+                    "blueprints decide.")
+                sm.setToolTip(_ft); st.setToolTip(_ft)
+            else:
+                # HUELLEN: immer ESI; die Felder gelten nur fuer Huellen
+                # ohne eigene Blaupause - darum bleiben sie drehbar.
+                _ht = tip + "\n" + _txt(
+                    "Hulls always take ME/TE from your own blueprints "
+                    "(ESI, the worst one). These fields only apply to "
+                    "hulls you own no blueprint for.")
+                sm.setToolTip(_ht); st.setToolTip(_ht)
             cat_outer.addWidget(chip)
             return sm, st
         # BESCHRIFTUNG ENTZERRT (Nutzer, Sitzung 16: "ausserdem ist
@@ -3442,19 +4931,18 @@ class BauplanFenster:
             _txt("Components") + " \u00b7 ME/TE", "_bd_me_component",
             "_bd_te_component",
             _txt("Build components (advanced/capital/hybrid components etc.)."),
-            kat_key="components")
+            fest=(config.KOMPONENTEN_ME_FEST, config.BP_TE_VOLL))
         hull_me_spin, hull_te_spin = _cat_chip(
             _txt("Hulls") + " \u00b7 ME/TE", "_bd_me_t1hull", "_bd_te_t1hull",
-            _txt("T1 ship hulls that serve as the invention base for T2 ships."),
-            kat_key="t1_hulls")
+            _txt("T1 ship hulls that serve as the invention base for T2 ships."))
         fuel_me_spin, fuel_te_spin = _cat_chip(
             "Fuel Blocks \u00b7 ME/TE", "_bd_me_fuel", "_bd_te_fuel",
             _txt("Fuel block blueprints for reaction/structure operation."),
-            kat_key="fuel_blocks")
+            fest=(config.KOMPONENTEN_ME_FEST, config.BP_TE_VOLL))
         tools_me_spin, tools_te_spin = _cat_chip(
             "Tools \u00b7 ME/TE", "_bd_me_tools", "_bd_te_tools",
             _txt("Build aids such as R.A.M. (Robotics/Starship Tech)."),
-            kat_key="tools")
+            fest=(config.KOMPONENTEN_ME_FEST, config.BP_TE_VOLL))
         andere_bp_card = self._collapsible(
             _txt("Other blueprints (ME/TE)"), cat_card, expanded=False, accent=theme.MUTED,
             tip=_txt("Components/T1 hulls/Fuel Blocks/Tools \u2013 usually fully "
@@ -3503,8 +4991,8 @@ class BauplanFenster:
             # aendern die Rechnung genauso wie ein gedrehtes Feld. Ohne sie
             # bliebe der Punkt am "Neu berechnen"-Knopf aus, obwohl die
             # angezeigten Zahlen nicht mehr zur Einstellung passen.
-            for _k, _cb in (getattr(self, "_bd_esi_me_boxes", None) or {}).items():
-                _st["esi:" + _k] = int(_cb.isChecked())
+            for _k in config.KATEGORIEN_MIT_SCHALTER:
+                _st["esi:" + _k] = int(self._bd_esi_me_aktiv(_k))
             return _st
 
         def _sync_recalc_marker():
@@ -3527,7 +5015,9 @@ class BauplanFenster:
             _msp.valueChanged.connect(lambda _v=0: _sync_recalc_marker())
 
         hdr_w = QFrame(); hdr_w.setObjectName("Card")
-        hv = QVBoxLayout(hdr_w); hv.setContentsMargins(14, 10, 14, 10); hv.setSpacing(7)
+        # (emm1144) Raender 10 -> 8, Abstand 7 -> 5: die Karte soll in der
+        # Hoehe sparen, ohne die Kennzahl-Karten kleiner zu machen.
+        hv = QVBoxLayout(hdr_w); hv.setContentsMargins(14, 8, 14, 8); hv.setSpacing(5)
         st_title = QLabel("\u2013")
         st_title.setStyleSheet(f"color:{theme.AMBER}; font-size:19px; font-weight:700;")
         # Nutzer-Vorgabe: Titel+Bild und die Kennzahlen NEBENEINANDER statt
@@ -3545,10 +5035,18 @@ class BauplanFenster:
             col = QVBoxLayout(chip); col.setContentsMargins(14, 9, 14, 9); col.setSpacing(2)
             cap = QLabel(caption); cap.setObjectName("Muted")
             cap.setStyleSheet("font-size:11px;")
+            # TITELZEILE ALS REIHE (emm1258): rechts neben dem Titel der
+            # Build-cost-Karte sitzt die Pille "Sell | Buy". Titel-Label und
+            # Reihe haengen an der Zahl, damit die Ansicht den Titel
+            # nachziehen kann ("... · buy orders").
+            cap_row = QHBoxLayout()
+            cap_row.setContentsMargins(0, 0, 0, 0); cap_row.setSpacing(6)
+            cap_row.addWidget(cap); cap_row.addStretch(1)
             val = QLabel("\u2013")
             val.setStyleSheet("font-size:19px; font-weight:700;"
                               + (f" color:{accent};" if accent else ""))
-            col.addWidget(cap); col.addWidget(val)
+            col.addLayout(cap_row); col.addWidget(val)
+            val.cap_lbl = cap; val.cap_row = cap_row; val.cap_text = caption
             # GLEICHE GROESSE fuer alle Karten (Nutzer): ohne feste
             # Mindestbreite war jede Karte so breit wie ihre Zahl.
             chip.setMinimumWidth(210)
@@ -3594,6 +5092,23 @@ class BauplanFenster:
         # in den Details ist raus (emm394, Nutzer: "unnoetiger
         # Informationsueberfluss") - die Marge steht nur noch hier oben.
         st_marge = _box(_txt("Margin"))
+        # SELL | BUY (emm1258, Nutzer 05.12.2026: "ich moechte gerne switchen
+        # koennen ... auf eine ansicht mit Buy preisen" - "er soll nicht zu
+        # gross sein nicht ablenken"). Beim Oeffnen IMMER Sell: die Ansicht
+        # wird nirgends gespeichert (Regel 7a).
+        self._bd_buy_ansicht = False
+        self._bd_bo_info = None
+        self._bd_buy_karten = (st_cost, st_profit, st_marge)
+        self._bd_buy_pille(st_cost, lambda: rebuild())
+        # RECHTS NEBEN DER MARGE (Nutzer 28.11.2026, zweite Ansage: "build time
+        # soll rechts neben margin karte stehen nicht links davon").
+        # BAUZEIT ALS KARTE (emm1090, Nutzer 28.11.2026: "eine zusaetzliche
+        # karte links neben margin. sie soll die gesammtbau Zeit anzeigen,
+        # dafuer nehmen wir die build time in amber schrift aus recipie
+        # structure heraus"). Gefuellt von `_bd_bauzeit_zeigen` - dieselbe
+        # Zahl wie der Run planner, keine zweite Rechnung.
+        st_zeit = _box(_txt("Build time"), theme.AMBER)
+        self._bd_zeit_karte = st_zeit
         # Nutzer-Vorgabe: weniger Zahlen. "Gesamt", "Sell / Stk" und
         # "Rohgewinn" verschwinden aus der Leiste - berechnet werden sie
         # weiter und stehen in den Tooltips. Ausblenden statt entfernen:
@@ -3606,13 +5121,18 @@ class BauplanFenster:
         # setToolTip-Stellen bleiben gueltig und laufen weiter.
         for _hidden in (st_total, st_sell, st_profit_raw, st_target):
             _hidden.chip.setVisible(False)
-        stats_row.addStretch()
         _hero_row.addLayout(stats_row, 1)
         # CHECKLIST RECHTS IM KOPF (emm1044, Nutzer 26.11.2026: "rechts neben
         # der Details karte ist noch Platz. Es soll sehr offensichtlich
         # sein"). An/Aus gilt fuer alle Plaene (`bau_checkliste_an`).
         self._bd_cl_karte = self._cl_bauen()
-        _hero_row.addWidget(self._bd_cl_karte, 0, Qt.AlignTop)
+        # DIREKT RECHTS NEBEN DER LETZTEN KARTE (emm1091, Nutzer 28.11.2026:
+        # "checkliste rechts von buildtime karte anheften nicht so wie jetzt
+        # wo Checklist karte an der rechten MoMa Fensterseite haengt"): die
+        # Checkliste sitzt in DERSELBEN Reihe wie die Kennzahl-Karten, der
+        # Leerraum kommt erst danach.
+        stats_row.addWidget(self._bd_cl_karte, 0, Qt.AlignTop)
+        stats_row.addStretch()
         if not bool(self.settings.get("bau_checkliste_an", True)):
             self._bd_cl_karte.hide()
         hv.addLayout(_hero_row)
@@ -3636,7 +5156,9 @@ class BauplanFenster:
               "stock itself and shows the moment when it\nwas last "
               "actually different."))
         self._bd_update_esi_stand()
-        hv.addWidget(self._bd_esi_stand_lbl)
+        # (emm1144) Die Zeile haengt nicht mehr allein im Kopf: sie sitzt
+        # LINKS in der Zeile des Details-Knopfs (`st_break_row` unten) -
+        # eine ganze Zeile Hoehe gespart.
         # Kostenzeile: standardmäßig nur die Marge sichtbar (das ist die eine
         # Zahl, die auf einen Blick zählt) - der Rest (Material/Job-Kosten/
         # Invention/Gebühren/Bestandswert/Transport) steckt in einem
@@ -3667,8 +5189,20 @@ class BauplanFenster:
             f"background:{theme.PANEL};}}"
             f"QPushButton:checked{{border-color:{theme.CYAN}; "
             f"background:{theme.PANEL};}}")
+        # RECHTS, in einer Flucht mit "Focus" und "Collapse" (emm1090,
+        # Nutzer 28.11.2026: "der Details knopf ... haett ich auch gerne
+        # rechts angebracht selbe Linie wie Focus und expand Knopf").
+        # (emm1144) links die Bestandszeile, rechts der Knopf.
+        st_break_row.addWidget(self._bd_esi_stand_lbl, 0, Qt.AlignVCenter)
+        st_break_row.addStretch(1)
         st_break_row.addWidget(st_details_toggle)
         hv.addLayout(st_break_row)
+        # DREI GLEICH GROSSE KNOEPFE (emm1091, Nutzer 28.11.2026: "mach dann
+        # alle 3 knoepfe gleich gross wie focus, auch expand und Details").
+        self._bd_knoepfe_angleichen(
+            fokus_btn,
+            getattr(self, "_bd_multi_klapp", None) if _ist_buendel else None,
+            st_details_toggle)
         st_details_panel = QFrame()
         st_details_panel.setStyleSheet(
             f"QFrame{{background:{theme.PANEL2}; border:1px solid {theme.BORDER}; "
@@ -3730,6 +5264,13 @@ class BauplanFenster:
         _detail_rows = [("Material", "Material"), ("Frachtdienst", "Freight service"),
                         ("Job-Kosten", "Job cost"),
                         ("Invention (\u00d8)", "Invention (\u00d8)"),
+                        # emm1233/1234: Besitzer-Steuer aus Job-Kosten UND
+                        # Invention (Kopieren + Invention), Summe + je Struktur
+                        # eine Zeile (nur sichtbar, wenn der Plan sie meldet).
+                        ("job_tax_rows", "of which facility tax (owner)"),
+                        ("job_tax_row_0", ""), ("job_tax_row_1", ""),
+                        ("job_tax_row_2", ""), ("job_tax_row_3", ""),
+                        ("job_tax_row_4", ""), ("job_tax_row_5", ""),
                         ("Bestand (Ersatzkosten)", "Stock (replacement cost)"),
                         ("\u2212 R\u00fcckl\u00e4ufer", "\u2212 Returned (reprocessing)"),
                         ("Reprocessing-Steuer", "Reprocessing tax"),
@@ -3761,6 +5302,8 @@ class BauplanFenster:
                         ("\u2212 Frachtdienst", "\u2212 Freight service"),
                         # emm961: Zuschlag bis zur Mindestvolumen-Pauschale
                         ("\u2212 Mindestfracht", "\u2212 Freight minimum"),
+                        # emm1146: Rueckfracht der gebauten Endprodukte
+                        ("\u2212 Fracht Endprodukte", "\u2212 Freight end products"),
                         ("\u2212 Eigene Fahrt", "\u2212 Own trip"),
                         ("\u2212 Zusatzkosten", "\u2212 Extra cost"),
                         ("= Gewinn", "= Profit"), ("Gewinn / Stk", "Profit / unit"),
@@ -3820,8 +5363,8 @@ class BauplanFenster:
                 "the flat fee instead of ISK/m\u00b3. With Multi-Hub it is "
                 "calculated per hub.",
             "− Eigene Fahrt":
-                "Flat fee for hauling it yourself, times the number of "
-                "trips.",
+                "Flat fee for hauling it yourself \u2013 charged once per "
+                "plan.",
             "− Zusatzkosten":
                 "Your own flat extra – contracts, courier, whatever you "
                 "enter.",
@@ -3922,6 +5465,17 @@ class BauplanFenster:
                 self._bd_ej_tip = _tte
                 _cap.setToolTip(_tte); _val.setToolTip(_tte)
                 _cap.setVisible(False); _val.setVisible(False)
+            if _rlabel.startswith("job_tax_row"):
+                # emm1233: Besitzer-Steuer je Struktur - gefuellt und
+                # eingeblendet von `_bd_steuer_zeilen` (rebuild).
+                _ttj = _txt("Tax that the owners of the structures charge on "
+                            "your jobs (job value x their tax rate), summed "
+                            "over all manufacturing, reaction, copying and "
+                            "invention jobs of this plan. It is PART of the "
+                            "job cost and invention rows - shown here, not "
+                            "deducted again.")
+                _cap.setToolTip(_ttj); _val.setToolTip(_ttj)
+                _cap.setVisible(False); _val.setVisible(False)
             _detail_val_lbls[_rlabel] = _val
             _detail_caps[_rlabel] = _cap
         _profit_val_lbls = {}
@@ -3995,11 +5549,36 @@ class BauplanFenster:
         st_struct.setVisible(False)
         st_transport = QLabel(""); st_transport.setWordWrap(True)
         st_transport.setStyleSheet("font-size:13px;")
-        hv.addWidget(st_transport)
+        # KNOPF NEBEN DER FRACHT-WARNUNG (emm1090, Nutzer 28.11.2026: "Wenn
+        # die warnung kommt Does Not fit in one trip ... will ich dass ein
+        # button daneben erscheint ... Frachtkosten einstellen"). Sichtbar
+        # NUR mit der Warnung (rebuild schaltet ihn).
+        st_fracht_btn = QPushButton(" " + _txt("Set up freight cost"))
+        st_fracht_btn.setIcon(icons.icon("wrench", farbe=theme.AMBER))
+        st_fracht_btn.setCursor(Qt.PointingHandCursor)
+        st_fracht_btn.setStyleSheet(
+            f"QPushButton {{ border:2px solid {theme.AMBER}; "
+            f"color:{theme.AMBER}; font-weight:800; padding:3px 12px; }} "
+            f"QPushButton:hover {{ border:2px solid {theme.AMBER}; "
+            f"background:{theme.PANEL_HELL}; }}")
+        st_fracht_btn.setToolTip(_txt(
+            "Opens Details and shows the Freight cost card: cargo hold, "
+            "freight service and flat rate per own trip."))
+        st_fracht_btn.clicked.connect(
+            lambda _c=False: self._fracht_einrichten())
+        st_fracht_btn.setVisible(False)
+        self._bd_fracht_btn = st_fracht_btn
+        _tr_zeile1090 = QHBoxLayout()
+        _tr_zeile1090.setContentsMargins(0, 0, 0, 0)
+        _tr_zeile1090.setSpacing(10)
+        _tr_zeile1090.addWidget(st_transport, 1)
+        _tr_zeile1090.addWidget(st_fracht_btn, 0, Qt.AlignVCenter)
+        hv.addLayout(_tr_zeile1090)
         v.addWidget(hdr_w)
         self._bd_hdr_w = hdr_w                     # Fokus-Modus (emm578)
 
         tw = QTreeWidget(); tw.setColumnCount(5)
+        self._bd_rezept_baum = tw          # emm1145: Messung + b-Suite
         tw.setEditTriggers(QTreeWidget.NoEditTriggers)
         # Nutzer-Vorgabe: "ISK/Stk" und "Kosten" interessieren im Baum nicht -
         # das Tool rechnet ja. Die Spalten bleiben im Datenmodell (der Code
@@ -4172,7 +5751,11 @@ class BauplanFenster:
             "The same total time the Run planner shows - for the characters "
             "and slots ticked there. Change them in the Run planner and this "
             "line follows."))
-        tw_toolbar.addWidget(self._bd_bauzeit_lbl)
+        # (emm1090) NICHT MEHR IN DER LEISTE: die Bauzeit steht jetzt als
+        # Karte oben neben der Marge. Das Label bleibt MIT PARENT bestehen
+        # (jede setText-Stelle gilt weiter), ist aber unsichtbar.
+        self._bd_bauzeit_lbl.setParent(dlg)
+        self._bd_bauzeit_lbl.setVisible(False)
         tw_toolbar.addStretch()
         self._bd_bauzeit_zeigen()
         struct_v.addLayout(tw_toolbar)
@@ -4193,6 +5776,7 @@ class BauplanFenster:
         _spv.addWidget(fbtn)
         _spv.addWidget(pbtn)
         _spv.addWidget(asset_cb)
+        _spv.addWidget(paid_cb)
         _spv.addWidget(stock_scope_cb)
         _spv.addWidget(asset_age_lbl)
         # Nutzer-Vorgabe: k\u00fcrzere Titel und standardm\u00e4ssig EINGEKLAPPT.
@@ -4832,6 +6416,7 @@ class BauplanFenster:
         _char_roles_collapsible = self._collapsible(
             " " + _txt("Build characters"),
             self._build_char_roles_widget(), expanded=True, accent=theme.GREEN)
+        self._bd_karte_charaktere = _char_roles_collapsible   # emm1362: Hilfe
         sched_tree = QTreeWidget(); sched_tree.setColumnCount(6)
         sched_tree.setEditTriggers(QTreeWidget.NoEditTriggers)
         sched_tree.setHeaderLabels([_txt("Character / item / material"), "Runs", _txt("Blueprints"),
@@ -4849,6 +6434,29 @@ class BauplanFenster:
         # Runplaner" - der Name-Klick kopierte, ohne den Run-Klick zu
         # merken; Runs gehoeren ueber den amber Knopf kopiert, Namen
         # weiter per Rechtsklick/Strg+C oder den Blueprint-Knopf).
+        # DER NAME IST DER KNOPF (emm1304, Nutzer 07.12.2026: "jeder
+        # Blueprint, ERZ Reaction name soll der Amber knopf sein. beim
+        # draufklicken auf den namen wird schon kopiert"). ERSETZT die beiden
+        # Absaetze darueber: der Name traegt wieder einen (amber) Rahmen und
+        # ein Linksklick darauf kopiert - diesmal MIT Merken der
+        # Job-Zuordnung (`_sched_namen_kopieren`), das war der Grund fuer
+        # emm401. Gezeichnet und geklickt wird nur, wo die Zeile
+        # `ROLLE_NAMENSKNOPF` traegt.
+        from .mw_basis import NamensKnopf as _NK1304
+        self._bd_sched_namensknopf = _NK1304(
+            sched_tree, lambda _it: self._sched_namen_kopieren(_it))
+        # RESTZEIT LAUFENDER JOBS (emm1313): gezeichnet rechts in der Spalte
+        # "Time" (`mw_basis.RestZeichner`); der Takt stoesst nur das
+        # Neuzeichnen an - die Zeit selbst wird beim Zeichnen gerechnet.
+        # ALLE 5 s (emm1314, Nutzer: "Es soll ein live timer werden"): die
+        # Minute springt dann zur rechten Zeit, der Balken waechst sichtbar.
+        from .mw_basis import RestZeichner as _RZ1313
+        self._bd_sched_rest = _RZ1313(sched_tree)
+        _rt1313 = QTimer(dlg)
+        _rt1313.setInterval(5000)
+        _rt1313.timeout.connect(lambda: sched_tree.viewport().update())
+        _rt1313.start()
+        self._bd_sched_rest_takt = _rt1313
         sched_tree.headerItem().setTextAlignment(1, Qt.AlignCenter)   # Runs-Header mittig
         sched_tree.headerItem().setTextAlignment(5, Qt.AlignCenter)
         sched_tree.headerItem().setToolTip(
@@ -4945,6 +6553,28 @@ class BauplanFenster:
         def _on_sched_check(item, _col):
             if _col != 0:
                 return                     # nur die Checkbox-Spalte zaehlt
+            # KLICK AUF EINEN VON MOMA GESETZTEN CHARAKTER-HAKEN (emm1254,
+            # Befund der Durchsicht): der automatische Haken (emm1244) ist
+            # nur Anzeige - die Positionen darunter tragen KEINEN Hand-Haken.
+            # Der erste Klick konnte deshalb nur "abhaken" heissen und zog
+            # dabei gesetzte Hand-Haken der Positionen wieder weg. Jetzt
+            # UEBERNIMMT der erste Klick: der Haken bleibt, alle Positionen
+            # bekommen ihren Hand-Haken (wie vor emm1244 der Sammel-Klick).
+            # Sind schon alle abgehakt, loest der Klick wie gewohnt.
+            _key_a = item.data(0, Qt.UserRole + 6)
+            _auto1254 = getattr(self, "_bd_char_auto_haken", None)
+            if (_auto1254 and _key_a in _auto1254
+                    and item.checkState(0) == Qt.Unchecked):
+                _auto1254.discard(_key_a)
+                if any(item.child(_i).data(0, Qt.CheckStateRole) is not None
+                       and item.child(_i).flags() & Qt.ItemIsUserCheckable
+                       and item.child(_i).checkState(0) != Qt.Checked
+                       for _i in range(item.childCount())):
+                    sched_tree.blockSignals(True)
+                    try:
+                        item.setCheckState(0, Qt.Checked)
+                    finally:
+                        sched_tree.blockSignals(False)
             struck = item.checkState(0) == Qt.Checked
             sched_tree.blockSignals(True)
             try:
@@ -5060,6 +6690,21 @@ class BauplanFenster:
             base = re.sub(r"\s+\u00b7\s+ESI \d+/\d+$", "", base).strip()
             if not base:
                 return ""
+            # DER HINTERLEGTE NAME IST SCHON DER GANZE NAME (emm1305,
+            # NACHGESTELLT am echten Plan 07.12.2026: Strg+C und "Copy
+            # blueprint name" kopierten "Hydrogen Fuel Block Blueprint
+            # Blueprint", "Fernite Carbide Reaction Formula Reaction
+            # Formula" und "Compressed Scordite Blueprint"). Die Bau- und
+            # Erz-Zeilen hinterlegen seit langem den FERTIGEN Namen
+            # (`_bp_name_fuer` bzw. den Erz-Namen), die Science-Zeilen den
+            # Namen des Items - hier wurde fuer alle noch einmal angehaengt.
+            # Zeilen mit Namens-Knopf tragen genau das, was der Knopf
+            # kopiert; alles, was schon auf "Blueprint" / "Reaction
+            # Formula" endet, bekommt nichts mehr dazu.
+            from .mw_basis import ROLLE_NAMENSKNOPF as _RNK1305
+            if (item.data(0, _RNK1305) is not None
+                    or base.endswith((" Blueprint", " Reaction Formula"))):
+                return base
             act = item.data(0, Qt.UserRole + 7)   # gemerkte Aktivität (11=Reaktion)
             if act == industry.REACTION:
                 return f"{base} Reaction Formula"
@@ -5096,6 +6741,21 @@ class BauplanFenster:
                 return
             from PySide6.QtWidgets import QMenu
             m = QMenu(sched_tree)
+            # EINE KATEGORIE AUF- ODER ZUKLAPPEN (emm1302, Nutzer 07.12.2026:
+            # "mit rechtsklick moechte ich bestimmte kategorien aufklappen
+            # koennen") - auf jeder Zeile, die Unterzeilen hat (Stufe,
+            # Charakter, Item): diese Zeile samt allem darunter.
+            if it.childCount() > 0:
+                from PySide6.QtGui import QIcon as _QI1302
+                _a_auf1302 = m.addAction(_QI1302(icons.klapp_pixmap(True)),
+                                         _txt("Expand"))
+                _a_auf1302.triggered.connect(
+                    lambda *_a, _i=it: self._baum_zweig_klappen(_i, True))
+                _a_zu1302 = m.addAction(_QI1302(icons.klapp_pixmap(False)),
+                                        _txt("Collapse"))
+                _a_zu1302.triggered.connect(
+                    lambda *_a, _i=it: self._baum_zweig_klappen(_i, False))
+                m.addSeparator()
             a_bp = m.addAction(icons.icon("clipboard"), _txt("Copy blueprint name"))
             a_bp.triggered.connect(_copy_bp_names)
             # ALLE auf einmal (Nutzer, Sitzung 9: "ich will da alle
@@ -5132,7 +6792,15 @@ class BauplanFenster:
             _lt = it.data(0, Qt.UserRole + 12)
             if _lt:
                 m.addSeparator()
+                self._markt_aktion(m, int(_lt))          # emm1064
                 self._wo_liegt_aktion(m, int(_lt), it.text(0).split(" \u00b7 ")[0])
+            # (emm1150) ... und die BLAUPAUSE dieser Zeile - auch fuer die
+            # Kopier- und Invention-Zeilen, die keine type_id tragen. Nur
+            # echte Job-Zeilen haben eine Aktivitaet (UserRole+7).
+            if it.data(0, Qt.UserRole + 7) is not None:
+                if not _lt:
+                    m.addSeparator()
+                self._wo_liegt_bp_aktion(m, _bp_name_for(it))
             m.exec(sched_tree.viewport().mapToGlobal(pos))
         sched_tree.customContextMenuRequested.connect(_sched_menu)
 
@@ -5245,6 +6913,13 @@ class BauplanFenster:
         sched_side_inner_v.addStretch()
         sched_side_scroll.setWidget(sched_side_inner)
         sched_side_v.addWidget(sched_side_scroll)
+        # BREITE NACH INHALT (emm1066): die 380 oben sind nur der Anfang -
+        # sobald die Charakter-Zeilen stehen, wird gemessen; nach jedem
+        # Neuaufbau der Zeilen (`_reload_char_roles`) erneut.
+        self._bd_sched_side_w = sched_side_w
+        self._bd_sched_side_inner = sched_side_inner
+        self._sched_seite_breite()
+        QTimer.singleShot(0, lambda: self._sched_seite_breite())
         sched_split_w = QWidget()
         sched_split = QHBoxLayout(sched_split_w)
         sched_split.setContentsMargins(0, 0, 0, 0); sched_split.setSpacing(8)
@@ -5282,6 +6957,66 @@ class BauplanFenster:
               "blueprints (BPO) you own and how many."))
         bp_tab_status = QLabel(""); bp_tab_status.setObjectName("Muted")
         bp_tab_row.addWidget(bp_tab_status, 1)
+        # CORP-HANGAR OHNE DIRECTOR-ROLLE ABWAEHLEN (emm1077, Nutzer
+        # 27.11.2026: "ich habe halt diese blueprints einfach nicht ... kann
+        # ich auch nicht buy missing Blueprints anklicken"). CCP gibt
+        # Corp-Blaupausen nur an Directors heraus - Eve MoMa kann dort nie
+        # nachsehen. Der Knopf erscheint NUR in dieser Lage; ein Klick sagt
+        # "dort liegen keine Blaupausen von mir" (gemerkt je Corp), danach
+        # gilt der Besitz als vollstaendig. Derselbe Knopf nimmt es zurueck.
+        bp_ign_btn = QPushButton("")
+        bp_ign_btn.setStyleSheet("padding:3px 10px; font-size:11px;")
+        bp_ign_btn.hide()
+        bp_tab_row.addWidget(bp_ign_btn)
+
+        def _bp_ign_lage():
+            _or = [str(_x) for _x in (getattr(self, "_bd_bp_ohne_rolle", None) or [])]
+            _ig = [str(_x) for _x in (self.settings.get("corp_bp_ignoriert") or [])]
+            return ([_x for _x in _or if _x not in _ig],
+                    [_x for _x in _or if _x in _ig])
+
+        def _bp_ign_sync():
+            _offen, _weg = _bp_ign_lage()
+            if _offen:
+                bp_ign_btn.setText(_txt("I keep no blueprints there"))
+                bp_ign_btn.setToolTip(_txt(
+                    "EVE only shows a corporation hangar to Directors, so MoMa "
+                    "cannot look into {names}. Click if none of your "
+                    "blueprints are kept there: the list then shows what is "
+                    "really missing and \u201eBuy Missing Blueprints\u201c works. "
+                    "Click again to take it back.").format(
+                        names=", ".join(_offen)))
+                bp_ign_btn.show()
+            elif _weg:
+                bp_ign_btn.setText(_txt("Count that corp hangar again"))
+                bp_ign_btn.setToolTip(_txt(
+                    "You said you keep no blueprints in {names}. Click to "
+                    "treat that hangar as unknown again.").format(
+                        names=", ".join(_weg)))
+                bp_ign_btn.show()
+            else:
+                bp_ign_btn.hide()
+
+        def _bp_ign_klick():
+            _offen, _weg = _bp_ign_lage()
+            _ig = [str(_x) for _x in (self.settings.get("corp_bp_ignoriert") or [])]
+            if _offen:
+                _ig = sorted(set(_ig) | set(_offen))
+            elif _weg:
+                _ig = sorted(set(_ig) - set(_weg))
+            else:
+                return
+            self.settings["corp_bp_ignoriert"] = _ig
+            try:
+                config.save_settings(self.settings)
+            except Exception as _e1077:
+                self._log_exception("Corp-Hangar abwaehlen", str(_e1077))
+            _neu = getattr(self, "_bd_bp_neu_laden", None) or _load_bp_ownership
+            _neu()                        # Besitz neu einlesen -> neue Lage
+        bp_ign_btn.clicked.connect(lambda: _bp_ign_klick())
+        self._bd_bp_ign_btn = bp_ign_btn            # b-Suite
+        self._bd_bp_ign_sync = _bp_ign_sync
+        self._bd_bp_ign_klick = _bp_ign_klick
         bp_tab_v.addLayout(bp_tab_row)
         bp_tab_tbl = QTableWidget()
         # ACHTE SPALTE "ME / TE" (emm561, Nutzer-Wunsch): mit welcher
@@ -5290,7 +7025,7 @@ class BauplanFenster:
         # an ihrer Nummer.
         bp_tab_tbl.setColumnCount(8)
         bp_tab_tbl.setHorizontalHeaderLabels(
-            ["Blueprint", _txt("Stage"), _txt("Total runs"), _txt("Max runs/job"),
+            ["Blueprint", _txt("Stage"), _txt("Runs needed"), _txt("Max runs/job"),
              _txt("Rec. copies"), _txt("Owned (BPO/BPC)"), _txt("Status"),
              _txt("ME / TE")])
         # SICHTBAR NEBEN "STAGE" (emm561): die Spalte ist logisch die achte
@@ -5304,9 +7039,10 @@ class BauplanFenster:
                 _txt("All blueprints this plan needs at the configured production "
                      "depth."),
                 _txt("Reaction stage or component/end product."),
-                _txt("Total runs for the current build plan quantity."),
+                # (emm1169, Discord: "Total runs" las sich wie eigene Runs)
+                _txt("Runs the plan needs for the current quantity \u2013 not runs you own."),
                 _txt("How many runs a single job can hold at most."),
-                _txt("Minimum number of waves with a fully researched BPO and "
+                _txt("Minimum number of rounds with a fully researched BPO and "
                      "unlimited runs, capped at your free job slots."),
                 _txt("Live per ESI: own BPOs (unlimited) and BPCs (limited runs, "
                      "checked against the need)."),
@@ -5479,10 +7215,12 @@ class BauplanFenster:
                 else:
                     bp_tab_status.setText("")
                     bp_tab_status.setStyleSheet("")
+            _bp_ign_sync()                              # emm1077
             _refill_schedule()   # Tabelle mit neuen Besitz-Daten neu füllen
 
         def _load_bp_ownership(auto=False, danach=None):
             from ..sprache import t as _txt   # `t` ist hier lokal belegt
+            self._bd_bp_neu_laden = _load_bp_ownership   # emm1077 (Knopf oben)
             # Eigenständiger Aufruf (z.B. falls diese Funktion je einzeln
             # gebraucht wird) - holt sich die Daten über denselben
             # gemeinsamen Cache wie "Alles aus ESI laden".
@@ -6259,6 +7997,7 @@ class BauplanFenster:
                 self._bd_buy_hub_fracht = _fr
                 self._bd_plan_cache = None
                 rebuild()
+                self._hub_wahl_sichern()        # emm1138
             _sp.editingFinished.connect(_geaendert)
             _sp._mh_laden = _laden
             _laden()
@@ -6330,6 +8069,7 @@ class BauplanFenster:
                 self._bd_buy_hub_seite = _s7
                 self._bd_plan_cache = None
                 rebuild()
+                self._hub_wahl_sichern()        # emm1138
             _cb7.currentIndexChanged.connect(_ge7)
             _cb7._mh_laden = _laden7
             _laden7()
@@ -6399,7 +8139,7 @@ class BauplanFenster:
         buyhub_c_cb.currentIndexChanged.connect(
             lambda _i=0: (_mh_fracht_c._mh_laden(),
                           _mh_seite_c._mh_laden()))
-        _mh_scan_btn = QPushButton(" " + _txt("Scan both hubs now"))
+        _mh_scan_btn = QPushButton(" " + _txt("Scan all hubs"))
         _mh_scan_btn.setIcon(icons.icon("refresh"))
         _mh_scan_btn.setStyleSheet("padding:4px 10px; font-size:11px;")
         _mh_scan_btn.setToolTip(_txt(
@@ -6477,7 +8217,7 @@ class BauplanFenster:
                 _mh_status.setText("\u26a0 " + _txt(
                     "Buy hubs chosen but not scanned yet \u2013 the plan "
                     "still calculates with the scanned hub. Press \u201e"
-                    "Scan both hubs now\u201c."))
+                    "Scan all hubs\u201c."))
                 _mh_status.setStyleSheet(
                     f"font-size:11px; color:{theme.AMBER};")
                 _mh_blink_setzen(True)
@@ -6546,7 +8286,7 @@ class BauplanFenster:
                 if _k2 not in _books_alle:
                     _warn_mh.append("⚠ " + _txt(
                         "{hub}: not scanned yet – press „Scan "
-                        "both hubs now“").format(
+                        "all hubs“").format(
                         hub=_namen_mh.get(_k2, _k2)))
             # Items ohne ESI-Antwort (emm725): die rechnen am gescannten
             # Hub weiter, aber der Nutzer sieht, dass ein neuer Scan sie
@@ -6683,10 +8423,50 @@ class BauplanFenster:
             self._bd_multi_hub_an = bool(checked)
             _mh_enable()
             self._bd_plan_cache = None
-            rebuild()                  # Statuszeile folgt im rebuild
+            # LADE-ANZEIGE WAEHREND DES UMRECHNENS (emm1226). Nutzer
+            # 03.12.2026, zweimal mit Bildschirmfoto: der Haken stand schon
+            # um, die Zahlen im Fenster waren noch die alten - das Umrechnen
+            # dauert bei seinem Plan 7 bis 13 Sekunden, und in der Zeit sah
+            # das Fenster aus wie fertig. Das Overlay wird SOFORT gemalt
+            # (`repaint`, ohne die Ereignisschleife zu drehen) und verschwindet
+            # erst, wenn die neuen Zahlen stehen.
+            try:
+                _dlg_overlay_show(_txt("Recalculating with the new hub "
+                                       "selection \u2026"))
+                dlg._calc_overlay.repaint()
+            except Exception as _e1226:
+                self._log_exception("Multi-Hub: overlay", str(_e1226))
+            try:
+                rebuild()                  # Statuszeile folgt im rebuild
+                self._hub_wahl_sichern()            # emm1131
+            finally:
+                try:
+                    _dlg_overlay_hide()
+                except Exception:
+                    pass
         mh_an_cb.clicked.connect(_mh_an_toggle)
         _mh_enable()
         _mh_karte_nachziehen()
+
+        # SCAN BEIM OEFFNEN (emm1203): ein gespeicherter Plan mit Kauf-Hubs
+        # holt seine Orderbuecher selbst - derselbe Weg wie der Knopf, nach
+        # dem ersten Aufbau (der Scan braucht die Item-Liste des Plans).
+        def _mh_auto1203():
+            from .mw_helpers import mh_auto_scan_noetig
+            try:
+                if getattr(self, "_bd_dialog", None) is not dlg:
+                    return False
+                if not mh_auto_scan_noetig(
+                        getattr(self, "_bd_open_plan_id", None),
+                        self._bd_buy_hub_locs(),
+                        getattr(self, "_bd_mh_stand", None)):
+                    return False
+                _mh_scan()
+                return True
+            except RuntimeError:
+                return False              # Fenster inzwischen geschlossen
+        self._bd_mh_auto_scan = _mh_auto1203            # fuer die b-Suite
+        QTimer.singleShot(0, lambda: _mh_auto1203())
         self._bd_mh_an_cb = mh_an_cb
         self._bd_mh_scan_btn = _mh_scan_btn
         self._bd_mh_status_lbl = _mh_status
@@ -6813,55 +8593,121 @@ class BauplanFenster:
                      "Invention tab go into the shopping list.")))
         # "BEST DECRYPTOR FOR ALL BLUEPRINTS" (Nutzer, gleiche Nachricht:
         # "damit man nicht jeden Blueprint separat ansteuern muss").
-        _alle_best = QPushButton(_txt("Auto-Decryptor: most profit"))
-        _alle_best.setIcon(icons.icon("trophy"))
-        _alle_best.setMinimumHeight(34)
-        _alle_best.setToolTip(_txt(
-            "Picks the best decryptor for every blueprint in this tab, one after "
-            "the other: the lowest expected total cost for the current quantity. "
-            "Cards with \u201eOwn BPC\u201c are left out."))
-        # WIE "CREATE SHOPPING LIST" (Nutzer 26.09.2026).
-        _alle_best.setStyleSheet(theme.amber_rahmen_knopf())
-        _alle_best.clicked.connect(lambda: self._inv_alle_besten())
-        self._bd_inv_alle_btn = _alle_best          # b-Suite
-        _inv_side_v.addWidget(_alle_best)
-        # ZWEI WEITERE ZIELE (emm988, Nutzer 22.11.2026: "dann stehen da drei
-        # Knoepfe in Amber"): meiste Runs je Kopie (= selten nachlegen) und
-        # kuerzeste Bauzeit. Gleicher Stil, gleicher Weg, anderes Ziel.
-        _alle_runs = QPushButton(_txt("Auto-Decryptor: fewest build slots"))
-        _alle_runs.setIcon(icons.icon("blueprint"))
-        _alle_runs.setToolTip(_txt(
-            "Picks for every blueprint the decryptor with the MOST RUNS per "
-            "invented copy \u2013 fewer copies, fewer jobs to restart. Usually "
-            "costs more: such decryptors lower the success chance, so more "
-            "invention attempts are needed. Cards with \u201eOwn BPC\u201c are "
-            "left out."))
-        _alle_zeit = QPushButton(_txt("Auto-Decryptor: fastest build"))
-        _alle_zeit.setIcon(icons.icon("clock"))
-        _alle_zeit.setToolTip(_txt(
-            "Picks for every blueprint the decryptor with the best time "
-            "efficiency (TE) \u2013 the shortest build time per run. Not "
-            "necessarily the cheapest. Cards with \u201eOwn BPC\u201c are "
-            "left out."))
-        # VIERTES ZIEL (emm1041, Nutzer 26.11.2026: "erstelle einen weiteren
-        # Autodecryptor button Hoechste Erfolgschance").
-        _alle_chance = QPushButton(
-            _txt("Auto-Decryptor: highest success chance"))
-        _alle_chance.setIcon(icons.icon("target"))
-        _alle_chance.setToolTip(_txt(
-            "Picks for every blueprint the decryptor with the HIGHEST SUCCESS "
-            "CHANCE per invention attempt \u2013 the fewest attempts and "
-            "datacores. Not necessarily the cheapest. Cards with \u201eOwn "
-            "BPC\u201c are left out."))
-        for _b988, _z988 in ((_alle_runs, "runs"), (_alle_zeit, "zeit"),
-                             (_alle_chance, "chance")):
-            _b988.setMinimumHeight(34)
-            _b988.setStyleSheet(theme.amber_rahmen_knopf())
-            _b988.clicked.connect(
-                lambda _c=False, _z=_z988: self._inv_alle_besten(_z))
-            _inv_side_v.addWidget(_b988)
-        self._bd_inv_ziel_btns = {"profit": _alle_best, "runs": _alle_runs,
-                                  "zeit": _alle_zeit, "chance": _alle_chance}
+        # EIN AMBER-DROPDOWN STATT VIER KNOEPFEN (emm1060, Nutzer 27.11.2026:
+        # "mache autodecryptoren als Amber Dropdown bitte sonst hats zu viele
+        # Buttons, most profit an erster stelle"). ERSETZT die vier Knoepfe aus
+        # emm988/emm1041 - dieselben vier Ziele, derselbe Weg
+        # (`_inv_alle_besten(ziel)`), dieselben Erklaerungen je Eintrag.
+        # Kein Eintrag ist vorgewaehlt (Platzhalter): eine Auswahl LOEST AUS
+        # und springt danach zurueck - sonst saehe "most profit" aus wie ein
+        # eingestellter Zustand.
+        from PySide6.QtGui import QPalette as _QPal1060
+        _auto_cb = QComboBox()
+        for _z1060, _t1060, _i1060, _tip1060 in (
+                ("profit", _txt("Auto-Decryptor: most profit"), "trophy", _txt(
+                    "Picks the best decryptor for every blueprint in this tab, one after "
+                    "the other: the lowest expected total cost for the current quantity. "
+                    "Cards with \u201eOwn BPC\u201c are left out.")),
+                ("runs", _txt("Auto-Decryptor: fewest build slots"), "blueprint", _txt(
+                    "Picks for every blueprint the decryptor with the MOST RUNS per "
+                    "invented copy \u2013 fewer copies, fewer jobs to restart. Usually "
+                    "costs more: such decryptors lower the success chance, so more "
+                    "invention attempts are needed. Cards with \u201eOwn BPC\u201c are "
+                    "left out.")),
+                ("zeit", _txt("Auto-Decryptor: fastest build"), "clock", _txt(
+                    "Picks for every blueprint the decryptor with the best time "
+                    "efficiency (TE) \u2013 the shortest build time per run. Not "
+                    "necessarily the cheapest. Cards with \u201eOwn BPC\u201c are "
+                    "left out.")),
+                ("chance", _txt("Auto-Decryptor: highest success chance"), "target", _txt(
+                    "Picks for every blueprint the decryptor with the HIGHEST SUCCESS "
+                    "CHANCE per invention attempt \u2013 the fewest attempts and "
+                    "datacores. Not necessarily the cheapest. Cards with \u201eOwn "
+                    "BPC\u201c are left out."))):
+            _auto_cb.addItem(icons.icon(_i1060), _t1060, _z1060)
+            _auto_cb.setItemData(_auto_cb.count() - 1, _tip1060, Qt.ToolTipRole)
+        _auto_cb.setPlaceholderText(_txt("Auto-Decryptor \u2026"))
+        _auto_cb.setCurrentIndex(-1)
+        _auto_cb.setMinimumHeight(34)
+        _auto_cb.setToolTip(_txt(
+            "Pick a goal \u2013 the decryptor of every blueprint in this tab is "
+            "set at once. Cards with \u201eOwn BPC\u201c are left out."))
+        _auto_cb.setStyleSheet(
+            f"QComboBox{{border:1.5px solid {theme.AMBER}; "
+            f"border-radius:{theme.RAD}; padding:6px 34px 6px 12px; "
+            f"color:{theme.AMBER}; font-weight:700; font-size:15px;}}")
+        _pal1060 = _auto_cb.palette()
+        _pal1060.setColor(_QPal1060.PlaceholderText, QColor(theme.AMBER))
+        _auto_cb.setPalette(_pal1060)
+        from .mw_basis import ohne_mausrad as _om1060
+        _om1060(_auto_cb)
+        _auto_cb.activated.connect(lambda _ix: self._inv_auto_dec_waehlen(_ix))
+        self._bd_inv_alle_btn = _auto_cb            # b-Suite (alter Name)
+        from .mw_basis import listen_tipps as _lt1062b
+        _lt1062b(_auto_cb)
+        from .mw_basis import dropdown_pfeil as _dp1071b
+        _dp1071b(_auto_cb, theme.AMBER)             # als Dropdown erkennbar
+        self._bd_inv_auto_cb = _auto_cb
+        self._auto_wahl_zeigen()                    # gemerkte Auswahl (emm1065)
+        _inv_side_v.addWidget(_auto_cb)
+        # Checkliste (emm1047) laesst "die ganze Gruppe" blinken - jetzt das
+        # eine Dropdown.
+        self._bd_inv_ziel_btns = {"auswahl": _auto_cb}
+        # AUTO-VERTEILEN (emm1055, Nutzer 27.11.2026: "einen Knopf im
+        # invention tab um die kopien sinnvoll zu verteilen"): stellt alle
+        # Regler "Invention jobs at once" auf einmal.
+        _auto_vert = QPushButton(_txt("Auto-distribute invention jobs"))
+        _auto_vert.setIcon(icons.icon("flask"))
+        _auto_vert.setMinimumHeight(34)
+        _auto_vert.setStyleSheet(theme.amber_rahmen_knopf())
+        _auto_vert.setToolTip(_txt(
+            "Sets the slider \u201eInvention jobs at once\u201c of every "
+            "blueprint: the science slots of your characters are shared out, "
+            "the longest invention gets the most parallel jobs, so everything "
+            "is done as early as possible. Only characters with the Inv tick "
+            "in the Run planner count \u2013 tick Inv and Copy there first. "
+            "Changes no quantities and no costs."))
+        _auto_vert.clicked.connect(lambda: self._inv_auto_verteilen())
+        self._bd_inv_auto_btn = _auto_vert          # b-Suite
+        _inv_side_v.addWidget(_auto_vert)
+        # LINKSBUENDIG (emm1056, Nutzer 27.11.2026: "jetzt sind sie alle
+        # mittig und es sieht unsauber aus - mach so dass alle an der selben
+        # Stelle beginnen mit Text"): Symbol und Text aller Auto-Knoepfe
+        # beginnen an derselben Stelle.
+        # (seit emm1060 gibt es nur noch EINEN Knopf - die vier
+        # Auto-Decryptoren sind ein Dropdown, das ohnehin links beginnt.)
+        for _b1056 in (_auto_vert,):
+            _b1056.setStyleSheet(theme.amber_rahmen_knopf()
+                                 + "QPushButton{text-align:left;}")
+        # (emm1361) LISTE "T2 COPIES NEEDED": wie viele T2-Kopien der Plan
+        # am Ende braucht - damit der Ueberschuss gleich aus dem Hangar
+        # kann (Nutzer 11.12.2026).
+        _t2_btn = QPushButton(_txt("T2 copies needed"))
+        _t2_btn.setIcon(icons.icon("blueprint"))
+        # (emm1361, Nachtrag: Nutzer-Bild 11.12.2026 "der button ... kann
+        # unter success chance, und nicht amber fett. Der button ist nicht
+        # so wichtig") - schlichter Knopf, ganz unten in der Seitenleiste.
+        _t2_btn.setToolTip(_txt(
+            "Lists every T2 blueprint copy this plan needs at the end: how many copies and runs, what you own and what is surplus."))
+        _t2_btn.clicked.connect(lambda: self._t2_kopien_fenster())
+        self._bd_t2_kopien_btn = _t2_btn            # b-Suite
+        # ZUSATZKOPIEN FUER DEN BAU (emm1123) - s. mw_helpers
+        # `zusatzkopien_vorschlag`. Vorgabe AUS.
+        _zk_cb = QCheckBox(_txt("Extra T1 copies for building"))
+        _zk_cb.setChecked(bool(self.settings.get("bau_t1_zusatzkopien")))
+        _zk_cb.setToolTip(_txt(
+            "Makes extra copies of the T1 blueprint, so the T1 hull is "
+            "built on several slots at once. Only when it shortens "
+            "the plan."))
+        _zk_cb.toggled.connect(lambda _on: self._zusatz_schalten(_on))
+        self._bd_zusatz_cb = _zk_cb                 # b-Suite
+        _inv_side_v.addWidget(_zk_cb)
+        _zk_lbl = QLabel("")
+        _zk_lbl.setWordWrap(True)
+        _zk_lbl.setStyleSheet(f"color:{theme.MUTED};")
+        self._bd_zusatz_lbl = _zk_lbl
+        _inv_side_v.addWidget(_zk_lbl)
+        _zk_lbl.hide()
         _alle_lbl = QLabel("")
         _alle_lbl.setWordWrap(True)
         _alle_lbl.setStyleSheet(f"color:{theme.GREEN};")
@@ -6877,6 +8723,7 @@ class BauplanFenster:
             _txt("Success chance"), _inv_side_box, expanded=False,
             tip=_txt("Structure for the invention and the character whose skills "
                      "go into the success chance.")))
+        _inv_side_v.addWidget(_t2_btn)              # emm1361: unter "Success chance"
         _inv_side_v.addStretch()
         _inv_row.addWidget(_inv_side)
         _inv_row_w = QWidget(); _inv_row_w.setLayout(_inv_row)
@@ -6981,7 +8828,7 @@ class BauplanFenster:
             pd = plan_dec_ref["decision"]
             return pd.get(comp["type_id"], comp["decision"])
 
-        def add_node(parent, comp, parent_runs, depth=1):
+        def add_node(parent, comp, parent_runs, depth=1, eltern_tid=None):
             # comp["qty"] = Material pro RUN des Eltern-Items (durchgehender
             # Float aus build_tree) → × Runs des Eltern-Items = Bedarf für den
             # GESAMTEN Job. Genau HIER, einmal auf die Summe, wird aufgerundet
@@ -7001,6 +8848,11 @@ class BauplanFenster:
             # zwei verschiedene Zahlen zeigen.
             aq = (industry.material_menge(comp["qty"], parent_runs, 1.0)
                   if aq_raw > 0 else 0.0)
+            # DIE REGEL DES PLANS (emm1202): rundet der Plan je JOB, zeigt
+            # der Baum dieselbe Menge - sonst stand hier mehr als auf der
+            # Einkaufsliste. Ohne Regel bleibt die Zeile darueber.
+            aq = industry.baum_menge(plan_dec_ref.get("regel"), eltern_tid,
+                                     comp["type_id"], parent_runs, aq)
             total = comp["unit_cost"] * aq
             dec = _decision_of(comp)          # Entscheidung aus dem Plan (Quelle)
             if dec == "owned":
@@ -7129,7 +8981,8 @@ class BauplanFenster:
             parent.addChild(it)
             if comp.get("subtree"):
                 for c in comp["subtree"]["components"]:
-                    add_node(it, c, runs, depth + 1)   # die RUNS dieses Items, nicht seine Stückzahl
+                    add_node(it, c, runs, depth + 1,   # die RUNS dieses Items, nicht seine Stückzahl
+                             eltern_tid=comp["type_id"])
 
         plan_ref = {"plan": res.get("plan")}
         self._bd_plan_ref = plan_ref
@@ -7154,9 +9007,41 @@ class BauplanFenster:
             # in jedem vorzeitigen return - siehe _rb_done().
             from PySide6.QtWidgets import QApplication as _QAcur
             _QAcur.setOverrideCursor(Qt.WaitCursor)
+            # WIE OFT UND WIE LANGE? (emm1139) - NUR ZAEHLER UND PROTOKOLL,
+            # kein Verhalten. Gemessen am 29.11.2026 ("All 4 Mainfaction
+            # Ships"): das Oeffnen dauert 37,9 s, weil diese Funktion nach
+            # jedem Hintergrund-Abruf noch einmal ganz laeuft (je ~7 s), und
+            # die zwei 5-Minuten-Takte rufen sie danach immer wieder. Bevor
+            # daran etwas umgebaut wird, zaehlt sie sich selbst.
+            import time as _t1139
+            _z1139 = _t1139.monotonic()
+            self._bd_rebuild_zaehler = int(
+                getattr(self, "_bd_rebuild_zaehler", 0) or 0) + 1
+            _n1139 = self._bd_rebuild_zaehler
+            self._bd_baum_s = None        # emm1145: Baum-Zeit dieses Laufs
+            # WER HAT GERUFEN? (emm1206) - nur Protokoll. Im Lauf vom
+            # 03.12.2026 standen nach Auto build plan fuenf gleiche
+            # Neuberechnungen im Protokoll, ohne dass man sah, woher.
+            try:
+                import sys as _sys1206
+                _fr1206 = _sys1206._getframe(1)
+                _ruf1206 = _fr1206.f_code.co_name
+                if _fr1206.f_back is not None:
+                    _ruf1206 += " < " + _fr1206.f_back.f_code.co_name
+            except Exception:
+                _ruf1206 = "?"
 
             def _rb_done(_v=None):
                 _QAcur.restoreOverrideCursor()
+                try:
+                    _bs1145 = getattr(self, "_bd_baum_s", None)
+                    self._log_step("plan rebuild #%d: %.1fs%s by %s"
+                                   % (_n1139, _t1139.monotonic() - _z1139,
+                                      (" (tree %.1fs)" % _bs1145)
+                                      if _bs1145 is not None else "",
+                                      _ruf1206))
+                except Exception:
+                    pass
                 return _v
             # T1-ME/TE nachziehen, sobald die Blaupausen da sind (emm453).
             try:
@@ -7231,6 +9116,7 @@ class BauplanFenster:
             # "statt": kein Item verliert seine bisherige Bepreisung).
             # Bestand bleibt ohne Fracht bewertet (stock_price_fn), wie
             # beim globalen Aufschlag auch.
+            _mh_pfn_args = None        # emm1217: fuer den Mengen-Preis
             _mh_books = self._bd_multihub_books()
             if self._bd_buy_hub_locs() and _mh_books:
                 try:
@@ -7241,9 +9127,9 @@ class BauplanFenster:
                     _fvols_mh = {}
                 _mh_fracht = dict(getattr(self, "_bd_buy_hub_fracht", None)
                                   or {})
-                _pfn = industry.multihub_pfn(
-                    _pfn, _mh_books, _mh_fracht, _fvols_mh,
-                    mit_fracht=bool(transport_ref.get("in_decision")))
+                _mh_pfn_args = (_pfn, _mh_books, _mh_fracht, _fvols_mh,
+                                bool(transport_ref.get("in_decision")))
+                _pfn = industry.multihub_pfn(*_mh_pfn_args)
                 self._bd_opts["stock_price_fn"] = self._bd_pricemap.get
                 # In den Plan-Fingerabdruck (unten) gehoert der Preisstand -
                 # sonst ueberlebt der Plan-Cache einen frischen Hub-Scan
@@ -7356,6 +9242,33 @@ class BauplanFenster:
                 int(_t) for _t, _js in
                 (getattr(self, "_bd_active_jobs_map", None) or {}).items()
                 if _js and int(_t) not in _ja_umst721}
+            # MENGENREGEL: JE JOB + RESERVE (emm1189, Nutzer 02.12.2026:
+            # "ich haette es gerne immer gerundet"). Bei JEDEM Neuaufbau
+            # frisch aus Slots und Blaupausen-Bestand - und VOR dem
+            # Fingerabdruck, damit ein geaenderter Slot den Plan neu rechnet.
+            _jj1189 = self._je_job_standard(self._bd_recipes)
+            if _jj1189:
+                self._bd_opts["je_job"] = _jj1189
+            else:
+                self._bd_opts.pop("je_job", None)
+            # (emm1198) BESTAND ALS BEZAHLT - vor dem Fingerabdruck, damit
+            # der Haken den Plan neu rechnet.
+            self._bd_opts["stock_at_market"] = not self._bestand_bezahlt()
+            # (emm1346, Befund der unabhaengigen Gegenpruefung) SKILL-FAKTOR
+            # UND EIGENE KOPIEN FRISCH IN DIE OPTIONEN. Beide wurden nur
+            # beim OEFFNEN gesetzt: wer danach einen Inv-Haken aenderte
+            # oder seine Kopien per ESI lud, bekam eine Invention-Karte
+            # mit dem neuen Stand und eine Einkaufsliste mit dem alten -
+            # zu wenig Datacores. Der Fingerabdruck unten sieht die
+            # Aenderung und rechnet neu. Eingefroren: der Schnappschuss
+            # gilt, nichts wird angefasst.
+            if not (getattr(self, "_bd_frozen", None)
+                    or {}).get("plan_snapshot"):
+                try:
+                    self._inv_opts_auffrischen()
+                except Exception as _e1346:
+                    self._log_exception("Invention: refresh options",
+                                        str(_e1346))
             _plan_fp = (int(type_id), int(qty),
                         repr(sorted((str(k), repr(v))
                                     for k, v in self._bd_opts.items())))
@@ -7376,12 +9289,51 @@ class BauplanFenster:
                 plan = _frozen_plan
             elif _cached and _cached[0] == _plan_fp and _cached[1] is not None:
                 plan = _cached[1]
+                # (emm1217) derselbe Mengen-Preis, mit dem dieser Plan
+                # gerechnet wurde - Baum und Reiter sehen dieselbe Funktion.
+                if (_mh_pfn_args is not None and len(_cached) > 2
+                        and _cached[2]):
+                    _pfn = industry.multihub_pfn(*_mh_pfn_args,
+                                                 mengen=_cached[2])
+                    self._bd_rechen_eingang["pfn"] = _pfn
             else:
+                _mh_mengen = None
+                _plan_ok1217 = True
                 try:
                     plan = industry.production_plan(type_id, qty, _pfn,
                                                     self._bd_recipes, self._bd_opts)
                 except Exception:
                     plan = plan_ref["plan"]
+                    _plan_ok1217 = False
+                # MULTI-HUB: ZWEITER LAUF MIT DEM PREIS FUER DIE GANZE MENGE
+                # (emm1217). Der erste Lauf kennt je Material nur den
+                # guenstigsten Einstieg der Leiter - eine Order ueber 82
+                # Stueck bestimmte den Preis fuer 31'800. Aus seinen Mengen
+                # (vor und nach dem Reprocessing) entsteht der
+                # Durchschnittspreis je Material; damit wird neu geplant.
+                # Scheitert der zweite Lauf, bleibt der erste stehen.
+                if _plan_ok1217 and _mh_pfn_args is not None:
+                    try:
+                        _vor1217 = dict((plan or {}).get("buy") or {})
+                        _nach1217 = {}
+                        if self._bd_opts.get("reprocess"):
+                            _nach1217 = dict((self._reprocess_anwenden(
+                                plan, _pfn, names, self._bd_opts["reprocess"],
+                                kredit_pfn=self._bd_pricemap.get)
+                                or {}).get("buy") or {})
+                        _mh_mengen = industry.multihub_mengen(_vor1217,
+                                                              _nach1217)
+                        _pfn_m1217 = industry.multihub_pfn(
+                            *_mh_pfn_args, mengen=_mh_mengen)
+                        plan = industry.production_plan(
+                            type_id, qty, _pfn_m1217, self._bd_recipes,
+                            self._bd_opts)
+                        _pfn = _pfn_m1217
+                        self._bd_rechen_eingang["pfn"] = _pfn
+                    except Exception as _e1217:
+                        self._log_exception("Multi-Hub: Mengen-Preis",
+                                            str(_e1217))
+                        _mh_mengen = None
                 # REPROCESSING (Weg B) mit DERSELBEN Preisfunktion wie der
                 # Plan - mit Frachtaufschlag, wenn er mitentscheidet: genau
                 # dort zahlt sich das kleine Volumen des Erzes aus.
@@ -7393,7 +9345,7 @@ class BauplanFenster:
                     # steckt die Fracht drin, soll die Zeile das sagen.
                     if isinstance(plan.get("reprocess"), dict):
                         plan["reprocess"]["mit_fracht"] = bool(_fr_rate > 0)
-                self._bd_plan_cache = (_plan_fp, plan)
+                self._bd_plan_cache = (_plan_fp, plan, _mh_mengen)
             # Messwerkzeug vergleiche_mb.bat (emm437): nur mit
             # EMM_MB_VERGLEICH=1, sonst ohne Wirkung. Seit emm449 auch fuer
             # eingefrorene/gemerkte Plaene (der Vergleich rechnet selbst).
@@ -7771,6 +9723,7 @@ class BauplanFenster:
             # Entscheidungen aus dem Plan an die Rezept-Struktur weiterreichen
             # (production_plan ist die Quelle, der Baum zeigt sie nur an).
             plan_dec_ref["decision"] = (plan or {}).get("decision", {}) or {}
+            plan_dec_ref["regel"] = (plan or {}).get("mengen_regel")   # emm1202
             total = plan["total_cost"] if plan else tree_ref["tree"]["per_unit"] * qty
             # BESTAND ZU ERSATZKOSTEN (Nutzer-Entscheid: er betreibt die
             # Reaktionskette weiter). Bewertet wird mit
@@ -7936,6 +9889,7 @@ class BauplanFenster:
             _mv961 = float(self.settings.get("bau_transport_min_vol", 0) or 0)
             _mp961 = float(self.settings.get("bau_transport_min_flat", 0) or 0)
             _gl961 = float(transport_ref.get("rate", 0) or 0)
+            _cap1146 = float(transport_ref.get("cap", 0) or 0)   # emm1146
             _mh_an961 = bool(_mh_books_fr and self._bd_buy_hub_locs())
             _rt961 = getattr(self, "_bd_buy_hub_fracht", None) or {}
             self._bd_fr_min_anteile = {}
@@ -7947,18 +9901,27 @@ class BauplanFenster:
                                  else float(_rt961.get(_h961, 0) or 0))
                         if _r961 <= 0:
                             continue          # keine Fracht -> keine Pauschale
-                        _z961 = industry.fracht_mindest(
-                            _v961, _k961, _mv961, _mp961)
+                        # (emm1146) JE FUHRE, nicht nur fuer die ganze
+                        # Lieferung dieses Hubs.
+                        _z961 = industry.fracht_fuhren(
+                            _v961, _r961, _cap1146, _mv961, _mp961)["zuschlag"]
                         if _z961 > 0:
                             self._bd_fr_min_anteile[_h961] = _z961
                 elif _gl961 > 0:
-                    _z961 = industry.fracht_mindest(
-                        _fr_vol, _gl961 * _fr_vol, _mv961, _mp961)
+                    _z961 = industry.fracht_fuhren(
+                        _fr_vol, _gl961, _cap1146, _mv961, _mp961)["zuschlag"]
                     if _z961 > 0:
                         self._bd_fr_min_anteile["_scanhub"] = _z961
             _fr_min = float(sum(self._bd_fr_min_anteile.values()))
             tinfo["cost_min"] = _fr_min
             tinfo["cost"] = float(tinfo.get("cost") or 0) + _fr_min
+            # MESSDATEI zum Multi-Hub-Einkauf (emm1213) - nur Protokoll,
+            # rechnet nichts (wie planer_diagnose.txt).
+            try:
+                self._multihub_diagnose_schreiben(
+                    plan, buy_surplus, vols, _pfn, tinfo, names)
+            except Exception as _e1213:
+                self._log_exception("Multi-hub diagnose", str(_e1213))
             # WELCHE HUBS LOHNEN SICH NICHT? (emm961, zweiter Teil): die Wahl
             # rechnet ueber ALLE gescannten Buecher. Aendert sie sich, wird
             # sie gemerkt und der Plan GENAU EINMAL neu gerechnet (die
@@ -7970,7 +9933,8 @@ class BauplanFenster:
                 try:
                     _neu961 = industry.multihub_pauschal_wahl(
                         self._bd_multihub_books(alle=True), buy_surplus,
-                        vols, _rt961, _mv961, _mp961)
+                        vols, _rt961, _mv961, _mp961,
+                        cap=_cap1146)
                 except Exception as _e961:
                     self._log_exception("Fracht-Pauschale: Hub-Wahl", str(_e961))
                     _neu961 = set(getattr(self, "_bd_mh_pauschal_aus", None) or ())
@@ -7985,12 +9949,44 @@ class BauplanFenster:
                         self._bd_plan_cache = None
                         self._plan_kosten_nachfuehren(
                             mh_pauschal_aus=sorted(_neu961))
-                        QTimer.singleShot(0, lambda: (
-                            rebuild() if getattr(self, "_bd_dialog", None) is dlg
-                            else None))
+                        # NUR WENN SEITHER NICHTS NEU GERECHNET HAT (emm1218).
+                        # GEMESSEN (Schrittprotokoll 03.12.2026, 16:34): nach
+                        # "Auto build plan" liefen vier gleiche
+                        # Neuberechnungen "by <lambda>" hintereinander (47 s,
+                        # viermal dieselbe Summe). Der Lauf rechnet selbst
+                        # immer wieder neu, ohne die Ereignisschleife zu
+                        # drehen - jeder Wechsel der Hub-Wahl legte einen
+                        # weiteren Nachlauf in die Warteschlange, obwohl der
+                        # naechste Lauf die neue Wahl laengst benutzt hatte.
+                        _nr1218 = int(getattr(self, "_bd_rebuild_zaehler", 0)
+                                      or 0)
+
+                        def _nachlauf1218():
+                            if getattr(self, "_bd_dialog", None) is not dlg:
+                                return
+                            if int(getattr(self, "_bd_rebuild_zaehler", 0)
+                                   or 0) != _nr1218:
+                                return        # schon neu gerechnet
+                            rebuild()
+                        QTimer.singleShot(0, _nachlauf1218)
                 else:
                     self._bd_mh_pauschal_nachlauf = False
             _lctx = self._bd_ladder_ctx(qty)
+            # (emm1217) GESCANNTE HUB-BUECHER SCHLAGEN DEN ALTEN ABRUF: mit
+            # Buechern der aktiven Kauf-Hubs kommt das Material IMMER aus
+            # ihnen (dieselbe Aufteilung wie Karte und Fracht) - auch ohne
+            # "Recalculate". Posten ohne Buch laufen wie bisher ueber die
+            # Buecher des letzten Abrufs bzw. den Flachpreis.
+            _mh_kosten = None
+            try:
+                _mh_kosten = self._bd_mh_material_kosten(
+                    (plan or {}).get("buy") or {}, vols)
+            except Exception as _e1217b:
+                self._log_exception("Multi-Hub: Material aus den Buechern",
+                                    str(_e1217b))
+            if _mh_kosten is not None and _lctx is None:
+                _lctx = {"ladder": {"qty": int(qty or 0)}, "obs": {},
+                         "qty": int(qty or 0), "same_qty": True}
             ladder = (_lctx or {}).get("ladder")
             ladder_active = _lctx is not None
             ladder_shorts = []
@@ -8011,6 +10007,8 @@ class BauplanFenster:
                 # dass "Beste Wahl" nicht den wirklich profitabelsten Decryptor
                 # traf, weil die Kopfzeile dessen Materialersparnis ignorierte.
                 _obs = _lctx["obs"]
+                if _mh_kosten is not None and _obs is None:
+                    _obs = {}
                 if _obs is not None:
                     # Warnungen MIT der Summe holen: sie gelten fuer die
                     # gerade angezeigte Menge, nicht fuer die des Abrufs.
@@ -8020,10 +10018,15 @@ class BauplanFenster:
                     _avg_map = ((getattr(self, "_bd_opts", None) or {})
                                 .get("average_prices") or {})
                     _ldet = industry.ladder_detail_for_buy(
-                        (plan or {}).get("buy") or {}, _obs,
+                        (_mh_kosten["ohne_buch"] if _mh_kosten is not None
+                         else (plan or {}).get("buy") or {}), _obs,
                         self._bd_pricemap.get, _avg_map.get)
                     mat_ladder = _ldet["mat_cost"]
                     ladder_shorts = _ldet["short_materials"]
+                    if _mh_kosten is not None:
+                        mat_ladder += _mh_kosten["mat_cost"]
+                        ladder_shorts = (list(ladder_shorts or [])
+                                         + list(_mh_kosten["short_materials"]))
                     ladder_no_book = _ldet["no_book"]
                     ladder_avg = _ldet.get("avg_priced") or []
                     ladder_unpriced = _ldet.get("unpriced") or []
@@ -8034,6 +10037,11 @@ class BauplanFenster:
                 # mit" gehoert der Frachtanteil dazu, sonst fehlt er in
                 # Gesamtkosten und Gewinn (Material-Zeile zieht ihn unten ab).
                 if _fr_rate > 0:
+                    mat_ladder += _fr_in_mat
+                elif _mh_kosten is not None and _fr_in_mat > 0:
+                    # (emm1217) hub-eigener Frachtsatz OHNE globalen Satz:
+                    # auch er steckt bei "Fracht entscheidet mit" im
+                    # Material (Landepreise) - die Buecher sind roh.
                     mat_ladder += _fr_in_mat
                 # FUER DEN MATERIALIEN-TAB (Nutzer 18.09.2026: "was passiert,
                 # wenn in Jita etwas ausverkauft ist?"): die Knappheit stand
@@ -8059,6 +10067,64 @@ class BauplanFenster:
                 total -= float(((plan or {}).get("reprocess") or {}).get(
                     "ruecklaeufer_wert") or 0.0)
                 per = total / qty if qty else total
+            # SELBSTPRUEFUNG (emm1222) - nur Protokoll, rechnet nichts um:
+            # gehen die Gesamtkosten in ihren Teilen auf, und passt das
+            # Material des Plans zu den Buechern der Kauf-Hubs?
+            if plan and _frozen_plan is None:
+                try:
+                    self._bd_selbstpruefung_geld(
+                        plan, total,
+                        (mat_ladder if ladder_active else None),
+                        stock_cost, _mh_kosten is not None)
+                except Exception as _e1222:
+                    self._log_exception("Self-check: totals", str(_e1222))
+            # BUY-ORDER-ANSICHT (emm1258) - NUR ANSICHT der drei Karten
+            # Build cost / Total profit / Margin. Das Material der
+            # Einkaufsliste (`plan["buy"]`) wird zu Buy-Order-Preisen
+            # bewertet (`buy_order_material`); Job, Invention, Bestand,
+            # Ruecklaeufer und Fracht bleiben, wie sie sind - dieselbe
+            # Summenformel wie der Orderbuch-Zweig oben. Bauen-oder-kaufen,
+            # Einkaufsliste, Speichern, Einfrieren und die Sell list rechnen
+            # weiter mit Sell-Preisen; die Selbstpruefung darueber hat die
+            # Sell-Summe geprueft. Eingefrorener Plan: der Einkauf steht
+            # fest, die Ansicht bleibt aus.
+            self._bd_bo_info = None
+            if _frozen_plan is not None:
+                self._bd_buy_ansicht = False
+            elif getattr(self, "_bd_buy_ansicht", False) and plan:
+                try:
+                    _bo1258 = self._bd_buy_ansicht_material(plan)
+                except Exception as _e1258:
+                    _bo1258 = None
+                    self._log_exception("Build plan: buy order view",
+                                        str(_e1258))
+                if _bo1258 is not None:
+                    _mat_bo1258 = float(_bo1258["mat"])
+                    if _fr_rate > 0 or (_mh_kosten is not None
+                                        and _fr_in_mat > 0):
+                        _mat_bo1258 += _fr_in_mat
+                    _bo1258["total_sell"] = total
+                    total = (_mat_bo1258
+                             + float(plan.get("job_cost", 0.0) or 0.0)
+                             + float(plan.get("inv_cost", 0.0) or 0.0)
+                             + stock_cost
+                             - float((plan.get("reprocess") or {}).get(
+                                 "ruecklaeufer_wert") or 0.0))
+                    per = total / qty if qty else total
+                    _bo1258["total"] = total
+                    self._bd_bo_info = _bo1258
+            self._bd_buy_pille_stil(_frozen_plan is not None)
+            # (emm1272, zweite Durchsicht) DIE BUY-ANSICHT IST NUR ANZEIGE
+            # (Regel 7): sie ueberschreibt `total` fuer die Karte. Alles, was
+            # danach RECHNET oder GEMERKT wird (Tiefenvergleich, Ziel-Preis,
+            # der im Plan gemerkte Fenster-Stand), nimmt weiter die Kosten
+            # zu Sell-Preisen.
+            _bo_i1272 = (getattr(self, "_bd_bo_info", None)
+                         if getattr(self, "_bd_buy_ansicht", False) else None)
+            _total_fest1272 = (float(_bo_i1272["total_sell"])
+                               if (_bo_i1272 and _bo_i1272.get("total") == total
+                                   and _bo_i1272.get("total_sell") is not None)
+                               else total)
             # Aufklapp-Zustand merken, damit er bei Mengen-Änderung erhalten bleibt
             _was_exp = set()
 
@@ -8071,6 +10137,7 @@ class BauplanFenster:
             for i in range(tw.topLevelItemCount()):
                 _collect_exp(tw.topLevelItem(i))
             # --- Rezept-Baum (Struktur, pro Stück) ---
+            _zb1145 = _t1139.monotonic()      # emm1145: Baum-Zeit messen
             tw.blockSignals(True)
             tw.clear()
             _tree = tree_ref["tree"]
@@ -8174,7 +10241,7 @@ class BauplanFenster:
                     _hdr.setFlags(_hdr.flags() & ~Qt.ItemIsUserCheckable)
                     _hdr.setToolTip(0, _txt("Category: ") + self._kategorie_anzeige(_lbl))
                     _headers[_rank] = _hdr
-                add_node(_hdr, c, rr)
+                add_node(_hdr, c, rr, eltern_tid=type_id)
                 _it = _hdr.child(_hdr.childCount() - 1)
                 _it.setToolTip(0, (_it.toolTip(0) + "\n" if _it.toolTip(0)
                                    else "") + _txt("Category: ") + self._kategorie_anzeige(_lbl))
@@ -8267,6 +10334,7 @@ class BauplanFenster:
                 _cmap_bc = {c["character_id"]: (c.get("character_name") or str(c["character_id"]))
                            for c in store.list_characters()}
                 for _cid in (set(self.settings.get("bau_build_chars", []) or []) |
+                            set(self.settings.get("bau_end_chars", []) or []) |
                             set(self.settings.get("bau_reaction_chars", []) or [])):
                     _relevant_chars.add(_cmap_bc.get(_cid, str(_cid)))
                 for _jb in _live_jobs:
@@ -8325,6 +10393,7 @@ class BauplanFenster:
                 for i in range(tw.topLevelItemCount()):
                     _apply_exp(tw.topLevelItem(i))
             tw.blockSignals(False)
+            self._bd_baum_s = _t1139.monotonic() - _zb1145
             # --- Bau-Reihenfolge (von unten nach oben) ---
             # --- Bau-Reihenfolge, kategorisiert (Jobs to Run) ---
             from collections import defaultdict as _dd
@@ -8547,6 +10616,15 @@ class BauplanFenster:
             # nicht mit ihr verschwinden.
             self._bd_transport = dict(tinfo)
             transport_cost = tinfo["cost"]
+            # RUECKFRACHT DER ENDPRODUKTE (emm1146): gepacktes Volumen der
+            # GEBAUTEN Enden, in Fuhren, Minimum je Fuhre. Sie gehoert in
+            # dieselbe Summe wie die Hinfahrt - und zwar HIER, bevor die
+            # Summe fuer die Plan-Karten gemerkt wird (`own_trip_cost`),
+            # sonst zeigte die Karte mehr Gewinn als das Fenster.
+            self._bd_fracht_end = self._bd_fracht_endprodukte(
+                plan, type_id, qty)
+            transport_cost = (float(transport_cost or 0.0)
+                              + float(self._bd_fracht_end.get("kosten") or 0.0))
             # emm759: die Own-Trip-Summe landet im gespeicherten Plan
             # (gleicher Weg wie die Kosten-Felder, emm757). Die Karten-
             # Schaetzung ("My build plans") kann das Einkaufsvolumen nicht
@@ -8653,11 +10731,12 @@ class BauplanFenster:
             # "damit ich in 1-2 Wochen wei\u00df, zu welchem Preis ich verkaufen
             # muss").
             try:
-                self._note_depth_cost(total / max(1, int(qty or 1)))
+                self._note_depth_cost(
+                    _total_fest1272 / max(1, int(qty or 1)))
             except Exception:
                 pass
             _rec = self._recommended_sell_price(
-                total, qty, tax, broker, market_sell=_sell_eff,
+                _total_fest1272, qty, tax, broker, market_sell=_sell_eff,
                 transport_cost=transport_cost, extra_cost=extra_cost)
             if _rec:
                 # Nutzer-Vorgabe: die Karte zeigt den MINDESTPREIS (Break-even),
@@ -8777,7 +10856,10 @@ class BauplanFenster:
                                                                 # für Contract-Verkauf/Tausch,
                                                                 # wo der Markt umgangen wird.
                 total_all = total + transport_cost + extra_cost
-                marge = (prof / total_all * 100.0) if total_all else 0.0
+                from .mw_helpers import plan_marge_pct as _pmp1090
+                marge = _pmp1090(prof, total_all) if total_all else 0.0
+                if marge is None:
+                    marge = 0.0
                 self._bd_marge_stand = marge     # fuer den Multiplan-Vorschlag
                 # GEGENRECHNUNG (emm349, Nutzer: "wie damals die doppelt
                 # gezaehlten Frachtkosten"): die Bausteine der grossen Zahl
@@ -8786,6 +10868,31 @@ class BauplanFenster:
                     "gross": gross, "fees": fees, "satz": tax + broker,
                     "total": total, "transport": transport_cost,
                     "extra": extra_cost, "profit": prof}
+                # (emm1158) ... und im Plan merken: die Karte zeigt sie.
+                self._bd_fenster_stand_merken(
+                    (prof - (_total_fest1272 - total)
+                     if prof is not None else prof),
+                    _total_fest1272, gross, fees, extra_cost, transport_cost,
+                    plan=plan)
+                # MESSZEILE (emm1154) - nur Protokoll, Gegenstueck zu
+                # "plan card:" aus der Karten-Schaetzung.
+                try:
+                    self._log_step(
+                        "plan window: total %.0f mat %.0f job %.0f inv %.0f "
+                        "stock %.0f | net sell %.0f extra %.0f transport %.0f "
+                        "| frozen=%s | freight in mat %.0f ladder=%s"
+                        % (float(total or 0),
+                           float(plan.get("mat_cost") or 0),
+                           float(plan.get("job_cost") or 0),
+                           float(plan.get("inv_cost") or 0),
+                           float(plan.get("stock_cost") or 0),
+                           float(gross or 0) - float(fees or 0),
+                           float(extra_cost or 0),
+                           float(transport_cost or 0),
+                           bool(getattr(self, "_bd_frozen", None)),
+                           float(_fr_in_mat or 0), bool(ladder_active)))
+                except Exception:
+                    pass
                 # GEWINN JE ENDPRODUKT ERST HIER (Nutzer-Befund 20.09.2026:
                 # "im Profit wirkt es falsch, es muesste mehr Profit sein").
                 # Die Karte "Endprodukte" wird weiter oben gefuellt - da sind
@@ -8803,8 +10910,12 @@ class BauplanFenster:
                     try:
                         self._multi_gewinn_nachziehen(
                             satz=(tax + broker),
-                            fracht=float(transport_cost or 0.0),
+                            fracht=(float(transport_cost or 0.0)
+                                    - self._bd_fracht_end_kosten()),
                             extra=float(extra_cost or 0.0),
+                            fracht_ende=dict((getattr(
+                                self, "_bd_fracht_end", None)
+                                or {}).get("je_ende") or {}),
                             gesamt=float(total or 0.0))
                     except Exception as _mge:
                         self._log_exception("Multi-Bauplan: Gewinn je Ende",
@@ -9007,6 +11118,9 @@ class BauplanFenster:
                     _neben.append((_txt("Freight service"), _fracht_dienst))
                 if _eigene_fahrt:
                     _neben.append((_txt("Own haul"), _eigene_fahrt))
+                if self._bd_fracht_end_kosten():          # emm1146
+                    _neben.append((_txt("Freight end products"),
+                                   self._bd_fracht_end_kosten()))
                 if extra_cost:
                     _neben.append((_txt("Extra costs"), extra_cost))
                 if _neben:
@@ -9132,6 +11246,9 @@ class BauplanFenster:
                         "No breakdown available – the plan was calculated without "
                           "ESI adjusted prices (flat rate instead of the EIV "
                           "formula)."))
+                # emm1233: Besitzer-Steuer als Summe und je Struktur.
+                self._bd_steuer_zeilen(plan)
+                self._bd_ueberschuss_messen(plan)     # emm1242, nur Messzeile
                 # de_scan4: aus - interner SCHLUESSEL (Kategorie/Stufe/Dict), Anzeige uebersetzt woanders
                 _detail_val_lbls["= Baukosten gesamt"].setText(
                 # de_scan4: an
@@ -9388,6 +11505,11 @@ class BauplanFenster:
                     if _w_fr is not None:
                         _w_fr.setToolTip(_fr_tip)
                 _pset("\u2212 Mindestfracht", _fr_min, True, theme.RED)
+                _fe_k = "\u2212 Fracht Endprodukte"     # interner Dict-Schluessel
+                _pset(_fe_k, self._bd_fracht_end_kosten(), True, theme.RED)
+                for _w_fe in (_profit_caps.get(_fe_k), _pf.get(_fe_k)):
+                    if _w_fe is not None:
+                        _w_fe.setToolTip(self._bd_fracht_end_tip())
                 _pset("\u2212 Eigene Fahrt", _eigene_fahrt, True, theme.RED)
                 _pset("\u2212 Zusatzkosten", extra_cost, True, theme.RED)
                 # `prof` kann None sein (kein Verkaufspreis, s. oben) -
@@ -9488,6 +11610,30 @@ class BauplanFenster:
             # --- Transport-Zeile (Volumen / Fahrten / Warnung) ---
             if tinfo["volume"] > 0:
                 nfahrt = tinfo["trips"]
+                # FAHRTEN JE HUB (emm1134): liefern mehrere Kauf-Hubs, zaehlt
+                # jede Fuhre je Hub - NUR ANZEIGE, die Transportkosten
+                # (`tinfo`) rechnen unveraendert.
+                _jehub1134 = ""
+                try:
+                    _bk1134 = (self._bd_multihub_books()
+                               if self._bd_buy_hub_locs() else {})
+                    if _bk1134 and tinfo["capacity"] > 0:
+                        from .mw_helpers import fahrten_je_hub
+                        _fh1134 = fahrten_je_hub(
+                            buy_surplus, vols, _bk1134,
+                            getattr(self, "_bd_buy_hub_fracht", None) or {},
+                            tinfo["capacity"])
+                        if len(_fh1134) > 1:
+                            _nm1134 = {_k: (_l.get("label") or _k) for _k, _l
+                                       in self._bd_buy_hub_locs()}
+                            _nm1134[""] = _txt("scanned hub")
+                            nfahrt = sum(_n for _m, _n in _fh1134.values())
+                            _jehub1134 = " \u00b7 ".join(
+                                f"{_nm1134.get(_h, _h)} {_fh1134[_h][1]}"
+                                for _h in sorted(_fh1134, key=str))
+                except Exception as _e1134:
+                    self._log_exception("Fahrten je Hub", str(_e1134))
+                self._bd_fahrten_je_hub = _jehub1134        # b-Suite
                 vol_txt = (f'{tinfo["volume"]:,.0f}'.replace(",", "'") + " m\u00b3")
                 base = (icons.html("package")
                         + f' <span style="color:{theme.MUTED};">'
@@ -9527,7 +11673,9 @@ class BauplanFenster:
                     base += (f'  \u00b7  <span style="color:{theme.MUTED};">'
                              + _txt("{n} trip(s) \u00e0 ").format(n=nfahrt)
                              + f'{tinfo["capacity"]:,.0f}'.replace(",", "'")
-                             + " m\u00b3</span>")
+                             + " m\u00b3"
+                             + (" (" + _jehub1134 + ")" if _jehub1134 else "")
+                             + "</span>")
                 if tinfo["missing_volume"]:
                     base += (f'  \u00b7  <span style="color:{theme.MUTED};">'
                             + _txt("{n} material(s) without volume data in the SDE "
@@ -9540,6 +11688,7 @@ class BauplanFenster:
                 # der Frachtraum ueberschritten ist, bleibt sie sichtbar.
                 st_transport.setVisible(bool(tinfo.get("over_capacity"))
                                         or bool(_unpkg_ships))
+                st_fracht_btn.setVisible(bool(tinfo.get("over_capacity")))
                 # _unpkg_ships kommt schon von oben (nach ESI-Korrekturversuch) -
                 # enthält jetzt nur noch Schiffe, die AUCH per ESI nicht aufgelöst
                 # werden konnten (z.B. Netzwerkfehler).
@@ -9552,19 +11701,22 @@ class BauplanFenster:
                                            "the SDE \u2013 AS-FIT size used (far too "
                                            "large)!").format(n=len(_unpkg_ships)))
                 if warn_lines:
-                    base += '<br>' + '<br>'.join(
-                        f'<span style="color:{theme.AMBER}; font-weight:800; '
-                        f'font-size:15px;">{w}</span>' for w in warn_lines)
+                    # EINE ZEILE, NORMALE GROESSE (emm1144, Nutzer: "Die Trip
+                    # Warnung darf gerne kleiner sein"): vorher eigene Zeile
+                    # in 15 px unter dem Volumen, 8 px Polster.
+                    from .mw_helpers import transport_zeile
+                    base = transport_zeile(base, warn_lines, theme.AMBER)
                     st_transport.setStyleSheet(
                         f"font-size:13px; background:{theme.toenung(theme.AMBER, 0.14)}; "
                         f"border:1px solid {theme.toenung(theme.AMBER, 0.5)}; border-radius:{theme.RAD}; "
-                        "padding:8px 10px;")
+                        "padding:3px 10px;")
                 else:
                     st_transport.setStyleSheet("font-size:13px;")
                 st_transport.setText(base)
             else:
                 st_transport.setStyleSheet("font-size:13px;")
                 st_transport.setText("")
+                st_fracht_btn.setVisible(False)
             # Welche Struktur baut was (Auto-Wahl bzw. zugewiesen)?
             su = getattr(self, "_bd_struct_used", {}) or {}
             parts = []
@@ -9612,6 +11764,13 @@ class BauplanFenster:
                 own_bpc_widgets=None if _me_te_in_header else (
                     me_spin, te_spin, own_bpc_cb,
                     own_bpc_runs_lbl, own_bpc_runs_spin))
+            # (emm1181) eingefroren: der Reiter ist nur noch Anzeige.
+            self._bd_inv_gesperrt_n = self._inv_sperre_setzen(inv_cards_v)
+            # (emm1182) der Neuaufbau gibt ME/TE je nach Invention wieder
+            # frei - im eingefrorenen Plan gleich wieder zu.
+            _kf1182 = getattr(self, "_bd_kopf_frost", None)
+            if _kf1182 is not None:
+                _kf1182()
             # Zum Schluss alle Tooltips umbrechen lassen - in diesem Durchlauf
             # sind viele neu gesetzt worden (KPI-Karten, Tabellen, Baum), und
             # reiner Text ohne Umbruch zieht sich sonst \u00fcber die ganze
@@ -9620,8 +11779,17 @@ class BauplanFenster:
                 self._wrap_tooltips(dlg)
             except Exception:
                 pass
+            # (emm1230) Copying/Invention mit den Angaben DIESES Laufs: der
+            # Invention-Reiter oben hat das Neuzeichnen nur bestellt.
+            try:
+                self._science_jetzt()
+            except Exception as _e1230:
+                self._log_exception("Run planner: science refresh", str(_e1230))
             _rb_done()   # Sanduhr wieder weg - siehe Kopf der Funktion
         self._bd_full_rebuild = rebuild   # externer Trigger, z.B. Decryptor-Dropdown
+        self._bd_rebuild_zaehler = 0      # emm1139: zaehlt je Fenster neu
+        self._bd_rebuild_schuld = False   # emm1143
+        self._bd_stock_busy_seit = None   # emm1149: neues Fenster, kein Abruf
         rebuild()
         # ICONS NACHLADEN (Oeffnungszeit, gemessen ~62 % der Aufbauzeit): der
         # Aufbau oben hat alle fehlenden Icons nur VORGEMERKT statt sie einzeln
@@ -9752,6 +11920,7 @@ class BauplanFenster:
                             active_by_product.setdefault(pid, []).append(
                                 {"char": ch.get("character_name", "?"),
                                  "runs": j.get("runs"), "end_date": j.get("end_date"),
+                                 "licensed_runs": j.get("licensed_runs"),   # emm1168
                                  "status": _st,
                                  # fuer die Zuordnung BEIM START (28.09.2026)
                                  "job_id": j.get("job_id"),
@@ -9831,6 +12000,7 @@ class BauplanFenster:
                         active_by_product.setdefault(pid, []).append(
                             {"char": _cn or _txt("Corp"),
                              "runs": j.get("runs"), "end_date": j.get("end_date"),
+                             "licensed_runs": j.get("licensed_runs"),   # emm1168
                              "status": _st,
                              "job_id": j.get("job_id"),
                              "start_date": j.get("start_date"),
@@ -9927,11 +12097,16 @@ class BauplanFenster:
                 # der Fortschritt zaehlt je ITEM, nicht je Haendepaar (wer den
                 # Job gefahren hat, ist fuer "ist die Stufe durch?" egal).
                 delivered_jobs = []
-                for _jl in jobs_by_char.values():
+                for _ck1264, _jl in jobs_by_char.items():
                     for _j in _jl:
                         if _j.get("status") != "delivered":
                             continue
                         delivered_jobs.append({
+                            # WER den Job gefahren hat (emm1264) - der Run
+                            # planner zaehlt gelieferte Science-Jobs je
+                            # Charakter der Zeile. Corp-Jobs tragen den
+                            # Installer, Charakter-Jobs ihren Charakter.
+                            "char_id": _j.get("installer_id") or _ck1264,
                             "product_type_id": _j.get("product_type_id"),
                             "activity_id": _j.get("activity_id"),
                             "runs": _j.get("runs"),
@@ -10094,8 +12269,11 @@ class BauplanFenster:
                 relevant_chars = relevant_chars0
                 for ch in relevant_chars:
                     try:
+                        from .mw_helpers import verlinkte_struktur_ids as _vsi1243
                         a = esi.fetch_assets(client_id, ch["character_id"],
-                                             orte_out=_bp_orte807)
+                                             orte_out=_bp_orte807,
+                                             frachter_orte=_vsi1243(
+                                                 self.settings))
                         for t, q in (a or {}).items():
                             agg[int(t)] = agg.get(int(t), 0) + int(q)
                         _age = esi.assets_age_seconds(ch["character_id"])
@@ -10127,6 +12305,7 @@ class BauplanFenster:
                                    "running": _nrun, "units": _units}}
 
             def adone(result):
+                self._bd_stock_busy_seit = None       # emm1149: fertig
                 agg = result.get("agg", {})
                 located = result.get("located", False)
                 limited = result.get("limited_to_build_chars", False)
@@ -10246,7 +12425,8 @@ class BauplanFenster:
                     self._haken_ohne_job_pruefen(result)
                 except Exception as _hj_e:
                     self._log_exception("Haken ohne Job", str(_hj_e))
-                rebuild()
+                # (emm1143) laeuft "Alles aus ESI" noch, rechnet DER gleich.
+                self._bd_rebuild_oder_sammeln("stock")
                 # Datenalter sichtbar machen (CCP cacht /assets/ ~1 h): so sieht
                 # man sofort, ob frisch abgelieferte Outputs schon drin sein
                 # KÖNNEN - statt sich über "nicht erkannte" Reaktionen zu wundern.
@@ -10318,6 +12498,25 @@ class BauplanFenster:
                     # und die Rohzahlen ins Fehlerprotokoll schreiben, damit
                     # die Ursache beim Nutzer OHNE Raten bestimmbar ist.
                     _ld = result.get("loc_diag") or {}
+                    # MESSZEILE (emm1243): was aus dem Laderaum der
+                    # Frachtschiffe an den Bau-Orten in den Bestand kam.
+                    try:
+                        _lz1243 = "plan stock: hauler cargo %d ship(s), %d " \
+                            "type(s), %d unit(s)" % (
+                                sum(int(((d or {}).get("laderaum") or {})
+                                        .get("schiffe") or 0)
+                                    for d in _ld.values()),
+                                sum(int(((d or {}).get("laderaum") or {})
+                                        .get("typen") or 0)
+                                    for d in _ld.values()),
+                                sum(int(((d or {}).get("laderaum") or {})
+                                        .get("stueck") or 0)
+                                    for d in _ld.values()))
+                        if getattr(self, "_laderaum_log", None) != _lz1243:
+                            self._laderaum_log = _lz1243
+                            self._log_step(_lz1243)
+                    except Exception:
+                        pass
                     _rt = sum(int((d or {}).get("rows_total") or 0)
                               for d in _ld.values())
                     _ra = sum(int((d or {}).get("rows_at_loc") or 0)
@@ -10517,6 +12716,8 @@ class BauplanFenster:
                         self._flash_tip(_txt("Assets subtracted ( ALL locations, per "
                                              "scope) \u2013 {n} material(s) \u2713").format(
                             n=len(used)))
+            import time as _t1149
+            self._bd_stock_busy_seit = _t1149.monotonic()   # emm1149: laeuft
             self._run(Worker(ajob), adone, label=_txt("Loading assets \u2026"),
                       overlay=not silent)
         asset_cb.toggled.connect(_toggle_assets)
@@ -10583,7 +12784,45 @@ class BauplanFenster:
         dlg.closeEvent = _poll_close_stop
 
         # --- Einfrieren-Handler ("Alle Materialien gekauft") --------------------
+        # ME/TE UND "OWN BPC" IM KOPF STEHEN MIT (emm1182, Nutzer 02.12.2026
+        # auf die Frage, ob sie im eingefrorenen Plan gesperrt werden sollen:
+        # "ok"). GEMESSEN: die Menge war schon gesperrt (unten), diese Felder
+        # nicht - "Own BPC" liess im eingefrorenen Plan die Invention-Karte
+        # samt Datacore-Bedarf verschwinden. Gesperrt wird nur, was gerade
+        # BEDIENBAR ist, und genau das wird beim Auftauen wieder frei: die
+        # Invention sperrt ME/TE aus eigenem Grund, das bleibt ihre Sache.
+        self._bd_kopf_felder = (me_spin, te_spin, own_bpc_cb, own_bpc_runs_spin)
+        self._bd_kopf_frost_mem = None
+
+        def _kopf_frost():
+            _an = bool(getattr(self, "_bd_frozen", None)) and bool(
+                (self._bd_frozen or {}).get("plan_snapshot"))
+            _mem = getattr(self, "_bd_kopf_frost_mem", None)
+            if _an:
+                if _mem is None:
+                    _mem = self._bd_kopf_frost_mem = {}
+                for _w in self._bd_kopf_felder:
+                    try:
+                        if _w is not None and _w.isEnabled():
+                            _mem[id(_w)] = (_w, _w.toolTip())
+                            _w.setEnabled(False)
+                            _w.setToolTip(_txt(
+                                "Plan frozen \u2013 this would change the "
+                                "plan. Unfreeze first ( button)."))
+                    except RuntimeError:
+                        continue      # Widget gehoert zu einem alten Fenster
+            elif _mem:
+                for _w, _tip in list(_mem.values()):
+                    try:
+                        _w.setEnabled(True)
+                        _w.setToolTip(_tip)
+                    except RuntimeError:
+                        continue
+                self._bd_kopf_frost_mem = None
+        self._bd_kopf_frost = _kopf_frost
+
         def _apply_frozen_ui():
+            _kopf_frost()
             _is_frozen = bool(getattr(self, "_bd_frozen", None))
             # Bewusst NICHT mehr gesperrt: der Live-Abruf ersetzt den
             # eingefrorenen Bestand nicht, er schreibt nur ZUWÄCHSE gut
@@ -10631,7 +12870,7 @@ class BauplanFenster:
             # sie schreiben nur Zuwaechse gut (s. _merge_frozen_stock).
             _sperr_tip = _txt("Plan frozen \u2013 this would change the plan. "
                               "Unfreeze first ( button).")
-            for _w in ([fbtn, pbtn]
+            for _w in ([fbtn, pbtn, paid_cb]
                        + list((getattr(self, "_bp_own_boxes", None) or {}).values())
                        + list((getattr(self, "_depth_btns", None) or {}).values())):
                 try:
@@ -10708,6 +12947,7 @@ class BauplanFenster:
 
         def _on_freeze_toggle(on):
             if on:
+                from .mw_helpers import inv_skill_mod_einfrieren as _ise1338
                 self._bd_frozen = {
                     "ts": _time_mod.time(),
                     "qty": int(getattr(self, "_bd_qty", 1) or 1),
@@ -10727,6 +12967,21 @@ class BauplanFenster:
                     "plan_snapshot": self._plan_snapshot_pack(
                         (getattr(self, "_bd_plan_ref", None) or {})
                         .get("plan")),
+                    # (emm1338) DER SKILL-FAKTOR DER INVENTION, mit dem
+                    # dieser Schnappschuss gerechnet ist - je erfundener
+                    # Blaupause. Die Invention-Karte rechnet damit, solange
+                    # der Plan eingefroren ist: sonst plante der Run
+                    # planner nach einem geaenderten Inv-Haken mehr (oder
+                    # weniger) Versuche, als eingekauft wurden.
+                    "inv_skill_mod": _ise1338(
+                        ((getattr(self, "_bd_plan_ref", None) or {})
+                         .get("plan") or {}).get("build_runs"),
+                        getattr(getattr(self, "_bd_recipes", None),
+                                "product_to_bp", None),
+                        getattr(getattr(self, "_bd_recipes", None),
+                                "invention_for_bpc", None),
+                        (getattr(self, "_bd_opts", {}) or {})
+                        .get("inv_skill_modifier")),
                 }
                 self._bd_frozen_plan_cache = None
                 _save_frozen_to_plan()
@@ -10759,7 +13014,9 @@ class BauplanFenster:
                 _save_frozen_to_plan()
                 # Zurück zu Live-Daten: Preise frisch aus dem Markt-Snapshot,
                 # Bestand per ESI neu (Häkchen wie ein echter Klick auslösen).
-                _snap = store.get_snapshot()
+                # (emm1194) auch beim Auftauen: Kauf-Hub des Plans
+                _snap = self._bau_plan_snapshot(
+                    getattr(self, "_bd_buy_hub_a", None))
                 _pm_live = {s["type_id"]: s["sell_min"] for s in _snap
                             if s["sell_min"] > 0}
                 if _pm_live:
@@ -10996,6 +13253,8 @@ class BauplanFenster:
             # parallele ESI-Laeufe wuerden sich die Ergebnisse
             # ueberschreiben und CCPs Fehlerbudget verbrauchen.
             self._bd_esi_busy = True
+            import time as _t1131
+            _z1131 = [_t1131.monotonic(), 0.0]   # Start, Abruf fertig
             self._bd_esi_stand_text = None    # Basistext neu einlesen
             _esi_lade_anzeige(True)
             if not still:
@@ -11008,6 +13267,7 @@ class BauplanFenster:
                 self._bd_esi_busy = False
                 _esi_lade_anzeige(False)
                 _dlg_overlay_hide()
+                _z1131[1] = _t1131.monotonic()
                 summary, err, owned_bp = result
                 if err:
                     # STILLER NACHLAUF: KEIN POPUP (emm711, REGEL 9 - gleiche
@@ -11024,6 +13284,7 @@ class BauplanFenster:
                     else:
                         QMessageBox.warning(self._tool_parent(),
                                             _txt("Load everything from ESI"), err)
+                    self._bd_rebuild_schuld_zahlen()       # emm1143
                     return
                 # Blueprints-Tab-Tabelle mit DERSELBEN gemeinsam geholten
                 # Blaupausen-Liste befüllen - kein zweiter, paralleler
@@ -11033,9 +13294,13 @@ class BauplanFenster:
                 except Exception:
                     pass
                 self._bd_refresh_bp_stage_info()
-                cb = getattr(self, "_bd_full_rebuild", None)
-                if cb:
-                    cb()
+                # (emm1149) laeuft der Bestands-Abruf noch, rechnet DER
+                # gleich - sonst hier (die Sammelstelle misst auch den Baum).
+                self._bd_rebuild_oder_sammeln("esi")
+                self._log_step(
+                    "plan esi: fetch %.1fs, recalc %.1fs (silent=%s)"
+                    % (_z1131[1] - _z1131[0],
+                       _t1131.monotonic() - _z1131[1], bool(still)))
                 # NICHT BEIM STILLEN NACHLAUF (emm711, Nutzer 25.10.2026:
                 # "die random Mous tooltipps alle paar minuten sind wieder
                 # da"). emm701 hat dieselbe Falle im 5-Min-Takt von
@@ -11075,6 +13340,7 @@ class BauplanFenster:
                 # misslungener Abruf den automatischen Nachlauf fuer immer.
                 self._bd_esi_busy = False
                 _dlg_overlay_hide()
+                self._bd_rebuild_schuld_zahlen()           # emm1143
                 # STILLER NACHLAUF: KEIN POPUP, s. `_done` oben (emm711).
                 # Faellt ESI laenger aus, waere das sonst alle 5 Minuten ein
                 # modales Fenster. Ins Protokoll statt auf den Schirm; beim
@@ -11279,6 +13545,19 @@ class BauplanFenster:
             rebuild()
         pbtn.clicked.connect(_toggle_prefer)
 
+        def _toggle_paid(checked=False):
+            # je Plan (emm1199); keine globale Vorgabe (emm1200) - der Stand
+            # wird mit dem Plan gespeichert.
+            self._bd_stock_paid = bool(checked)
+            rebuild()
+            # SOFORT IN DEN PLAN (Nutzer 02.12.2026: "aendere ich die
+            # Einstellung, schliesse den Plan und oeffne ihn wieder, ist sie
+            # per Plan gespeichert") - derselbe stille Weg wie die Hub-Wahl
+            # (emm1131): nur ein SCHON gespeicherter, nicht eingefrorener
+            # Plan; ein neuer bleibt ungespeichert.
+            self._auto_plan_sichern()
+        paid_cb.clicked.connect(_toggle_paid)
+
         # BUGFIX (4. und tats\u00e4chlich letzter Versuch - siehe die drei
         # vorherigen Kommentare unten f\u00fcr die Fehlschl\u00e4ge, alle mit echten
         # Dialog-Tests widerlegt): ME/TE des Endprodukts hatten bisher GAR
@@ -11352,23 +13631,24 @@ class BauplanFenster:
         # Die EINSTELLUNG `bau_buy_surplus` bleibt: das Fenster liest und
         # schreibt sie, ebenso `_plan_to_cart` fuer andere Aufrufer.
         r2.addSpacing(14)
-        _tl = QLabel(_txt("Cargo hold:")); _tl.setObjectName("Muted"); r2s.addWidget(_tl)
+        _tl = QLabel(_txt("Cargo hold:")); _tl.setObjectName("Muted")
         transport_cap_spin = _SBx(); transport_cap_spin.setRange(0, 5_000_000)
         transport_cap_spin.setSingleStep(10000); transport_cap_spin.setSuffix(" m\u00b3")
         transport_cap_spin.setMaximumWidth(110)
         transport_cap_spin.setValue(int(self.settings.get("bau_transport_m3", 350000)))
         transport_cap_spin.setToolTip(_txt("Cargo per trip in m\u00b3 \u2013 ~350'000 m\u00b3 = 1 "
                                            "jump freighter. 0 = unlimited (no warning/trips)."))
-        r2s.addWidget(transport_cap_spin)
         # Beide Kostenarten UNTEREINANDER, kein Entweder/Oder mehr
         # (Nutzer-Fall: Frachtdienst nach ISK/m\u00b3 UND zusaetzlich eigene
         # Jumpfrachter-Spruenge, deren Fuel als Pauschale pro Fahrt anfaellt).
         # Beides wird addiert; ein Feld auf 0 faellt einfach weg.
         _tcol = QVBoxLayout(); _tcol.setContentsMargins(0, 0, 0, 0); _tcol.setSpacing(2)
         _trow1 = QHBoxLayout(); _trow1.setContentsMargins(0, 0, 0, 0); _trow1.setSpacing(4)
-        _tlbl1 = QLabel(_txt("Freight service:")); _tlbl1.setObjectName("Muted")
+        # ZWEI KATEGORIEN (emm1146, Nutzer: "Freight Costs Raw Materials (das
+        # was es schon gibt aber nicht mit diesem Namen) und Freight Costs
+        # Endproducts").
+        _tlbl1 = QLabel(_txt("Raw materials:")); _tlbl1.setObjectName("Muted")
         _tlbl1.setMinimumWidth(96)
-        _trow1.addWidget(_tlbl1)
         transport_rate_m3_spin = IskGroupedSpin()
         transport_rate_m3_spin.setRange(0, 2_000_000_000)
         transport_rate_m3_spin.setMaximumWidth(140)
@@ -11378,9 +13658,38 @@ class BauplanFenster:
         transport_rate_m3_spin.setToolTip(_txt(
             "ISK per m³ of transport volume – e.g. the price of your "
               "hauling service.\nMultiplied by the total volume of the "
-              "shopping list and charged ON TOP of the flat fee below."))
-        _trow1.addWidget(transport_rate_m3_spin)
-        _tcol.addLayout(_trow1)
+              "shopping list."))
+        _trow1b = QHBoxLayout(); _trow1b.setContentsMargins(0, 0, 0, 0); _trow1b.setSpacing(4)
+        _tlbl1b = QLabel(_txt("End products:")); _tlbl1b.setObjectName("Muted")
+        _tlbl1b.setMinimumWidth(96)
+        transport_rate_end_spin = IskGroupedSpin()
+        transport_rate_end_spin.setRange(0, 2_000_000_000)
+        transport_rate_end_spin.setMaximumWidth(140)
+        transport_rate_end_spin.setSuffix(" ISK/m\u00b3")
+        transport_rate_end_spin.setSingleStep(10)
+        transport_rate_end_spin.setValue(
+            int(self.settings.get("bau_transport_rate_end", 0) or 0))
+        transport_rate_end_spin.setToolTip(_txt(
+            "ISK per m\u00b3 for hauling the BUILT end products back to your trade hub.\nMultiplied by their packaged volume. The load is split into trips of at most your cargo hold; a trip below the freight minimum costs the flat fee.\n0 = no return freight."))
+        # EIGENER FRACHTRAUM FUER DIE RUECKFAHRT (emm1147). 0 zeigt "= cargo
+        # hold" und rechnet mit dem Frachtraum der Hinfahrt.
+        transport_cap_end_spin = _SBx()
+        transport_cap_end_spin.setRange(0, 5_000_000)
+        transport_cap_end_spin.setSingleStep(10000)
+        transport_cap_end_spin.setSuffix(" m\u00b3")
+        transport_cap_end_spin.setMaximumWidth(120)
+        # EIN NORMALES ZAHLENFELD (emm1163, Nutzer 01.12.2026: "lass das
+        # feld leer damit ich wenigstens was tippen kann also genau gleich
+        # wie oben kubik/trip"). Der Sondertext "= cargo hold" ist weg; ohne
+        # eigenen Wert steht der Frachtraum der Hinfahrt drin - dieselbe
+        # Zahl, mit der dann auch gerechnet wird (`frachtraum_rueck`).
+        transport_cap_end_spin.setValue(
+            int(self.settings.get("bau_transport_m3_end", 0)
+                or self.settings.get("bau_transport_m3", 0) or 0))
+        transport_cap_end_spin.setToolTip(_txt(
+            "Cargo per trip in m\u00b3 for the way BACK with the end products \u2013 it can differ from the way there (another ship or another freight service).\nEmpty (0) = same as the cargo hold of the way there."))
+        self._bd_fracht_end_cap_spin = transport_cap_end_spin   # b-Suite
+        self._bd_fracht_end_spin = transport_rate_end_spin      # b-Suite
         _trow2 = QHBoxLayout(); _trow2.setContentsMargins(0, 0, 0, 0); _trow2.setSpacing(4)
         _tlbl2 = QLabel(_txt("Own trip:")); _tlbl2.setObjectName("Muted")
         _tlbl2.setMinimumWidth(96)
@@ -11391,25 +13700,82 @@ class BauplanFenster:
         transport_rate_trip_spin.setMaximumWidth(140)
         transport_rate_trip_spin.setValue(
             float(self.settings.get("bau_transport_trip_cost", 0) or 0) / 1_000_000.0)
-        transport_rate_trip_spin.setToolTip(_txt(
-            "A flat amount per TRIP – e.g. the fuel cost of your "
-              "jump freighter jump.\nIt is multiplied by the number of "
-              "trips needed (volume ÷ cargo hold, rounded up) and "
-              "charged ON TOP of the hauling service above.\nEnter in "
-              "millions or billions, e.g. 50M or 1.2B."))
         _trow2.addWidget(transport_rate_trip_spin)
-        _tcol.addLayout(_trow2)
+        # "OWN TRIP" NICHT MEHR IM FENSTER (emm1136): die Zeile wird nicht
+        # eingehaengt, das Feld steht fest auf 0 - `config.own_trip_ausbauen`
+        # hat alte Betraege in "Extra cost" ueberfuehrt.
+        transport_rate_trip_spin.setValue(0)
+        self._bd_own_trip_zeile = _trow2          # b-/aa-Suite
         # MINDESTVOLUMEN DES FRACHTDIENSTES (emm961) - dritte Zeile, dieselben
         # Felder wie in der Multi-Hub-Karte des Materials-Reiters.
         _trow3 = QHBoxLayout(); _trow3.setContentsMargins(0, 0, 0, 0); _trow3.setSpacing(4)
         _tlbl3 = QLabel(_txt("Freight minimum:")); _tlbl3.setObjectName("Muted")
         _tlbl3.setMinimumWidth(96)
-        _trow3.addWidget(_tlbl3)
         _tr_min_vol, _tr_min_flat = self._bd_frmin_felder_bauen(dlg, lambda: rebuild())
-        _trow3.addWidget(_tr_min_vol)
-        _trow3.addWidget(_tr_min_flat)
-        _tcol.addLayout(_trow3)
+        # EIN GLEICHMAESSIGES RASTER (emm1156, Nutzer-Bild 01.12.2026:
+        # "Frachtkosten kannst du schoener anordnen bitte das alles
+        # gleichmaessig ist"). Drei Zeilen, je Beschriftung + zwei gleich
+        # breite Felder; der Frachtraum der Hinfahrt steht jetzt in SEINER
+        # Zeile (Raw materials) statt als eigener Block links daneben:
+        #   Raw materials:    [ISK/m3]   [Frachtraum je Fuhre]
+        #   End products:     [ISK/m3]   [Frachtraum je Fuhre]
+        #   Freight minimum:  [m3]       [Pauschale]
+        from PySide6.QtWidgets import QGridLayout as _QGrid1156
+        _tg1156 = _QGrid1156()
+        _tg1156.setContentsMargins(0, 0, 0, 0)
+        _tg1156.setHorizontalSpacing(6)
+        _tg1156.setVerticalSpacing(3)
+        _tl.hide()                 # alte Beschriftung links: nicht mehr noetig
+        _tl.setParent(dlg)         # kein Geisterfenster
+        for _w1156 in (transport_cap_spin, transport_cap_end_spin):
+            _w1156.setSuffix(_txt(" m\u00b3/trip"))
+        _fz1156 = ((_tlbl1, transport_rate_m3_spin, transport_cap_spin),
+                   (_tlbl1b, transport_rate_end_spin, transport_cap_end_spin),
+                   (_tlbl3, _tr_min_vol, _tr_min_flat))
+        for _r1156, _zl1156 in enumerate(_fz1156):
+            for _c1156, _w1156 in enumerate(_zl1156):
+                _tg1156.addWidget(_w1156, _r1156, _c1156)
+        _tg1156.setColumnStretch(3, 1)
+        self._bd_fracht_raster = _fz1156          # b-Suite
+        _tcol.addLayout(_tg1156)
         r2s.addLayout(_tcol)
+        # NICHT MEHR GEQUETSCHT (emm1148, Nutzer-Bild 01.12.2026: "Freight
+        # minimur" und "argo hold" abgeschnitten). Die Beschriftungen und das
+        # neue Frachtraum-Feld bekommen ihre GEMESSENE Breite als Minimum
+        # (nicht geraten - unter Windows sind dieselben Texte breiter), und
+        # der Haken "Freight in decision" wandert unter die Felder, damit
+        # die Zeile daneben den Platz hat.
+        # (ohne die Zeile "Own trip" - sie ist seit emm1136 ausgebaut)
+        _lb1148 = (_tlbl1, _tlbl1b, _tlbl3)
+        self._bd_fracht_breiten = (_lb1148, transport_cap_end_spin)  # b-Suite
+
+        def _fracht_breiten1148():
+            # ERST MESSEN, WENN DIE KARTE IM FENSTER SITZT: vorher gilt die
+            # Schrift des Fensters noch nicht, und die gemessene Breite ist
+            # zu klein (von b1148 gefangen).
+            try:
+                bw = 0
+                for lb in _lb1148:
+                    lb.setMinimumWidth(0)
+                    bw = max(bw, lb.sizeHint().width())
+                for lb in _lb1148:
+                    lb.setMinimumWidth(max(96, bw + 4))
+                cw = (transport_cap_end_spin.fontMetrics().horizontalAdvance(
+                    transport_cap_end_spin.specialValueText()) + 44)
+                # (emm1156) ALLE SECHS FELDER GLEICH BREIT - so breit wie das
+                # breiteste, gemessen (nicht geraten).
+                fw = max(110, cw)
+                for _zl in _fz1156:
+                    for _f in _zl[1:]:
+                        _f.setMinimumWidth(0)
+                        _f.setMaximumWidth(16777215)
+                        fw = max(fw, _f.sizeHint().width())
+                for _zl in _fz1156:
+                    for _f in _zl[1:]:
+                        _f.setFixedWidth(fw)
+            except RuntimeError:            # Fenster schon geschlossen
+                pass
+        QTimer.singleShot(0, lambda: _fracht_breiten1148())
         freight_dec_cb = QCheckBox(_txt("Freight in decision"))
         freight_dec_cb.setChecked(
             bool(self.settings.get("bau_freight_in_decision", True)))
@@ -11422,10 +13788,8 @@ class BauplanFenster:
             "deducted twice.\n"
             "OFF: decision purely by hub price, freight cost deducted from profit "
             "only at the end (old behaviour).\n"
-            "The flat rate per trip is NEVER apportioned \u2013 it is a step function "
-            "(an item costs nothing extra until it tips the trip) and stays a "
-            "plan-level line."))
-        r2s.addWidget(freight_dec_cb)
+            "A flat amount for your own trip goes into \u201eExtra cost\u201c."))
+        _tg1156.addWidget(freight_dec_cb, 3, 0, 1, 3)   # unter dem Raster
         r2s.addStretch()
         # FRACHT EINKLAPPEN (Nutzer: "das mit dem Frachtraum stoert mich
         # noch"). Diese vier Werte stellt man einmal ein und fasst sie dann
@@ -11559,6 +13923,15 @@ class BauplanFenster:
             # BEIDE Werte werden immer gespeichert und immer gerechnet.
             self.settings["bau_transport_rate"] = float(
                 transport_rate_m3_spin.value())
+            self.settings["bau_transport_rate_end"] = float(   # emm1146
+                transport_rate_end_spin.value())
+            self.settings["bau_transport_m3_end"] = int(       # emm1147
+                transport_cap_end_spin.value())
+            self._plan_kosten_nachfuehren(
+                transport_rate_end=float(
+                    self.settings["bau_transport_rate_end"]),
+                transport_m3_end=float(
+                    self.settings["bau_transport_m3_end"]))
             self.settings["bau_transport_trip_cost"] = (
                 float(transport_rate_trip_spin.value()) * 1_000_000.0)
             self.settings["bau_freight_in_decision"] = bool(
@@ -11584,6 +13957,8 @@ class BauplanFenster:
             _tr_timer.start()      # entprellt - siehe oben
         transport_cap_spin.valueChanged.connect(_save_transport)
         transport_rate_m3_spin.valueChanged.connect(_save_transport)
+        transport_rate_end_spin.valueChanged.connect(_save_transport)
+        transport_cap_end_spin.valueChanged.connect(_save_transport)
         transport_rate_trip_spin.valueChanged.connect(_save_transport)
         freight_dec_cb.toggled.connect(_save_transport)
 
@@ -11617,7 +13992,13 @@ class BauplanFenster:
             "Save this build plan under a name – it then appears "
               "under „Current build plans“ to work through."))
 
-        def _save_plan():
+        def _save_plan(still=False):
+            # `still` (emm1085): Auto build plan schreibt einen SCHON
+            # gespeicherten Plan ohne Rueckfrage in sich selbst zurueck -
+            # kein Popup, kein Einfrieren, keine Reservierungs-Frage. Ein
+            # Klick auf den Knopf schickt Qts `checked` = False hierher,
+            # also den normalen Weg.
+            still = (still is True)
             from PySide6.QtWidgets import QInputDialog
             import time as _t
             default = f"{name} \u00d7{qty_spin.value()}"
@@ -11641,6 +14022,8 @@ class BauplanFenster:
             plans = self.settings.setdefault("bau_saved_plans", [])
             overwrite_id = None
             existing = None
+            if still and (_offen is None or not _offen.get("label")):
+                return False           # nichts Gespeichertes offen
             if _offen is not None and _offen.get("label"):
                 label = str(_offen["label"])
                 box = QMessageBox(dlg)
@@ -11655,6 +14038,9 @@ class BauplanFenster:
                                         QMessageBox.DestructiveRole)
                 box.addButton(_txt("Cancel"), QMessageBox.RejectRole)
                 box.setDefaultButton(_ow_btn)
+                if still:                  # still = ohne Popup ueberschreiben
+                    box.exec = lambda: None
+                    box.clickedButton = lambda: _ow_btn
                 box.exec()
                 _kl = box.clickedButton()
                 if _kl is _ow_btn:
@@ -11744,6 +14130,8 @@ class BauplanFenster:
             # es in den gespeicherten Plan (_save_frozen_to_plan).
             _war_schon_fest = bool((getattr(self, "_bd_frozen", None)
                                     or {}).get("plan_snapshot"))
+            if still:
+                _war_schon_fest = True     # stilles Speichern fragt nie
             if not _war_schon_fest and self._einfrieren_fragen(dlg, label):
                 # Die zwei Hinweise aus dem Einfrier-Knopf passen hier nicht
                 # ("Plan noch SPEICHERN!" - wir speichern ja gerade). Der
@@ -11831,6 +14219,45 @@ class BauplanFenster:
                           if (overwrite_id is not None
                               and existing is not None) else False,
                           "seconds": int(getattr(self, "_bd_last_sched_seconds", 0) or 0),
+                          # DIE ZAHL DER KARTE "Build time" (emm1092, Nutzer
+                          # 28.11.2026: "Im offenen Bauplan steht 9h und in
+                          # my buildplans steht 1h57min"). `seconds` ist nur
+                          # die Summe der Baustufen (fuer den Kalender) -
+                          # OHNE das Warten auf Copying + Invention. Die
+                          # Plan-Karte zeigt deshalb DIESEN Wert, denselben
+                          # wie das Fenster.
+                          "bauzeit_s": int(getattr(self, "_bd_bauzeit_s", 0) or 0),
+                          # EINGABEN DES RUN PLANNERS (emm1094) - daraus
+                          # verteilt "Build in parallel" Charaktere und
+                          # Blaupausen, ohne jeden Plan zu oeffnen.
+                          "planer_eingabe": getattr(
+                              self, "_bd_planer_eingabe", None),
+                          # COPYING + INVENTION (emm1099) - damit "Build
+                          # in parallel" die Forschungszeit mitrechnet.
+                          "forschung_eingabe": getattr(
+                              self, "_bd_forschung_eingabe", None),
+                          # Zuteilung aus "Build in parallel" UEBERNEHMEN -
+                          # Speichern ersetzt den ganzen Eintrag.
+                          "bp_res": dict((existing or {}).get("bp_res") or {})
+                          if overwrite_id is not None else {},
+                          "parallel_s": (existing or {}).get("parallel_s")
+                          if overwrite_id is not None else None,
+                          "planer_fest": (existing or {}).get("planer_fest")
+                          if overwrite_id is not None else None,
+                          # VERSCHMOLZEN (emm1114): Merker und die alten
+                          # Plaene ueberleben das Speichern.
+                          "merged": bool((existing or {}).get("merged"))
+                          if overwrite_id is not None else False,
+                          "merge_von": (existing or {}).get("merge_von")
+                          if overwrite_id is not None else None,
+                          "parallel_warte_s": (existing or {}).get(
+                              "parallel_warte_s")
+                          if overwrite_id is not None else None,
+                          "parallel_mit_forschung": bool((existing or {}).get(
+                              "parallel_mit_forschung"))
+                          if overwrite_id is not None else False,
+                          "planer_rest": (existing or {}).get("planer_rest")
+                          if overwrite_id is not None else None,
                           # Kategorie-ME/TE (Komponenten/T1-Hüllen/Fuel Blocks/Tools)
                           # mitsichern, sonst gehen individuelle Annahmen beim
                           # späteren Neu-Öffnen verloren und alles springt auf die
@@ -11870,6 +14297,8 @@ class BauplanFenster:
                           "inv_split": self._inv_split_fuer_plan(),
                           # Checkliste (emm1044): was der Nutzer angefasst hat
                           "checkliste": sorted(getattr(self, "_bd_cl", None) or ()),
+                          # Auswahl der Auto-Dropdowns (emm1065)
+                          "auto_wahl": dict(getattr(self, "_bd_auto_wahl", None) or {}),
                           "checkliste_hand": dict(
                               getattr(self, "_bd_cl_hand", None) or {}),
                           # Invention ein/ausrechnen ist PRO PLAN gespeichert -
@@ -11886,6 +14315,8 @@ class BauplanFenster:
                           "prefer_build_if_owned": bool(getattr(
                               self, "_bd_prefer_owned", False)),
                           "assets_abziehen": bool(asset_cb.isChecked()),
+                          # (emm1199) Bestand als bezahlt - je Plan
+                          "stock_paid": bool(self._bestand_bezahlt()),
                           # BUGFIX (bei diesem Umbau gefunden): der eingefügte
                           # Bestand wurde hier NIE mitgespeichert - nur
                           # _save_frozen_to_plan schrieb ihn, und das läuft
@@ -11947,6 +14378,10 @@ class BauplanFenster:
                           # nur in den globalen Settings.
                           "transport_m3": float(self.settings.get("bau_transport_m3", 350000) or 0),
                           "transport_rate": float(self.settings.get("bau_transport_rate", 0) or 0),
+                          "transport_m3_end": float(       # emm1147
+                              self.settings.get("bau_transport_m3_end", 0) or 0),
+                          "transport_rate_end": float(     # emm1146
+                              self.settings.get("bau_transport_rate_end", 0) or 0),
                           "transport_trip_cost": float(
                               self.settings.get("bau_transport_trip_cost", 0) or 0),
                           # emm961: Mindestvolumen + Pauschale des Frachtdienstes
@@ -11995,6 +14430,20 @@ class BauplanFenster:
             if overwrite_id is not None:
                 for i, p in enumerate(plans):
                     if p.get("id") == overwrite_id:
+                        # WAS DAS FENSTER LAUFEND IM PLAN MERKT, UEBERLEBT
+                        # DAS SPEICHERN (emm1220). GEMESSEN 03.12.2026
+                        # (Schrittprotokoll, "All 4 Mainfaction Ships"):
+                        # nach jedem stillen Speichern rechnete die Karte
+                        # 27,7 Mrd Baukosten statt 19,5 - `fenster_stand`
+                        # (der Bestand fuer die Karte, emm1159) und
+                        # `own_trip_cost` (emm759) stehen nicht im neuen
+                        # Eintrag, also waren beide weg, bis die naechste
+                        # Neuberechnung sie wieder hineinschrieb. Ob der
+                        # Stand noch zum Plan passt, prueft weiter
+                        # `fenster_stand_gueltig` (Menge + Endprodukte).
+                        for _k1220 in ("fenster_stand", "own_trip_cost"):
+                            if _k1220 not in new_entry and _k1220 in p:
+                                new_entry[_k1220] = p[_k1220]
                         plans[i] = new_entry
                         break
                 else:
@@ -12028,7 +14477,7 @@ class BauplanFenster:
             # zu reservieren - s. mw_helpers.reservierung_fragen.
             from .mw_helpers import reservierung_fragen as _res_fragen9
             _neu_res = _res_fragen9(new_entry, _multi_von9)
-            if _neu_res:
+            if _neu_res and not still:
                 from PySide6.QtWidgets import QMessageBox as _QMB9
                 _rm9 = new_entry.get("reserve_map") or {}
                 # Kollidiert der Plan mit anderen? Das ist das eigentliche
@@ -12058,7 +14507,9 @@ class BauplanFenster:
                 _txt("Build plan \u201e{name}\u201c saved \u2713").format(name=label)
                 + (" \u00b7 " + _txt("material reserved")
                    if new_entry.get("reserve") else ""))
+            return True
         save_btn.clicked.connect(_save_plan)
+        self._bd_plan_still_speichern = lambda: _save_plan(still=True)
         # In die obere Leiste, direkt hinter "Neu berechnen". Der Knopf wird
         # WEITER UNTEN im Code gebaut als die Leiste - deshalb hier per
         # insertWidget an die feste Position statt per addWidget ans Ende.
@@ -12103,5 +14554,14 @@ class BauplanFenster:
         # sie weiterhin). Deshalb hier ERNEUT verstecken, nach dem Restore.
         tw.setColumnHidden(3, True)
         tw.setColumnHidden(4, True)
+        # RUNPLANER OHNE "STAGE" UND "SURPLUS" (emm1067, Nutzer 27.11.2026
+        # auf die Erklaerung der zwei Spalten: "beides unnoetig weg damit").
+        # AUSGEBLENDET, nicht ausgebaut: die Zellen werden weiter gefuellt
+        # (Anzeige-Text, keine Rechnung) - viele Stellen und Pruefungen
+        # lesen sie. Ebenfalls NACH dem Restore, sonst holt ein alter
+        # gespeicherter Kopf-Zustand sie zurueck.
+        for _c1067 in (4, 5):
+            sched_tree.setColumnHidden(_c1067, True)
+        self._bd_sched_baum = sched_tree            # b-Suite
         dlg.finished.connect(lambda *_: setattr(self, "_char_roles_on_change", None))
         self._show_tool_window(dlg)

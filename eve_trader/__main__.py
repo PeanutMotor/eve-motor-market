@@ -182,6 +182,19 @@ def main():
                 "PeanutMotor.EVEMotorMarket")
         except Exception:
             pass
+        # KEIN "KEINE RUECKMELDUNG" (emm1197, Nutzer 02.12.2026, Bild: das
+        # Ladefenster von "Auto build plan" stand als "(Keine Rueckmeldung)"
+        # da, darueber "Python reagiert nicht - Programm schliessen"). Nach
+        # 5 s ohne Nachrichtenverarbeitung ersetzt Windows ein Fenster durch
+        # ein eingetruebtes Abbild - damit verschwand auch die Schritt-Zeile,
+        # die das Ladefenster gerade erst malt. Der Aufruf schaltet dieses
+        # Abbild fuer den ganzen Prozess ab. PREIS: auch ein ECHTER Haenger
+        # zeigt dann keinen Titel-Zusatz mehr; er steht weiter in fehler.log
+        # (UI-Wache "still blocked after ...").
+        try:
+            ctypes.windll.user32.DisableProcessWindowsGhosting()
+        except Exception:
+            pass
     app.setStyleSheet(theme.QSS)
     # ALLE TOOLTIPS GLEICH (Sitzung 20) - vor dem Hauptfenster, damit jeder
     # setToolTip im Aufbau schon durch die eine Stelle laeuft.

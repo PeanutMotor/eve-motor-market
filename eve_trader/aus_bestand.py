@@ -10,10 +10,25 @@ erledigt der Aufrufer: `bestand` ist schon der freie Rest).
 Rein, ohne Qt und ohne ESI - die Seite liefert Rezepte, Bestand und
 Blaupausen-Lage.
 
-SICHERE SEITE (Regel 3): Material je Run aufgerundet
+OHNE WEITERE ANGABEN (Regel 3): Material je Run aufgerundet
 (`industry.material_menge`), nur die ME der eigenen Blaupause - keine
 Struktur-/Rig-Boni. Das Ergebnis behauptet also eher zu WENIG Runs als zu
 viele: wer danach baut, steht nie vor einem Job, der nicht startet.
+
+DIESELBE RECHNUNG WIE DER BAUPLAN (emm1227, Nutzer 03.12.2026: "Build from
+Stock soll genau die selbe rechnung machen die wir heute machen im
+Bauplan, also genaue Rundungen bitte. Sonst haben wir immer zu viel
+Material"). Die Seite gibt dafuer drei Dinge herein:
+  * `regel`       = die Mengenregel des Bauplans (`opts["je_job"]`): Menge
+                    je JOB + Reserve statt je Run (`material_menge_job` /
+                    `je_job_jobs` - dieselben zwei Funktionen wie
+                    `production_plan`). Das gebaute Produkt selbst gilt wie
+                    im Plan als Endprodukt (jeder Run ein eigener Job).
+  * `me_plan`     = {bp: ME %} MIT Rig und Rollenbonus der Struktur der
+                    jeweiligen Stufe (`_bau_me_maps`, Grundlage die beste
+                    eigene Blaupause).
+  * `me_reaktion` = {bp: ME %} der Reaktionen (Rig der Refinery).
+Wer danach baut, muss wie im Bauplan IN diesen Strukturen bauen.
 """
 import math
 
@@ -49,11 +64,14 @@ def blaupausen_lage(owned):
     return me, cap
 
 
-def _versuch(top, runs, p2b, mats, bestand, me_pct, cap, vorstufen):
+def _versuch(top, runs, p2b, mats, bestand, me_pct, cap, vorstufen,
+             regel=None, me_reaktion=None):
     """Geht es, `runs` Runs von `top` zu bauen? -> (ok, grenze, gebaut)."""
     pool = {int(k): int(v or 0) for k, v in (bestand or {}).items()}
     benutzt = {}
     gebaut = {}
+    # (emm1227) wie im Bauplan: das gebaute Produkt ist das Endprodukt.
+    regel_top = dict(regel, enden=[int(top)]) if regel else None
 
     def bauen(tid, n, tiefe):
         bp, act, _out = p2b[tid]
@@ -65,7 +83,15 @@ def _versuch(top, runs, p2b, mats, bestand, me_pct, cap, vorstufen):
                 raise _Fehlt(tid)      # Kopien-Runs reichen nicht
         me = (1.0 - float(me_pct.get(bp, 0) or 0) / 100.0
               if act == industry.MANUFACTURING else 1.0)
+        if act != industry.MANUFACTURING and me_reaktion:
+            me = 1.0 - float(me_reaktion.get(bp, 0) or 0) / 100.0
+        _jobs = (industry.je_job_jobs(regel_top, tid, act, n)
+                 if regel_top else None)
         for m, q in (mats.get((bp, act)) or []):
+            if _jobs:                  # emm1227: Menge je Job + Reserve
+                hole(int(m), industry.material_menge_job(q, n, me, _jobs),
+                     tiefe + 1)
+                continue
             hole(int(m), industry.material_menge(q, n, me), tiefe + 1)
         gebaut[tid] = gebaut.get(tid, 0) + n
 
@@ -97,7 +123,7 @@ def _versuch(top, runs, p2b, mats, bestand, me_pct, cap, vorstufen):
 
 
 def max_runs(top, p2b, mats, bestand, me_pct, cap, vorstufen=True,
-             obergrenze=1_000_000):
+             obergrenze=1_000_000, regel=None, me_reaktion=None):
     """Hoechste Run-Zahl von `top` (Produkt-type_id), die der Bestand
     hergibt. -> {"runs", "grenze" (type_id, das den naechsten Run
     verhindert, sonst None), "baut" ({Vorstufe: Runs} fuer diese Runs)}.
@@ -110,7 +136,8 @@ def max_runs(top, p2b, mats, bestand, me_pct, cap, vorstufen=True,
     leer = {"runs": 0, "grenze": None, "baut": {}}
     if top not in p2b:
         return leer
-    ok, grenze, gebaut = _versuch(top, 1, p2b, mats, bestand, me_pct, cap, vorstufen)
+    ok, grenze, gebaut = _versuch(top, 1, p2b, mats, bestand, me_pct, cap,
+                                  vorstufen, regel, me_reaktion)
     if not ok:
         return {"runs": 0, "grenze": grenze, "baut": {}}
     lo, lo_baut = 1, gebaut
@@ -118,7 +145,7 @@ def max_runs(top, p2b, mats, bestand, me_pct, cap, vorstufen=True,
     n = 2
     while n <= obergrenze:
         ok, grenze, gebaut = _versuch(top, n, p2b, mats, bestand, me_pct, cap,
-                                      vorstufen)
+                                      vorstufen, regel, me_reaktion)
         if not ok:
             hi = n
             break
@@ -129,7 +156,7 @@ def max_runs(top, p2b, mats, bestand, me_pct, cap, vorstufen=True,
     while hi - lo > 1:
         mid = (lo + hi) // 2
         ok, g, gebaut = _versuch(top, mid, p2b, mats, bestand, me_pct, cap,
-                                 vorstufen)
+                                 vorstufen, regel, me_reaktion)
         if ok:
             lo, lo_baut = mid, gebaut
         else:
@@ -151,14 +178,25 @@ def produkte_der_blaupausen(cap, p2b):
     return raus
 
 
-def bestand_liste(owned, p2b, mats, bestand, vorstufen=True):
+def bestand_liste(owned, p2b, mats, bestand, vorstufen=True, regel=None,
+                  me_plan=None, me_reaktion=None):
     """Je eigener Blaupause, die etwas baut: was gibt der Bestand her?
     -> [{"bp", "produkt", "runs", "units", "grenze", "baut"}], sortiert nach
-    Units absteigend, dann Produkt-ID. `units` = Runs x Stueck je Run. Rein."""
+    Units absteigend, dann Produkt-ID. `units` = Runs x Stueck je Run. Rein.
+    `regel` / `me_plan` / `me_reaktion`: die Rechnung des Bauplans, s. Kopf
+    (emm1227); ohne sie wie bisher."""
     me, cap = blaupausen_lage(owned)
+    if me_plan:
+        me = dict(me)
+        for _bp, _v in me_plan.items():
+            try:
+                me[int(_bp)] = float(_v)
+            except (TypeError, ValueError):
+                continue
     raus = []
     for bp, prod in sorted(produkte_der_blaupausen(cap, p2b).items()):
-        r = max_runs(prod, p2b, mats, bestand, me, cap, vorstufen=vorstufen)
+        r = max_runs(prod, p2b, mats, bestand, me, cap, vorstufen=vorstufen,
+                     regel=regel, me_reaktion=me_reaktion)
         out = max(1, int((p2b.get(prod) or (0, 0, 1))[2] or 1))
         raus.append({"bp": int(bp), "produkt": int(prod), "runs": r["runs"],
                      "units": r["runs"] * out, "grenze": r["grenze"],

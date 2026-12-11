@@ -1,5 +1,5 @@
 """Warum fehlt ingame Material, obwohl der Bauplan sagt, es sei da?
-(Fassung 1, 23.10.2026)
+(Fassung 2, 08.12.2026: der Laderaum von Frachtschiffen zaehlt mit, emm1316)
 
 NUTZER-BEFUND 23.10.2026: "mir fehlt ploetzlich immer wieder irgendwelches
 material, obwohl ich fuer jeden Plan alles einkaufe, dann einfriere, dann
@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from eve_trader import (config, corp, esi, lagerorte, store)   # noqa: E402
 
-FASSUNG = 1
+FASSUNG = 2
 WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BERICHT = os.path.join(WURZEL, "berichte", "bestand_luecke_bericht.txt")
 
@@ -174,6 +174,17 @@ def main():
         ctypes = esi.container_type_ids_safe()
     except Exception:
         ctypes = set()
+    # (emm1316) Frachter, Jump Freighter und Hauler: ihr LADERAUM zaehlt
+    # mit (auch ein Behaelter darin), Fittings und Drohnen nie.
+    try:
+        ftypen = esi.frachter_type_ids_safe()
+    except Exception:
+        ftypen = set()
+    p("  Gezaehlt wird: Hangar, Behaelter und der Laderaum von Frachtern, "
+      "Jump Freightern")
+    p("  und Haulern (auch Behaelter darin). Fittings und Drohnen zaehlen "
+      "nie."
+      + ("" if ftypen else "  !! SDE fehlt: KEIN Laderaum gezaehlt."))
     zeilen = []
     failed = []
     stat = {}
@@ -186,7 +197,8 @@ def main():
             failed.append(nm)
             stat[nm] = (None, None, f"{type(e).__name__}: {e}")
             continue
-        zn = lagerorte.zeilen_aus_assets(assets, ctypes, nm, "char")
+        zn = lagerorte.zeilen_aus_assets(assets, ctypes, nm, "char",
+                                         frachter_typen=ftypen)
         stat[nm] = (len(zn), sum(int(z.get("menge") or 0) for z in zn), "")
         zeilen.extend(zn)
     if settings.get("use_corp"):
@@ -216,7 +228,8 @@ def main():
                 stat[cname] = (None, None, f"{type(e).__name__}: {e}")
                 continue
             zn = lagerorte.zeilen_aus_assets(ca, ctypes, cname, "corp",
-                                             divisions=divs)
+                                             divisions=divs,
+                                             frachter_typen=ftypen)
             stat[cname] = (len(zn), sum(int(z.get("menge") or 0) for z in zn), "")
             zeilen.extend(zn)
     p(f"  {'BESITZER':24} {'ZEILEN':>8} {'STUECK':>14}  FEHLER")
@@ -248,6 +261,7 @@ def main():
     live_gesamt = {}        # tid -> Stueck ueberall
     live_an = {}            # tid -> Stueck an eingeschalteten Orten
     live_struct = {}        # tid -> Stueck an den verlinkten Bau-Strukturen
+    live_schiff = {}        # tid -> Stueck im Laderaum von Frachtschiffen (emm1316)
     je_ort = {}             # tid -> {ort: {besitzer: menge}}
     for z in zeilen:
         tid = int(z.get("tid") or 0)
@@ -256,6 +270,8 @@ def main():
         m = int(z.get("menge") or 0)
         ort = int(z.get("ort") or 0)
         live_gesamt[tid] = live_gesamt.get(tid, 0) + m
+        if z.get("schiff") is not None:
+            live_schiff[tid] = live_schiff.get(tid, 0) + m
         if ort not in _aus:
             live_an[tid] = live_an.get(tid, 0) + m
         if ort in _struct:
@@ -384,7 +400,10 @@ def main():
             p("  ... (gekuerzt)")
             break
         p(f"  {namen.get(t) or t}   Bedarf {_z(bedarf_summe.get(t, 0))} ·"
-          f" gesamt {_z(live_gesamt.get(t, 0))} ·"
+          f" gesamt {_z(live_gesamt.get(t, 0))}"
+          + (f" (davon im Frachter-Laderaum {_z(live_schiff.get(t, 0))})"
+             if live_schiff.get(t) else "")
+          + " ·"
           f" an eingeschalteten Orten {_z(live_an.get(t, 0))} ·"
           f" an Bau-Strukturen {_z(live_struct.get(t, 0))}")
         for ort, bes in sorted((je_ort.get(t) or {}).items(),

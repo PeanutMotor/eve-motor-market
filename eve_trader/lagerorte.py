@@ -26,7 +26,8 @@ ART_CORP = "corp"
 
 
 def zeilen_aus_assets(assets, container_typen, besitzer, art=ART_CHAR,
-                      divisions=None, ist_behaelter=None):
+                      divisions=None, ist_behaelter=None,
+                      frachter_typen=None):
     """Flache Zeilen aus einer rohen Asset-Liste EINES Besitzers.
 
     -> [{"tid", "menge", "ort", "besitzer", "art", "flag", "pfad", "item_id"}]
@@ -37,6 +38,23 @@ def zeilen_aus_assets(assets, container_typen, besitzer, art=ART_CHAR,
 
     Charakter: zaehlt, was mit Flag "Hangar" direkt an einer Station/Struktur
     haengt. Corp: zaehlt die Hangar-Divisions (`divisions`, Vorgabe alle 7).
+
+    LADERAUM DER FRACHTSCHIFFE (emm1316, Nutzer 08.12.2026 zu neun Stoffen,
+    die der Bestandsluecke-Bericht mit 0 fuehrte: "ja die habe ich in einem
+    Jumpfreighter in einem Container drin" - Antwort auf die Rueckfrage, ob
+    Pruefwerkzeug und Stock locations den Laderaum mitzaehlen sollen: "Ja,
+    einbauen"). Mit `frachter_typen` (type_ids aus
+    `industry.frachter_type_ids`: Hauler, Deep Space Transport, Blockade
+    Runner, Freighter, Jump Freighter) wird in ein solches Schiff, das LOSE
+    im Hangar steht, hinabgestiegen - aber nur in den LADERAUM
+    (`esi.ist_laderaum`: Frachtraum, Flottenhangar, Spezial-Laderaeume), nie
+    in Modulplaetze, Drohnenbucht oder Rigs; ein Behaelter im Laderaum
+    zaehlt mit seinem Inhalt. Dieselben Regeln wie der Bauplan-Bestand
+    (emm1243, `esi.laderaum_an_orten`) - dort gilt zusaetzlich "nur an den
+    verlinkten Bau-Orten", HIER steht die Zeile am Ort des Schiffs und der
+    Aufrufer entscheidet ueber den Ort. Das Schiff steht als erster Eintrag
+    im `pfad`, die Zeile traegt zusaetzlich `"schiff": item_id`. Ohne
+    `frachter_typen` bleibt alles wie vorher (kein Schiff zaehlt).
     """
     by_id, by_parent = {}, {}
     for a in assets or []:
@@ -50,6 +68,10 @@ def zeilen_aus_assets(assets, container_typen, besitzer, art=ART_CHAR,
     if art == ART_CORP:
         gew = set(_corp.divisions_bereinigt(divisions)
                   if divisions is not None else _corp.ALLE_DIVISIONS)
+
+    _ft = set(frachter_typen or ())
+    if _ft:
+        from .esi import ist_laderaum
 
     def _oben(a):
         """Ist dieser Eintrag ein Hangar-Eintrag oberster Ebene?"""
@@ -69,9 +91,9 @@ def zeilen_aus_assets(assets, container_typen, besitzer, art=ART_CHAR,
         except (TypeError, ValueError):
             ort = 0
         flag = a.get("location_flag")
-        stack = [(a, [])]
+        stack = [(a, [], None)]
         while stack:
-            e, pfad = stack.pop()
+            e, pfad, schiff = stack.pop()
             iid = e.get("item_id")
             if iid in gesehen:
                 continue
@@ -80,12 +102,20 @@ def zeilen_aus_assets(assets, container_typen, besitzer, art=ART_CHAR,
                 menge = int(e.get("quantity", 1) or 1)
             except (TypeError, ValueError):
                 menge = 1
-            out.append({"tid": int(e.get("type_id") or 0), "menge": menge,
-                        "ort": ort, "besitzer": besitzer, "art": art,
-                        "flag": flag, "pfad": list(pfad), "item_id": iid})
+            zl = {"tid": int(e.get("type_id") or 0), "menge": menge,
+                  "ort": ort, "besitzer": besitzer, "art": art,
+                  "flag": flag, "pfad": list(pfad), "item_id": iid}
+            if schiff is not None:
+                zl["schiff"] = schiff        # emm1316: liegt im Laderaum
+            out.append(zl)
             if ist_behaelter(e):
                 for c in by_parent.get(iid, []):
-                    stack.append((c, pfad + [iid]))
+                    stack.append((c, pfad + [iid], schiff))
+            elif _ft and not pfad and e.get("type_id") in _ft:
+                # FRACHTSCHIFF LOSE IM HANGAR (emm1316): nur der Laderaum.
+                for c in by_parent.get(iid, []):
+                    if ist_laderaum(c.get("location_flag")):
+                        stack.append((c, [iid], iid))
     return [z for z in out if z["tid"] > 0]
 
 
@@ -229,6 +259,19 @@ def gebaute_runs(plan, zuordnung=None, extra=None, delivered_jobs=None,
             continue
         if t > 0 and r > 0:
             aus_haken[t] = aus_haken.get(t, 0) + r
+    # HAKEN SIND NUR NOCH ANZEIGE (emm1167). Nutzer 01.12.2026: "lol
+    # dabei sollen gruene hacken nur rein optisch sein das sage ich schon
+    # lange" - zuerst am 24.10. (emm652, damals zurueckgenommen, weil ein
+    # frisch gestarteter Job kurz als "fehlt" erschiene). AUSLOESER: sein
+    # "Merged"-Plan zaehlte 6'584 Runs Linear Shield Emitter als gebaut, nur
+    # wegen eines beim Zusammenfuehren mitgenommenen Hakens vom 28.11. - das
+    # Material fehlte auf der Einkaufsliste vom 29.11. Fuer die RECHNUNG
+    # zaehlt ab jetzt allein ESI (geliefert + laufend). Preis, ihm gesagt:
+    # nach dem Start eines Jobs steht sein Material bis ESI ihn meldet
+    # (Job-Cache 5 min) wieder auf der Liste. Die Einkaufsliste kann dadurch
+    # nur GROESSER werden (Regel 3).
+    # DRITTES VORKOMMEN (Regel 9): Stock locations zaehlte Haken als gebaut.
+    aus_haken = {}
     # DER HAKEN GILT AUCH HIER NUR, BIS ESI WIDERSPRICHT (emm749).
     # DRITTES VORKOMMEN DERSELBEN URSACHE. emm747 hat die Regel heute
     # frueh fuer `_rest_geliefert_jetzt` gebaut, emm748 fuer den
@@ -532,7 +575,8 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
             frozen_ts=((p.get("frozen") or {}).get("ts")),
             plan_runs=_runs)
         _mats = {int(t): v for t, v in (plan.get("build_mats") or {}).items()}
-        rem, summe = restbedarf_map(_runs, _mats, _gebaut)
+        rem, summe = restbedarf_map(_runs, _mats, _gebaut,
+                                    plan.get("mengen_regel"))
         # WAS DIESER PLAN SELBST BAUT, MELDET ER NICHT (emm527 (a)+(b)):
         # je Plan, nicht mehr global ueber alle. Ein Plan, der dasselbe Teil
         # ZUKAUFT, meldet seinen Bedarf weiter - genau sein R.A.M.-Fall.
@@ -1052,3 +1096,29 @@ def bestand_schrumpf(neu, stand, jetzt=None):
         if name not in out and isinstance(e, dict):
             out[name] = e
     return warn, out
+
+
+def orte_je_item(zeilen, ort_namen=None):
+    """{type_id: [(Ortsname, Menge)]} - je Item die Orte, an denen es liegt,
+    groesste Menge zuerst (emm1170, Discord-Wunsch 23.11.2026: im
+    Materials-Reiter sehen, WO eine Komponente liegt). Rein; dieselben Zeilen
+    wie Stock locations (`zeilen_aus_assets`)."""
+    je = {}
+    for z in zeilen or []:
+        try:
+            t = int(z.get("tid") or 0)
+            o = int(z.get("ort") or 0)
+            m = int(z.get("menge") or 0)
+        except (TypeError, ValueError):
+            continue
+        if t <= 0 or m <= 0:
+            continue
+        d = je.setdefault(t, {})
+        d[o] = d.get(o, 0) + m
+    namen = ort_namen or {}
+    out = {}
+    for t, d in je.items():
+        lst = [(str(namen.get(o) or f"#{o}"), m) for o, m in d.items()]
+        lst.sort(key=lambda x: (-x[1], x[0]))
+        out[t] = lst
+    return out

@@ -18,6 +18,11 @@ settings.json
 ledger.db
 industry.db
 sde_kompakt.db
+# Begleitdateien, die SQLite neben eine offene Datenbank legt (emm1318:
+# `git add -A` im Release-Skript haette sie sonst ins Repo gelegt).
+*.db-shm
+*.db-wal
+*.db-journal
 sde_kompakt.zip
 tokens.json
 

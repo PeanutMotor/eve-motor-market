@@ -92,6 +92,22 @@ def npc_hubs() -> list:
     return list(NPC_HUBS) + list(EXTRA)
 
 
+def nach_schluessel(key):
+    """Hub-SCHLUESSEL ("jita" / "st60012345") -> (key, label, region,
+    station) oder None (emm1111). Der Schluessel ist das, was "Sell in"
+    und "Buy from" speichern; feste Hubs UND zusaetzliche Stationen."""
+    if not isinstance(key, str) or not key:
+        return None
+    for h in npc_hubs():
+        if h[0] == key:
+            return h
+    return None
+
+
+def ist_extra_schluessel(key) -> bool:
+    return isinstance(key, str) and any(h[0] == key for h in EXTRA)
+
+
 def aufloesen(hub_id):
     """Hub-Nummer -> (key, label, region, station) oder None. Stations-Nummer
     (fest ODER zusaetzlich) wird ueber die Station gefunden, eine Region ueber
@@ -176,6 +192,196 @@ def station_for_region(region_id: int) -> int:
     return NPC_HUBS[0][3]
 
 
+# ---------------------------------------------------------------------------
+# KAUF-ORDERS MIT REICHWEITE ZAEHLEN AM HUB MIT (emm1119).
+# Discord Spaceballs 2, 29.11.2026: "There might also be an issue if you are
+# e.g. in Perimeter, 1j away from Jita, that it doesn't get the top prices
+# correct." Nutzer: "dann koennen ja Leute in Perimeter mich in Jita
+# ueberbieten" - "genau kauforder Regional machen".
+#
+# IM SPIEL verkauft ein Verkaeufer an die HOECHSTE Kauf-Order, die ihn
+# erreicht - egal wo sie haengt. Der Markt-Scan zaehlte nur Orders, die IN der
+# Hub-Station liegen. GEMESSEN (oeffentliche ESI-Daten The Forge, 29.11.2026):
+# bei 3'862 von 18'103 Typen mit Kauf-Order in Jita 4-4 (21,3 %) schlaegt eine
+# Order ausserhalb, deren Reichweite Jita erreicht, den Bestpreis der Station;
+# 3'802 davon haengen in Perimeter (fast alle in Strukturen, Reichweite 1
+# Sprung). Aufpreis im Median 0,17 %, bei 1'295 Typen ueber 1 %.
+#
+# GENAU, NICHT GENAEHERT: die Sprungzahl kommt aus ESI (/route/) und wird
+# dauerhaft gemerkt. Anders als beim Order-Update (emm408, dort zaehlt jede
+# Sprung-Reichweite als Konkurrent - lieber einer zu viel) waere ein zu hoher
+# Kaufpreis hier ein versprochener Erloes, den es nicht gibt. Ist eine
+# Sprungzahl nicht zu bekommen, zaehlt die Order NICHT.
+# SELL-Orders haben keine Reichweite - sie bleiben stationsgebunden.
+# NICHT erfasst: Spielerstrukturen als Hub (deren Abruf kennt nur die eigenen
+# Orders der Struktur).
+# ---------------------------------------------------------------------------
+_SPRUNG = {}
+_SPRUNG_GELADEN = [False]
+
+
+def _sprung_datei() -> str:
+    import os
+    return os.path.join(config.app_data_dir(), "sprung_cache.json")
+
+
+def _sprung_laden():
+    if _SPRUNG_GELADEN[0]:
+        return
+    _SPRUNG_GELADEN[0] = True
+    try:
+        import json
+        with open(_sprung_datei(), encoding="utf-8") as f:
+            for k, v in (json.load(f) or {}).items():
+                _SPRUNG[str(k)] = int(v)
+    except Exception:
+        pass
+
+
+def _sprung_speichern():
+    try:
+        import json
+        with open(_sprung_datei(), "w", encoding="utf-8") as f:
+            json.dump(_SPRUNG, f)
+    except Exception:
+        pass
+
+
+def _route_holen(von, nach):
+    """Spruenge von -> nach laut ESI (kuerzeste Route) oder None."""
+    r = esi._get_with_retry(f"{config.ESI_BASE}/route/{int(von)}/{int(nach)}/",
+                            headers=_UA, timeout=20)
+    if r.status_code != 200:
+        return None
+    return max(0, len(r.json()) - 1)
+
+
+def spruenge_viele(systeme, ziel, holen=None) -> dict:
+    """{system: Spruenge bis `ziel` | None} - aus dem Merker, Fehlendes per
+    ESI (gleichzeitig), neu Gefundenes wird gespeichert. Ein gescheiterter
+    Abruf bleibt None und wird NICHT gemerkt (naechster Scan versucht es
+    wieder)."""
+    _sprung_laden()
+    holen = holen or _route_holen
+    aus, fehlt = {}, []
+    for s in set(int(x) for x in (systeme or ())):
+        if s == int(ziel):
+            aus[s] = 0
+        elif f"{s}-{int(ziel)}" in _SPRUNG:
+            aus[s] = _SPRUNG[f"{s}-{int(ziel)}"]
+        else:
+            fehlt.append(s)
+    if fehlt:
+        def _eins(s):
+            try:
+                return s, holen(s, ziel)
+            except Exception:
+                return s, None
+        with cf.ThreadPoolExecutor(max_workers=8) as ex:
+            neu = list(ex.map(_eins, fehlt))
+        geaendert = False
+        for s, n in neu:
+            aus[s] = n
+            if n is not None:
+                _SPRUNG[f"{s}-{int(ziel)}"] = int(n)
+                geaendert = True
+        if geaendert:
+            _sprung_speichern()
+    return aus
+
+
+def station_system(station_id):
+    """Sonnensystem einer NPC-Station (ESI /universe/stations/, dauerhaft
+    gemerkt) oder None - fuer Items, die an der Station selbst gerade
+    keine Order haben (emm1120)."""
+    _sprung_laden()
+    k = f"st{int(station_id)}"
+    if k in _SPRUNG:
+        return _SPRUNG[k]
+    try:
+        r = esi._get_with_retry(
+            f"{config.ESI_BASE}/universe/stations/{int(station_id)}/",
+            headers=_UA, timeout=20)
+        if r.status_code != 200:
+            return None
+        s = int(r.json()["system_id"])
+    except Exception:
+        return None
+    _SPRUNG[k] = s
+    _sprung_speichern()
+    return s
+
+
+def kauf_kandidat(o, station_id):
+    """Eine Kauf-Order AUSSERHALB der Station, die sie erreichen KOENNTE
+    (Reichweite groesser als "station") -> (type_id, preis, menge, reichweite,
+    system) oder None. Rein."""
+    try:
+        if not o.get("is_buy_order") or o.get("location_id") == station_id:
+            return None
+        rg = str(o.get("range"))
+        if rg in ("station", "None", ""):
+            return None
+        return (o["type_id"], o["price"], o["volume_remain"], rg,
+                o.get("system_id"))
+    except (KeyError, AttributeError):
+        return None
+
+
+def reichweite_erreicht(reichweite, system, hub_system, spruenge) -> bool:
+    """Erreicht eine Kauf-Order mit dieser Reichweite den Hub? `spruenge` =
+    {system: Spruenge bis zum Hub | None}. Unbekanntes zaehlt NICHT. Rein."""
+    rg = str(reichweite)
+    if rg == "region":
+        return True
+    if system is None or hub_system is None:
+        return False
+    try:
+        gleich = int(system) == int(hub_system)
+    except (TypeError, ValueError):
+        return False
+    if rg == "solarsystem":
+        return gleich
+    try:
+        n = int(rg)
+    except ValueError:
+        return False
+    if gleich:
+        return True
+    j = (spruenge or {}).get(int(system))
+    return j is not None and j <= n
+
+
+def kauf_reichweite_anwenden(agg, kandidaten, hub_system, spruenge_fn=None) -> int:
+    """Die Kandidaten, die den Hub erreichen, in die Kauf-Seite von `agg`
+    einrechnen (buy_max, buy_qty und - wo vorhanden - buy_orders,
+    buy_best_qty). Nur Typen, die am Hub ueberhaupt gehandelt werden (schon
+    in `agg`). -> Anzahl eingerechneter Orders."""
+    if not kandidaten or hub_system is None:
+        return 0
+    systeme = set()
+    for _t, _p, _v, rg, sysid in kandidaten:
+        if sysid is not None and rg not in ("region", "solarsystem"):
+            systeme.add(int(sysid))
+    spr = (spruenge_fn or spruenge_viele)(systeme, hub_system) if systeme else {}
+    n = 0
+    for tid, preis, menge, rg, sysid in kandidaten:
+        a = agg.get(tid)
+        if a is None or not reichweite_erreicht(rg, sysid, hub_system, spr):
+            continue
+        n += 1
+        if "buy_orders" in a:
+            a["buy_orders"] += 1
+        a["buy_qty"] += menge
+        if preis > a["buy_max"]:
+            a["buy_max"] = preis
+            if "buy_best_qty" in a:
+                a["buy_best_qty"] = menge
+        elif preis == a["buy_max"] and "buy_best_qty" in a:
+            a["buy_best_qty"] += menge
+    return n
+
+
 def fetch_hub_orders(region_id: int, station_id: int, progress=None) -> dict:
     """Best buy/sell + on-book qty per type at a specific NPC station.
     Fehlgeschlagene Seiten werden NICHT still weggelassen (das hieße: falsche
@@ -186,11 +392,17 @@ def fetch_hub_orders(region_id: int, station_id: int, progress=None) -> dict:
                                 headers=_UA, timeout=40)
     pages = int(first.headers.get("X-Pages", "1"))
     agg = {}
+    kand1119, hubsys1119 = [], [None]      # emm1119, s. oben
 
     def fold(orders):
         for o in orders:
             if o["location_id"] != station_id:
+                _k1119 = kauf_kandidat(o, station_id)
+                if _k1119 is not None:
+                    kand1119.append(_k1119)
                 continue
+            if hubsys1119[0] is None:
+                hubsys1119[0] = o.get("system_id")
             tid = o["type_id"]
             a = agg.setdefault(tid, {"sell_min": 0.0, "buy_max": 0.0,
                                      "sell_qty": 0, "buy_qty": 0,
@@ -237,6 +449,7 @@ def fetch_hub_orders(region_id: int, station_id: int, progress=None) -> dict:
             "loaded (e.g. page {p}) \u2013 the comparison would be distorted, "
             "please try again.").format(n=len(still_failed), pages=pages,
                                          p=still_failed[0]))
+    kauf_reichweite_anwenden(agg, kand1119, hubsys1119[0])
     return agg
 
 

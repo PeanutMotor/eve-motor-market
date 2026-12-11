@@ -201,7 +201,9 @@ def _hangar(p):
                 a = esi._fetch_all_assets(client_id, cid)
             except Exception:
                 continue
-            for zl in lagerorte.zeilen_aus_assets(a, ctypes, nm, "char"):
+            for zl in lagerorte.zeilen_aus_assets(
+                    a, ctypes, nm, "char",
+                    frachter_typen=esi.frachter_type_ids_safe()):   # emm1316
                 live[int(zl["tid"])] = (live.get(int(zl["tid"]), 0)
                                         + int(zl.get("menge") or 0))
     except Exception as e:

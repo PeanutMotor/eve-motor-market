@@ -41,7 +41,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMenu, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea,
-                               QSpinBox, QSplitter, QTableWidget,
+                               QSpinBox, QSplitter, QStyledItemDelegate,
+                               QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import config, doctrinen, esi, hubs, marktdeckung, store
@@ -49,6 +50,67 @@ from ..sprache import t
 from ..workers import Worker
 from . import icons, theme
 from .mw_basis import isk_kurz, kontext_menue, kopier_menue, tab_icon
+
+
+# BESTANDS-BALKEN JE ITEM (emm1089, Nutzer 28.11.2026: "diese optische
+# anzeige ... dass man sieht wieviel noch da ist in prozent" - "Kopf der
+# Doctrine und fuer jedes einzel Item wenn man die Doctrine ausklappt").
+# Die Item-Zelle traegt Deckung (0..100) und Ampelfarbe in zwei Rollen;
+# gezeichnet wird in der NAMENS-Zelle - eine eigene Spalte haette die
+# Spaltennummern von Rechnung, Sortierung und Pruefungen verschoben.
+MS_PCT_ROLLE = Qt.UserRole + 41
+MS_PCT_FARBE_ROLLE = Qt.UserRole + 42
+MS_PCT_PLATZ = 56            # px rechts in der Zelle fuer "100 %"
+MS_PCT_HOEHE = 4             # Hoehe des Balkens am unteren Zellrand
+
+
+def ms_balken_breite(gesamt, pct):
+    """Breite des gefuellten Balkenteils in px - rein gerechnet.
+    0..100 %, nie ueber die Gesamtbreite; alles ueber 0 % zeigt
+    mindestens 2 px (ein Rest soll sichtbar sein)."""
+    try:
+        p = max(0.0, min(100.0, float(pct)))
+        g = max(0, int(gesamt))
+    except (TypeError, ValueError):
+        return 0
+    if p <= 0 or g <= 0:
+        return 0
+    return max(min(2, g), int(round(g * p / 100.0)))
+
+
+class BestandsBalkenDelegate(QStyledItemDelegate):
+    """Zeichnet in die Namens-Zelle einer Item-Zeile die Deckung: rechts
+    die Prozentzahl, am unteren Rand einen duennen Balken in Ampelfarbe.
+    Ohne Wert in `MS_PCT_ROLLE` (kein Marktabruf) bleibt die Zelle, wie
+    sie ist - "nicht gemessen" ist kein leerer Balken."""
+
+    def sizeHint(self, option, index):
+        g = super().sizeHint(option, index)
+        if index.data(MS_PCT_ROLLE) is not None:
+            g.setWidth(g.width() + MS_PCT_PLATZ)
+        return g
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        pct = index.data(MS_PCT_ROLLE)
+        if pct is None:
+            return
+        farbe = QColor(str(index.data(MS_PCT_FARBE_ROLLE) or theme.MUTED))
+        r = option.rect
+        painter.save()
+        try:
+            links, breite = r.left() + 6, max(0, r.width() - 12)
+            oben = r.bottom() - MS_PCT_HOEHE - 1
+            painter.fillRect(links, oben, breite, MS_PCT_HOEHE,
+                             QColor(theme.BG))
+            painter.fillRect(links, oben, ms_balken_breite(breite, pct),
+                             MS_PCT_HOEHE, farbe)
+            painter.setPen(farbe)
+            painter.drawText(r.adjusted(0, 0, -8, -MS_PCT_HOEHE),
+                             int(Qt.AlignRight | Qt.AlignVCenter),
+                             f"{float(pct):.0f} %")
+        finally:
+            painter.restore()
 
 
 def _ms_leer():
@@ -147,6 +209,7 @@ class MarketStocks:
         self._ms_alter_timer.timeout.connect(self._ms_alter_zeigen)
         self._ms_alter_timer.start()
         hub_card = self._collapsible(t("TRADE HUB"), hub_inner)
+        self._ms_hub_card = hub_card                  # emm1364: Hilfe-Tour
 
         # --- Regeln-Karte ------------------------------------------------
         regel_inner = QWidget()
@@ -192,6 +255,7 @@ class MarketStocks:
         r2.addStretch(1)
         rv.addLayout(r2)
         regel_card = self._collapsible(t("RULES"), regel_inner)
+        self._ms_regel_card = regel_card              # emm1364: Hilfe-Tour
 
         # FLACHE KOPFZEILE wie die Trading-Tabs nach der Kur (emm813/815):
         # Karten nebeneinander, oben buendig, die Listen kriegen den Platz.
@@ -199,6 +263,9 @@ class MarketStocks:
         kopf.setSpacing(8)
         kopf.addWidget(hub_card, 2, Qt.AlignTop)
         kopf.addWidget(regel_card, 2, Qt.AlignTop)
+        # (emm1364) "?" - Rundgang durch diese Seite.
+        self.ms_hilfe_btn = self._hilfe_knopf("doctrines")
+        kopf.addWidget(self.ms_hilfe_btn, 0, Qt.AlignTop)
         root.addLayout(kopf)
 
         # Kurze Statuszeile, volle Diagnose im Tooltip (Muster emm812).
@@ -348,8 +415,11 @@ class MarketStocks:
         # emm939: die Uebersicht traegt jetzt Knoepfe mit vollem Namen -
         # sie braucht mehr Breite ("Doctrine Row darf laenger sein doppel
         # so lang"; die Profit-Spalte war abgeschnitten).
-        rechts.setMinimumWidth(480)
-        split.setSizes([640, 560])
+        # (emm1088, Nutzer 28.11.2026: "die karte Rechts etwas schmaler
+        # machen") - 420/460 statt 480/560; die Karten links bekommen
+        # den Platz. Die Teilung bleibt mit der Maus verschiebbar.
+        rechts.setMinimumWidth(420)
+        split.setSizes([740, 460])
         root.addWidget(split, 1)
 
         # NAME (emm919, Nutzer 14.11.2026: "eigentlich auch ein nicht
@@ -1040,6 +1110,14 @@ class MarketStocks:
         summe = QLabel("")
         summe.setStyleSheet(f"color:{theme.MUTED};")
         kopf.addWidget(summe, 0)
+        # DECKUNG DER GANZEN DOCTRINE ALS BALKEN (emm1089) - gefuellt
+        # unten, sobald die Schiffe gerechnet sind; ohne Marktabruf
+        # bleibt er weg (kein leerer Balken, emm919).
+        deck = QProgressBar()
+        deck.setRange(0, 100)
+        deck.setFixedWidth(200)
+        deck.hide()
+        kopf.addWidget(deck, 0)
         # DECKUNGS-VERLAUF (emm933) - neben den Summen, am aktuellen Hub.
         _mk933 = getattr(self, "_ms_markt", None) or {}
         try:
@@ -1166,6 +1244,7 @@ class MarketStocks:
         _fits = _ziel = 0
         _gap = 0.0
         _mit = False
+        _pcts1089 = []
         card._schiffe = []                        # b-Suite
         card._add_kn = add_kn                     # b-Suite
         for d in docs:
@@ -1178,6 +1257,7 @@ class MarketStocks:
                 _mit = True
                 _fits += int(_e.get("fits") or 0)
                 _ziel += int(_e.get("ziel") or 0)
+                _pcts1089.append(float(_e.get("pct") or 0.0))
             _gap += float(getattr(k, "_ms_gap868", 0.0) or 0.0)
         if _mit:
             summe.setText(t("ships {fits}/{ziel} · gap {isk} ISK")
@@ -1188,6 +1268,24 @@ class MarketStocks:
                                "coverage below."))
         else:
             summe.setText(t("{n} ship(s)").format(n=len(docs)))
+        if _pcts1089:
+            # DAS SCHWAECHSTE SCHIFF ENTSCHEIDET (dieselbe Regel wie die
+            # Liste rechts, emm932/933).
+            _p1089 = min(_pcts1089)
+            _f1089 = self._ms_balken_farbe(_p1089)
+            deck.setValue(int(round(_p1089)))
+            deck.setFormat(t("stock {pct} %").format(pct=f"{_p1089:.0f}"))
+            deck.setStyleSheet(
+                f"QProgressBar{{border:1px solid {theme.BORDER}; "
+                f"border-radius:{theme.RAD_KLEIN}; "
+                f"background:{theme.schleier(0.05)}; "
+                f"color:{theme.TEXT}; font-weight:700;}} "
+                f"QProgressBar::chunk{{background:{_f1089};}}")
+            deck.setToolTip(t(
+                "Stock of the whole doctrine: its weakest ship decides "
+                "- a doctrine with one ship missing cannot be flown."))
+            deck.show()
+        card._deck_balken = deck                  # b-Suite
         card._summe_lbl = summe                   # b-Suite
         card._verlauf933 = _vw933                 # b-Suite
         self._ms_ordner_karten[str(ordner)] = card
@@ -1514,6 +1612,11 @@ class MarketStocks:
         tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         tbl.setSelectionBehavior(QTableWidget.SelectRows)
         tbl.verticalHeader().setVisible(False)
+        # BESTAND JE ITEM ALS BALKEN + PROZENT in der Namens-Zelle (emm1089).
+        tbl.setItemDelegateForColumn(1, BestandsBalkenDelegate(tbl))
+        tbl.horizontalHeaderItem(1).setToolTip(t(
+            "The percentage and the thin bar show how much of the "
+            "target quantity of this item is buyable here."))
         # RECHTSKLICK WIE MARKET STATS + "Copy" (emm930).
         kopier_menue(tbl, lambda pos, d=doc, tb=tbl:
                      self._ms_pos_menue(d, tb, pos))
@@ -1597,6 +1700,10 @@ class MarketStocks:
             # ---- (2) FEHLT: die eine Zahl, auf die es ankommt --------
             _fe = int(p.get("fehlt_stk", 0) or 0)
             pct = p.get("pct")
+            if pct is not None:
+                it_nm.setData(MS_PCT_ROLLE, float(pct))
+                it_nm.setData(MS_PCT_FARBE_ROLLE,
+                              self._ms_balken_farbe(float(pct)))
             it_fe = QTableWidgetItem(f"{_fe:,}")
             it_fe.setForeground(QColor(theme.RED if _fe > 0
                                        else theme.GREEN))
@@ -2403,13 +2510,8 @@ class MarketStocks:
         if neu:
             self._render_shopping()
             self.shopping_load_prices()
-        # EINKAUFSLISTE LINKS EINBLENDEN (emm1007, Nutzer 23.11.2026: "Dein
-        # Vorschlag von Doctrines gefaellt mir sehr gut"). Der Doctrines-
-        # Reiter hat seit emm1005 die kurze Leiste ohne "Shopping list" - wer
-        # hier etwas darauf legt, will dorthin. Derselbe Merker wie im
-        # Bauplan (emm958); auch wenn alles schon darauf stand.
-        if neu or drauf:
-            self._nav_shopping_bau_merken()
+        # (Die Einkaufsliste steht im Industry-Reiter seit emm1253 fest in
+        # der linken Leiste - der Merker aus emm1007 ist entfallen.)
         _zusatz = ""
         if drauf:
             _zusatz += " " + t("{n} were already on the list.").format(n=drauf)
@@ -2990,7 +3092,7 @@ class MarketStocks:
     MS_HAKEN_BOX = 20
     MS_HAKEN_ZEILE = 32
     MS_HAKEN_SPALTE = 40
-    MS_DOC_KNOPF_MIN = 260
+    MS_DOC_KNOPF_MIN = 200          # emm1088: 260 -> 200 (Liste schmaler)
     MS_DOC_ZEILE = 36
 
     def _ms_docs_breite(self):
