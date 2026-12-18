@@ -1153,6 +1153,39 @@ def _resolve_type_single(tid):
     return None
 
 
+# (emm1448) Namen, die in dieser Sitzung schon frisch geholt wurden, und bis
+# wann nach einem Netzfehler nicht wieder gefragt wird.
+_NAMEN_GEPRUEFT = set()
+_NAMEN_PAUSE_BIS = [0.0]
+
+
+def namen_auffrischen(type_ids) -> tuple:
+    """Die Namen dieser Typen NEU von ESI holen - am Speicher vorbei - und
+    speichern (emm1448). -> (Zahl der beantworteten ids, {type_id: (alter
+    Name, neuer Name)} der geaenderten). Ohne Netz (0, {}); der Speicher
+    bleibt dann, wie er ist."""
+    ids = sorted({int(t) for t in (type_ids or ()) if int(t) > 0})
+    if not ids:
+        return 0, {}
+    alt = {}
+    for i in range(0, len(ids), 500):
+        alt.update(store.cached_names(ids[i:i + 500]))
+    neu = {}
+    for i in range(0, len(ids), 1000):
+        _teil1450 = _resolve_names_chunk(ids[i:i + 1000])
+        if not _teil1450:
+            # (emm1450) ohne Antwort nicht 20 weitere Male fragen - der
+            # naechste Programmstart versucht es wieder.
+            break
+        neu.update(_teil1450)
+    geaendert = {int(t): (alt.get(t), n) for t, n in neu.items()
+                 if n and alt.get(t) != n}
+    if geaendert:
+        store.save_names({t: n for t, (_a, n) in geaendert.items()})
+    _NAMEN_GEPRUEFT.update(neu)
+    return len(neu), geaendert
+
+
 def resolve_names(type_ids) -> dict:
     """Resolve typeIDs -> names, using cache + ESI /universe/names/. Resilient to
     individual bad ids (one bad id no longer blanks the whole batch). IDs that
@@ -1161,6 +1194,28 @@ def resolve_names(type_ids) -> dict:
     # und ist kein Item - /universe/names/ wuerde den ganzen Block ablehnen).
     ids = sorted(set(int(t) for t in type_ids if int(t) > 0))
     result = store.cached_names(ids)
+    # (emm1448) VERALTETE NAMEN SELBST HEILEN: traegt ein gespeicherter Name
+    # auch einen ANDEREN Typ, stimmt mindestens einer nicht mehr (CCP
+    # benennt um und vergibt alte Namen neu) - diese ids werden frisch
+    # geholt, statt dem Speicher zu glauben. Je Sitzung einmal je id; nach
+    # einem Netzfehler zehn Minuten Ruhe.
+    try:
+        import time as _t1448
+        if _t1448.time() >= _NAMEN_PAUSE_BIS[0]:
+            _verd1448 = [t for t in store.doppelte_namen_ids(ids)
+                         if t not in _NAMEN_GEPRUEFT]
+            if _verd1448:
+                _fr1448 = {}
+                for i in range(0, len(_verd1448), 1000):
+                    _fr1448.update(_resolve_names_chunk(_verd1448[i:i + 1000]))
+                if _fr1448:
+                    _NAMEN_GEPRUEFT.update(_fr1448)
+                    store.save_names(_fr1448)
+                    result.update(_fr1448)
+                else:
+                    _NAMEN_PAUSE_BIS[0] = _t1448.time() + 600.0
+    except Exception:
+        pass
     missing = [t for t in ids if t not in result]
     new = {}
     for i in range(0, len(missing), 1000):
@@ -1270,6 +1325,9 @@ def fetch_active_jobs(client_id: str, character_id: int,
             "end_date": j.get("end_date"),
             "completed_date": j.get("completed_date"),
             "status": st,
+            # ERFOLGE EINES ABGELIEFERTEN JOBS (emm1382) - bei Invention die
+            # gelungenen Versuche; nur fuer `werkzeuge/zeige_invention.py`.
+            "successful_runs": j.get("successful_runs"),
         })
     return out
 
@@ -1759,6 +1817,7 @@ def fetch_corporation_jobs(client_id: str, character_id: int,
             "end_date": j.get("end_date"),
             "completed_date": j.get("completed_date"),
             "status": st,
+            "successful_runs": j.get("successful_runs"),      # emm1382
             "corporation_id": int(corporation_id),
             # Wer hat den Job gestartet? Corp-Jobs laufen auf den SLOTS
             # dieses Charakters (emm389, HerrLades-Screenshot 03.10.2026).
@@ -2202,7 +2261,7 @@ def station_location_ids(client_id: str, character_id: int) -> set:
 
 def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
                       region: int = config.FORGE_REGION,
-                      buy_reichweite: bool = False) -> dict:
+                      buy_reichweite: bool = False, system: int = None) -> dict:
     """Full order ladder for one item at a station.
     Returns {'sell': [(price, qty) ascending], 'buy': [(price, qty) descending],
     'ids': {order_id: price}}. `ids` (emm321): das Orderbuch ist frischer als
@@ -2225,11 +2284,24 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
     erreicht - GENAU (Sprungzahl aus ESI, `hubs.reichweite_erreicht`),
     dieselbe Regel wie der Markt-Scan (emm1119). Vorher nahm die
     Einkaufsliste fuer ihren Ueberbiet-Preis nur die Orders IN der Station
-    und lag damit unter einer Perimeter-Order, die bis Jita reicht."""
+    und lag damit unter einer Perimeter-Order, die bis Jita reicht.
+
+    `system` (emm1471): das Sonnensystem des Ortes, wenn der Aufrufer es
+    kennt - bei einer SPIELER-STRUKTUR als `station`. Dann gilt auch mit
+    Flag die genaue Sprungzahl; unbekannte Entfernungen zaehlen dort mit.
+    Zusaetzlich im Ergebnis: `aussen` [(Preis, Menge, order_id)] - die
+    mitgezaehlten Kauf-Orders ANDERER Orte; `hub_kauf` [(Preis, Menge,
+    order_id, System)] - Kauf-Orders an einem Handels-Hub
+    der Region, die diesen Ort NICHT erreichen. Ob sie Konkurrenz sind,
+    haengt an der Reichweite der EIGENEN Order (`hubs.eigene_order_deckt`)."""
+    from . import hubs as _hubs1120
     url = f"{config.ESI_BASE}/markets/{region}/orders/"
     sell, buy = [], []
     ids = {}
-    draussen1120, hubsys1120 = [], None
+    draussen1120, hubsys1120 = [], system
+    aussen, hub_kauf = [], []
+    _hubst1471 = _hubs1120.hub_stationen()
+    _genau1471 = system is not None or not buy_reichweite
     page = 1
     while True:
         r = _get_with_retry(url, params={"type_id": type_id, "order_type": "all",
@@ -2240,12 +2312,19 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
             if o["location_id"] == station and hubsys1120 is None:
                 hubsys1120 = o.get("system_id")
             if o["location_id"] != station:
-                if not (buy_reichweite and o.get("is_buy_order")
-                        and str(o.get("range")) not in ("station", "solarsystem")):
-                    if (not buy_reichweite and o.get("is_buy_order")
-                            and str(o.get("range")) != "station"):
-                        draussen1120.append(o)
+                if not o.get("is_buy_order"):
                     continue
+                _rg1471 = str(o.get("range"))
+                if _genau1471 and _rg1471 != "station":
+                    draussen1120.append(o)      # unten: erreicht sie uns?
+                    continue
+                if _genau1471 or _rg1471 in ("station", "solarsystem"):
+                    if o["location_id"] in _hubst1471:
+                        hub_kauf.append((o["price"], o["volume_remain"],
+                                         o.get("order_id"), o.get("system_id")))
+                    continue
+                aussen.append((o["price"], o["volume_remain"],
+                               o.get("order_id")))
             (buy if o["is_buy_order"] else sell).append((o["price"], o["volume_remain"]))
             if o.get("order_id") is not None:
                 ids[int(o["order_id"])] = float(o["price"])
@@ -2255,7 +2334,6 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
         page += 1
     if draussen1120:
         try:
-            from . import hubs as _hubs1120
             if hubsys1120 is None and any(
                     str(o.get("range")) != "region" for o in draussen1120):
                 hubsys1120 = _hubs1120.station_system(station)
@@ -2265,17 +2343,25 @@ def fetch_type_orders(type_id: int, station: int = config.JITA_STATION,
             _spr1120 = (_hubs1120.spruenge_viele(_sys1120, hubsys1120)
                         if (_sys1120 and hubsys1120 is not None) else {})
             for o in draussen1120:
-                if _hubs1120.reichweite_erreicht(
+                _unklar = (buy_reichweite and int(o.get("system_id") or 0)
+                           in _spr1120 and _spr1120[int(o["system_id"])] is None)
+                if _unklar or _hubs1120.reichweite_erreicht(
                         o.get("range"), o.get("system_id"), hubsys1120,
                         _spr1120):
                     buy.append((o["price"], o["volume_remain"]))
+                    aussen.append((o["price"], o["volume_remain"],
+                                   o.get("order_id")))
                     if o.get("order_id") is not None:
                         ids[int(o["order_id"])] = float(o["price"])
+                elif o["location_id"] in _hubst1471:
+                    hub_kauf.append((o["price"], o["volume_remain"],
+                                     o.get("order_id"), o.get("system_id")))
         except Exception:
             pass      # dann bleibt es beim Stand der Station
     sell.sort(key=lambda x: x[0])
     buy.sort(key=lambda x: x[0], reverse=True)
-    return {"sell": sell, "buy": buy, "ids": ids}
+    return {"sell": sell, "buy": buy, "ids": ids, "aussen": aussen,
+            "hub_kauf": hub_kauf}
 
 
 def resolve_corp_id(name: str):

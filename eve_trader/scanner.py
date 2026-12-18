@@ -737,7 +737,8 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
 
     pre = []
     for s in snapshot:
-        sell, buy = s["sell_min"], s["buy_max"]
+        # (emm1473) `buy` = was die eigene Kauf-Order schlagen muss
+        sell, buy = s["sell_min"], store.kauf_zu_schlagen(s)
         if sell <= 0:
             continue
         if mode == "flip" and buy <= 0:
@@ -982,7 +983,7 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 # vs. Historie da, Volumen wirklich zu niedrig.
                 _d("no_history" if st["n"] <= 0 else "vol_filtered")
                 continue
-            sell, buy = s["sell_min"], s["buy_max"]
+            sell, buy = s["sell_min"], store.kauf_zu_schlagen(s)   # emm1473
             avg = st["avg"]
             # ---- BUY-SIDE FILL: the real "is this a flip?" test ------------
             # A fat daily range means nothing if it all happens up at the SELL

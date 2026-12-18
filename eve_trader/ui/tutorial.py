@@ -41,6 +41,20 @@ def lage_am_hilfe_knopf(links, oben, breite, hoehe, popup_breite,
             int(oben) + int(hoehe) + 8)
 
 
+def lage_neben_leiste(zweig, leiste_links, leiste_breite, eintrag_oben,
+                      popup_breite):
+    """Wo das Popup der Tour einer SEITENLEISTE steht (emm1489): NEBEN der
+    Leiste, auf Hoehe des Eintrags, von dem gerade die Rede ist - unter dem
+    Eintrag laege es ueber den naechsten Eintraegen. Linke Leiste
+    ("help:sidebar") -> rechts daneben, rechte Industrie-Leiste
+    ("help:rail") -> links daneben. Andere Touren -> None. Rein."""
+    if zweig == "help:sidebar":
+        return (int(leiste_links) + int(leiste_breite) + 12, int(eintrag_oben))
+    if zweig == "help:rail":
+        return (int(leiste_links) - int(popup_breite) - 12, int(eintrag_oben))
+    return None
+
+
 def lage_bei_grossem_element(ax, ay, aw, ah, b, h, f_links, f_unten):
     """Wo das Popup einer Hilfe-Tour steht, wenn UNTER dem Element kein
     Platz im Fenster ist (emm1365, gemessen: bei Listen, Kartenfeldern und
@@ -122,13 +136,19 @@ def schritte(zweig):
              t("Materials"),
              t("Every material of the plan: what you own, what is missing and what you build yourself."),
              None, None),
+            # (emm1428) VOR dem Einkauf - der Knopf heisst "Freeze plan - then
+            # buy" (emm1403); vorher stand der Schritt am Ende der Tour.
+            (("_bd_save_btn", "_bd_frozen_btn"),
+             t("Save and freeze"),
+             t("Freeze before you buy: prices and quantities stay fixed. A frozen plan cannot be changed until you unfreeze it."),
+             None, None),
             ("_bd_mat_copy_btn",
              t("Create a shopping list"),
              t("Click \u201eCreate shopping list\u201c: a window shows what the plan still has to buy."),
              None, None),
             ("_bd_mat_copy_btn",
              t("Buy in game"),
-             t("There \u201eCopy ALL missing materials\u201c copies the list for EVE's Multibuy; \u201e\u2192 Shopping list (buy orders)\u201c moves it to the left sidebar."),
+             t("There \u201eCopy for Multibuy (sell orders)\u201c copies the list for EVE's Multibuy; \u201eGo to Shopping List\u201c opens the shopping list for this plan."),
              None, None),
             ("bd:tab:" + t("Run planner"),
              t("Run planner"),
@@ -141,10 +161,6 @@ def schritte(zweig):
             ("bd:tab:" + t("Run planner"),
              t("Fast or long jobs"),
              t("Every stage has a slider in its title row: left = as fast as possible, right = long jobs on fewer slots."),
-             None, None),
-            (("_bd_save_btn", "_bd_frozen_btn"),
-             t("Save and freeze"),
-             t("Freezing keeps prices and quantities of the day you bought. A frozen plan cannot be changed until you unfreeze it."),
              None, None),
             (None,
              t("That is the build plan"),
@@ -318,7 +334,7 @@ def schritte(zweig):
              t("Enter each place you build in once \u2013 it is then available in every build plan."),
              None, None),
             ("_struct_link_btn",
-             t("Link the real locations"),
+             t("Find locations and link all"),
              t("Finds the real EVE structures in your assets and orders. Only then the material lying there counts in the build plan."),
              None, None),
             ("_struct_zuweis_box",
@@ -433,9 +449,13 @@ def schritte(zweig):
              t("Portfolio"),
              t("Everything you hold for trading: what you paid, what it sells for at your hub and what to do with it."),
              None, None),
-            (("pf_char", "refresh_btn"),
-             t("Character and Refresh"),
-             t("Pick whose items you see. \u201eRefresh\u201c loads your data from EVE again."),
+            ("pf_listen_btn",
+             t("Items from"),
+             t("List everything, only trade items, or only what one of your build plans built."),
+             None, None),
+            ("refresh_btn",
+             t("Refresh"),
+             t("\u201eRefresh\u201c loads your data from EVE again. MoMa also does it by itself when the data is older than 30 minutes."),
              None, None),
             (("k_wealth_c", "k_wallet_c", "k_invested_c", "k_value_c", "k_pl_c", "k_flag_c"),
              t("Key figures"),
@@ -445,9 +465,127 @@ def schritte(zweig):
              t("The list"),
              t("\u201eStatus\u201c says what to do: sell, hold, or no purchase price. The reason is in the cell's tooltip."),
              None, None),
+            (("pf_nur_hub", "pf_markt_zeigen"),
+             t("Two switches"),
+             t("\u201eOnly at hub\u201c: only what is at the hub chosen at the top. \u201eShow items in market\u201c: also what stands in your sell orders."),
+             None, None),
             ("opt:cont_box",
              t("Containers"),
              t("Containers you exclude here do not count towards stock, signals or profit."),
+             None, None),
+            (None,
+             t("That is this page"),
+             t("Open this help again any time with the \u201e?\u201c button."),
+             None, None),
+        ]
+    # (emm1489, Nutzer 18.12.2026 am Bild der rechten Leiste: "hier auch
+    # ein '?' Symbol dass alle Tabs in der rechten Sidebar kurz erklaert.
+    # Dasselbe fuer die linke sidebar.") Je Eintrag EIN Satz; die Tour
+    # wechselt KEINE Seite ("rail:<n>" bzw. "nav:<x>" ohne Tab-Schluessel).
+    # Wo eine Seite ihre eigene Tour hat, steht hier deren erster Satz -
+    # EIN Text je Seite, keine zweite Beschreibung.
+    # (emm1493) DER GLOBALE HUB - "?" links neben der Hub-Auswahl.
+    if zweig == "help:hub":
+        return [
+            (None, t("The global hub"),
+             t("The market Eve MoMa works with. Prices, margins and deals on almost every page come from this one place."),
+             None, None),
+            ("g_hub", t("Where it applies"),
+             t("Daytrade, Swing, Portfolio, Sell list, Order update, Shopping list and Industry use it. Only Regional Trading picks its own two hubs."),
+             None, None),
+            ("g_scan_btn", t("After switching"),
+             t("Run \u201eMarket scan\u201c again after you switch \u2013 until then the pages still show the prices of the old hub."),
+             None, None),
+            ("g_struct_btn", t("Add a hub"),
+             t("The \u201e+\u201c adds a player structure or any NPC station: dock there, right-click its name, \u201eCopy Info\u201c, paste it here."),
+             None, None),
+            ("g_struct_btn", t("What a structure needs"),
+             t("A linked character with docking and market access there. Link characters under \u201eCharacters\u201c."),
+             None, None),
+            ("g_hub", t("Remove a hub"),
+             t("Select it, right-click the hub box and choose \u201eRemove \u2026 from the list\u201c. The five big NPC hubs cannot be removed."),
+             None, None),
+            (None, t("That is the hub"),
+             t("Open this help again any time with the \u201e?\u201c button."),
+             None, None),
+        ]
+    if zweig in ("help:rail", "help:sidebar"):
+        def _satz(seite):
+            return schritte("help:" + seite)[0][2]
+        _ende = (None, t("That is this bar"),
+                 t("Open this help again any time with the \u201e?\u201c button."),
+                 None, None)
+        if zweig == "help:rail":
+            return [
+                (None, t("The industry bar"),
+                 t("Everything for building. One sentence per entry \u2013 this help does not switch pages."),
+                 None, None),
+                ("rail:0", t("Scanner"), _satz("scanner"), None, None),
+                ("rail:1", t("My blueprints"), _satz("blueprints"), None, None),
+                ("rail:5", t("Build from stock"), _satz("bfs"), None, None),
+                ("rail:new", t("New build plan"),
+                 t("Starts a build plan for an item you choose \u2013 search it by name."),
+                 None, None),
+                ("rail:2", t("My build plans"),
+                 t("Your saved build plans with progress and profit. Open one to go on building."),
+                 None, None),
+                ("rail:8", t("Doctrines"), _satz("doctrines"), None, None),
+                ("rail:4", t("Industry jobs"), _satz("jobs"), None, None),
+                ("rail:7", t("Assets"),
+                 t("What your characters own and where it lies."), None, None),
+                ("rail:6", t("Stock locations"), _satz("stock"), None, None),
+                ("rail:3", t("Structures"), _satz("structures"), None, None),
+                _ende]
+        return [
+            (None, t("The tools bar"),
+             t("Trading and account pages. One sentence per entry \u2013 this help does not switch pages."),
+             None, None),
+            ("nav:portfolio", t("Portfolio"), _satz("portfolio"), None, None),
+            ("nav:profit", t("Profits"), _satz("profit"), None, None),
+            ("nav:shopping", t("Shopping list"), _satz("shopping"), None, None),
+            ("nav:sell", t("Sell list"), _satz("sell"), None, None),
+            ("nav:orders", t("Order update"), _satz("orders"), None, None),
+            ("nav:transactions", t("Transactions"),
+             t("Every buy and sell EVE reports. This is where profit comes "
+               "from."), None, None),
+            ("nav:market", t("Price history"),
+             t("The price of a single item over time - useful before you "
+               "commit to a big buy."), None, None),
+            ("nav:mstats", t("Market stats"),
+             t("Your regions ranked by ISK traded in 90 days, with the top items of each place."),
+             None, None),
+            ("nav:characters", t("Characters"),
+             t("Link your characters here - wallet, assets and orders come from them. A player structure becomes a hub with the \u201e+\u201c button next to the hub at the top."),
+             None, None),
+            ("nav:settings", t("Settings"),
+             t("Sales tax, broker fees, colour theme and interface size. Worth a look once."),
+             None, None),
+            _ende]
+    if zweig == "help:profit":
+        return [
+            (None,
+             t("Profits"),
+             t("Your real profit from finished sales: what you sold, minus what it cost, sales tax and broker fees."),
+             None, None),
+            ("pr_listen_btn",
+             t("Profit from"),
+             t("Count all sales, only trades, or only what one or more of your build plans built."),
+             None, None),
+            ("pr_window",
+             t("Period"),
+             t("How far back sales count. \u201eAll\u201c is the safest: a short period can cut off the purchases that belong to a sale."),
+             None, None),
+            ("opt:pr_aus_btn",
+             t("Exclude from trading"),
+             t("For a character that does not trade, e.g. a PVP character: its purchases and sales no longer count. Click again to count them."),
+             None, None),
+            (("pk_margin_c", "pk_net_c", "pk_rev_c", "pk_trades_c"),
+             t("Key figures"),
+             t("Margin, net profit, revenue and number of sales - for the chosen period and selection."),
+             None, None),
+            ("pr_table",
+             t("The list"),
+             t("One row per item: what you paid or what it cost to build, your average sale price and the profit. A hammer marks built items."),
              None, None),
             (None,
              t("That is this page"),
@@ -460,17 +598,31 @@ def schritte(zweig):
              t("Shopping list"),
              t("Everything you want to buy: from Daytrade, Swing, build plans or added by hand."),
              None, None),
+            (("sh_listen_btn", "sh_plan_art"),
+             t("Shopping for"),
+             t("Tick your standard trading list and/or frozen build plans. Several plans are added up. The switch sets buy orders or sell orders."),
+             None, None),
             (("sh_name", "sh_qty"),
              t("Add an item"),
              t("Type any item name and a quantity, then \u201eAdd\u201c."),
              None, None),
             ("_sh_copy_btn",
              t("Copy multibuy"),
-             t("Copies build plan, swing and manual items for instant purchase. Daytrade items are left out \u2013 they need a buy order."),
+             # (emm1404) nach der KAUFART der Zeile, nicht mehr nach ihrer
+             # Herkunft - auch Plan-Zeilen koennen auf "Buy order" stehen.
+             t("Copies the rows set to instant purchase for EVE's Multibuy. If none is left, it copies the build plan rows set to \u201eBuy order\u201c instead."),
              None, None),
             (("_sh_step_toggle", "_sh_next_btn"),
              t("Work-through mode"),
              t("\u201eNext\u201c opens every open item in game one after the other and copies the buy order price. You place the order."),
+             None, None),
+            # (emm1404, Nutzer 13.12.2026: "in der shopping list erwaehne auch
+            # hier im tooltipp das man den Next button per rechtsklick auf
+            # einen shortcut legen kann") - derselbe Schritt wie in "Order
+            # update"; die Taste ist dieselbe (`_ord_next_taste_menue`).
+            (("_sh_step_toggle", "_sh_next_btn"),
+             t("A key for \u201eNext\u201c"),
+             t("Right-click \u201eNext\u201c \u2192 \u201eAssign a key \u2026\u201c. The key then presses \u201eNext\u201c even while MoMa is in the background, e.g. from inside the game."),
              None, None),
             ("_sh_tools_btn",
              t("Tools"),
@@ -490,6 +642,21 @@ def schritte(zweig):
             (None,
              t("Sell list"),
              t("What you want to sell, with a sale price for each item. It fills from the portfolio: everything marked SELL there."),
+             None, None),
+            ("sl_listen_btn",
+             t("Selling for"),
+             t("Tick your trading list and/or build plans. A plan lists its end products with build cost, hub price, profit and the price for your target margin."),
+             None, None),
+            # (emm1394) WANN "SELL"? (Discord, Spaceballs 2: "Add that bit of
+            # info to the '?' so people understand what the criteria for
+            # filling the sell list is"; Nutzer 13.12.2026: "Erwaehne ... das
+            # mit der Zielmarge und wo sie einstellbar ist in settings - mache
+            # settings im Namen als button zum draufklicken der Button fuehrt
+            # einem dahin und laesst es blinken"). Der Verweis
+            # "settings:<Feld>" wird in `TutorialFenster._link` aufgeloest.
+            (None,
+             t("When does an item get SELL?"),
+             t("When its net margin (after tax and broker) reaches your target margin. Set it in <a href=\"settings:s_margin\">Settings</a> \u2013 click the word."),
              None, None),
             ("_sell_target_btn",
              t("All at target price"),
@@ -522,13 +689,23 @@ def schritte(zweig):
              t("Order update"),
              t("Shows which of your open orders were outbid or undercut and helps you reprice them quickly."),
              None, None),
-            (("ord_char", "_ord_load_btn"),
+            ("ord_listen_btn",
+             t("Orders for"),
+             t("Starts with your trade orders only. Tick build plans to see their orders too \u2013 the line next to it says how many are hidden."),
+             None, None),
+            ("_ord_load_btn",
              t("Check orders"),
              t("Fetches your open orders and the market prices and marks where you were outbid or undercut. EVE caches orders up to ~20 min."),
              None, None),
+            # (emm1404, Nutzer 13.12.2026, Bild des Schritts "Two lists": "es
+            # sind jetzt 3 Tabs").
             ("_orders_inner",
-             t("Two lists"),
-             t("Buy orders (outbid?) and sell orders (undercut?) are checked separately \u2013 one tab each."),
+             t("Three lists"),
+             t("Buy orders (outbid?), sell orders (undercut?) and orders running out \u2013 one tab each."),
+             None, None),
+            ("_ord_ablauf_karte",
+             t("Orders running out"),
+             t("The third tab: your open orders whose time on the market ends soon, with the new price and whether adjusting is worth it."),
              None, None),
             (("_ord_step_toggle", "_ord_next_btn"),
              t("Work-through mode"),
@@ -543,7 +720,7 @@ def schritte(zweig):
              t("While MoMa is running, the key belongs to MoMa alone \u2013 no other program reacts to it. Pick one you need nowhere else."),
              None, None),
             ("_ord_int_cb",
-             t("Skip recently updated"),
+             t("Skip if updated within"),
              t("On: \u201eNext\u201c skips orders you repriced less than this long ago. Off: every flagged order is offered again."),
              None, None),
             ("_ord_erl_spin",
@@ -661,7 +838,7 @@ def schritte(zweig):
              t("Reserves the material of this plan, so other plans buy their own. Amber means reserved."),
              None, None),
             ("plan:card", t("Frozen plans"),
-             t("Freeze a plan in the build plan window after buying: prices and quantities stay as they were that day."),
+             t("Freeze a plan in the build plan window before buying: prices and quantities stay as they are that day."),
              None, None),
             ("plan:sell", t("Sell list"),
              t("Puts the end products on the sell list, with the build cost as purchase price."),
@@ -681,9 +858,25 @@ def schritte(zweig):
         ]
     if zweig == "trading":
         return [
+            # IN DER REIHENFOLGE DES HANDELS (emm1491, Nutzer 18.12.2026:
+            # "ueberdenke die Reihenfolge des Tutorial und dann mache es so
+            # wie es sein soll deiner Meinung nach"). Vorher kamen nach Hub
+            # und Market scan NEUN Seiten der linken Leiste (alle noch leer),
+            # erst dann der erste Deal, und die Gebuehren (Settings) an
+            # 12. Stelle. Jetzt: EINRICHTEN (Charakter, Gebuehren, Hub,
+            # Preise) -> FINDEN (Daytrade, Swing, Regional) -> KAUFEN
+            # (Shopping list) -> HALTEN (Portfolio) -> VERKAUFEN (Sell list,
+            # Order update) -> ERGEBNIS (Transactions, Profits) ->
+            # NACHSCHLAGEN (Price history, Market stats - neu in der Tour).
+            # Die Texte sind unveraendert.
             (None, t("Welcome to EVE-MoMa"),
              t("This tour shows you the trading side in a few short steps. "
                "You can keep clicking in the tool while it runs."), None, None),
+            ("nav:characters", t("Characters"),
+             t("Link your characters here - wallet, assets and orders come from them. A player structure becomes a hub with the \u201e+\u201c button next to the hub at the top."),
+             "characters", None),
+            ("nav:settings", t("Settings"),
+             t("Sales tax, broker fees, colour theme and interface size. Worth a look once."), "settings", None),
             ("g_hub", t("Your hub"),
              t("Everything is calculated for this market. Pick the station "
                "you trade at - your own structures can be added later."),
@@ -691,38 +884,6 @@ def schritte(zweig):
             ("g_scan_btn", t("Market scan"),
              t("This fetches the prices. Without it the deal lists stay "
                "empty."), None, None),
-            ("nav:characters", t("Characters"),
-             t("Link your characters here - wallet, assets and orders come "
-               "from them. Only once a character sits in a player structure "
-               "can you add it as a hub with \u201e+ Structure\u201c above."),
-             "characters", None),
-            ("nav:portfolio", t("Portfolio"),
-             t("Shows you when to sell an item and when to hold it a "
-               "little longer until the margin is right \u2013 you read "
-               "that off the \u201eStatus\u201c column."),
-             "portfolio", None),
-            ("nav:profit", t("Profits"),
-             t("Real profit per item after your sales tax and broker fees."),
-             "profit", None),
-            ("nav:shopping", t("Shopping list"),
-             t("Your buying list for TRADING. Right-click an item in "
-               "Daytrade, Swing or Regional to put it in here."),
-             "shopping", None),
-            ("nav:sell", t("Sell list"),
-             t("What is ready to be sold, with the price it should fetch."),
-             "sell", None),
-            ("nav:orders", t("Order update"),
-             t("Shows which of your orders were undercut and what the new "
-               "price would be."), "orders", None),
-            ("nav:transactions", t("Transactions"),
-             t("Every buy and sell EVE reports. This is where profit comes "
-               "from."), "transactions", None),
-            ("nav:market", t("Price history"),
-             t("The price of a single item over time - useful before you "
-               "commit to a big buy."), "market", None),
-            ("nav:settings", t("Settings"),
-             t("Sales tax, broker fees and your structures. Worth a look "
-               "once."), "settings", None),
             ("nav:deals", t("Daytrade"),
              t("Buy and sell at the SAME station: you profit from the gap "
                "between buy and sell orders."), "deals", None),
@@ -762,6 +923,33 @@ def schritte(zweig):
              t("Load deals"),
              t("Nothing loads until BOTH hubs are picked. The hub at the top "
                "does not matter here."), "region", None),
+            ("nav:shopping", t("Shopping list"),
+             t("Your buying list for TRADING. Right-click an item in "
+               "Daytrade, Swing or Regional to put it in here."),
+             "shopping", None),
+            ("nav:portfolio", t("Portfolio"),
+             t("Shows you when to sell an item and when to hold it a "
+               "little longer until the margin is right \u2013 you read "
+               "that off the \u201eStatus\u201c column."),
+             "portfolio", None),
+            ("nav:sell", t("Sell list"),
+             t("What is ready to be sold, with the price it should fetch."),
+             "sell", None),
+            ("nav:orders", t("Order update"),
+             t("Shows which of your orders were undercut and what the new "
+               "price would be."), "orders", None),
+            ("nav:transactions", t("Transactions"),
+             t("Every buy and sell EVE reports. This is where profit comes "
+               "from."), "transactions", None),
+            ("nav:profit", t("Profits"),
+             t("Real profit per item after your sales tax and broker fees."),
+             "profit", None),
+            ("nav:market", t("Price history"),
+             t("The price of a single item over time - useful before you "
+               "commit to a big buy."), "market", None),
+            ("nav:mstats", t("Market stats"),
+             t("Your regions ranked by ISK traded in 90 days, with the top items of each place."),
+             "mstats", None),
             # KEIN BLINKEN AM SCHLUSS (Nutzer, Sitzung 17): es gibt nichts
             # mehr zu klicken - ein blinkender Knopf fordert nur dazu auf.
             (None, t("That is the trading side"),
@@ -818,14 +1006,12 @@ def schritte(zweig):
          t("Which of your blueprints the plan uses, with their ME and TE."),
          None, None),
         (("bd:tab:" + t("Materials"), "_bd_mat_copy_btn"), t("Materials"),
-         t("What is missing and what is covered. 'Create shopping list' puts "
-           "exactly that into your cart."), None, None),
+         t("What is missing and what is covered. 'Create shopping list' puts exactly that onto your shopping list."), None, None),
         ("bd:tab:" + t("Run planner"), t("Run planner"),
          t("Splits the jobs across your characters by skills and free job "
            "slots."), None, None),
         (("_bd_save_btn", "_bd_frozen_btn"), t("Save and freeze"),
-         t("Freezing keeps prices and quantities of the day you bought. A "
-           "frozen plan cannot be changed until you unfreeze it."), None, None),
+         t("Freeze before you buy: prices and quantities stay fixed. A frozen plan cannot be changed until you unfreeze it."), None, None),
         (None, t("That is the industry side"),
          t("You can start this tour again any time with the button on the "
            "bottom left."), "portfolio", None),
@@ -909,6 +1095,12 @@ class TutorialFenster(QFrame):
         self.text.setWordWrap(True)
         self.text.setStyleSheet(
             f"color:{theme.TEXT}; font-size:15px; background:transparent;")
+        # (emm1394) EIN WORT IM TEXT KANN EIN KNOPF SEIN: `<a
+        # href="settings:<Feld>">` springt in die Einstellungen und laesst
+        # das Feld blinken (`_link`).
+        self.text.setOpenExternalLinks(False)
+        self.text.linkActivated.connect(lambda ziel: self._link(ziel))
+        self._link_zurueck = None
         v.addWidget(self.text)
 
         z = QHBoxLayout()
@@ -955,6 +1147,17 @@ class TutorialFenster(QFrame):
             name = name[4:]
         if name.startswith("nav:"):
             return (getattr(self.mw, "_nav_buttons", None) or {}).get(name[4:])
+        if name.startswith("rail:"):
+            # (emm1489) Eintrag der rechten Industrie-Leiste OHNE
+            # hinzuschalten - die Leisten-Tour erklaert nur, sie wechselt
+            # keine Seite ("bau:<n>" weiter unten schaltet um).
+            if name == "rail:new":
+                return getattr(self.mw, "_bau_newplan_btn", None)
+            try:
+                return (getattr(self.mw, "_bau_page_btns", None)
+                        or [])[int(name[5:])]
+            except (ValueError, IndexError):
+                return None
         if name.startswith("bau:"):
             # Die vier Knoepfe der rechten Industrie-Leiste liegen in einer
             # LISTE (_bau_page_btns), nicht unter eigenen Namen.
@@ -1059,7 +1262,15 @@ class TutorialFenster(QFrame):
     def zeigen(self):
         name, titel, text, tab, warten = self.schritte[self.i]
         self.titel.setText(titel)
-        self.text.setText(text)
+        # (emm1394) Verweise im Text in der Akzentfarbe - die Vorgabe (blau)
+        # ist auf dem dunklen Fenster kaum zu lesen.
+        self.text.setText(str(text).replace(
+            "<a href=", "<a style=\"color:%s;\" href=" % theme.AMBER))
+        # (emm1394) NACH EINEM SPRUNG IN DIE EINSTELLUNGEN zurueck auf die
+        # Seite der Tour, sobald der naechste Schritt gezeigt wird.
+        if not tab and getattr(self, "_link_zurueck", None):
+            tab = self._link_zurueck
+        self._link_zurueck = None
         self.zaehler.setText(f"{self.i + 1} / {len(self.schritte)}")
         self.zurueck_btn.setEnabled(self.i > 0)
         self.weiter_btn.setText(
@@ -1113,6 +1324,37 @@ class TutorialFenster(QFrame):
             self.weiter_btn.setEnabled(True)
             self.weiter_btn.setToolTip("")
         QTimer.singleShot(0, self._fenster_ordnen)
+
+    def _link(self, ziel):
+        """Ein angeklickter Verweis im Text (emm1394). "settings:<Feld>":
+        auf die Einstellungen schalten, das Feld ins Bild holen und mit dem
+        Rahmen der Tour blinken lassen. Der naechste Schritt schaltet zurueck
+        auf die Seite der Tour. -> True, wenn das Ziel gefunden wurde."""
+        ziel = str(ziel or "")
+        if not ziel.startswith("settings:"):
+            return False
+        feld = getattr(self.mw, ziel[9:], None)
+        if feld is None:
+            return False
+        try:
+            self.mw._go_tab("settings")
+        except Exception:
+            return False
+        try:
+            from PySide6.QtWidgets import QScrollArea
+            _p = feld.parentWidget()
+            while _p is not None and not isinstance(_p, QScrollArea):
+                _p = _p.parentWidget()
+            if _p is not None:
+                _p.ensureWidgetVisible(feld)
+        except RuntimeError:
+            pass
+        if self.ist_hilfe:
+            self._link_zurueck = str(self.zweig)[5:]
+        self._fertig_kein_blinken = False
+        self._hervorheben(feld)
+        QTimer.singleShot(0, self._fenster_ordnen)
+        return True
 
     def weiter(self):
         if self.i >= len(self.schritte) - 1:
@@ -1210,7 +1452,7 @@ class TutorialFenster(QFrame):
             return False
         _namen = list(_n) if isinstance(_n, (list, tuple)) else [_n]
         for _x in _namen:
-            if str(_x).startswith(("nav:", "bau:", "bd:")):
+            if str(_x).startswith(("nav:", "bau:", "bd:", "rail:")):
                 return False
             try:
                 if str(_x).startswith("opt:"):
@@ -1360,6 +1602,18 @@ class TutorialFenster(QFrame):
                     _win = self.mw
                 _r = _win.frameGeometry()
                 x, y = _r.center().x() - _b // 2, _r.center().y() - _h // 2
+            # (emm1489) TOUR EINER SEITENLEISTE: neben die Leiste, auf
+            # Hoehe des Eintrags (bzw. des "?"-Knopfs bei Einleitung und
+            # Schluss) - s. `lage_neben_leiste`.
+            _bez1489 = _hk if _hk is not None else _anker
+            if _bez1489 is not None:
+                _le1489 = _bez1489.parentWidget() or _bez1489
+                _nl1489 = lage_neben_leiste(
+                    str(getattr(self, "zweig", "")),
+                    _le1489.mapToGlobal(QPoint(0, 0)).x(), _le1489.width(),
+                    _bez1489.mapToGlobal(QPoint(0, 0)).y(), _b)
+                if _nl1489 is not None:
+                    x, y = _nl1489
             # Im sichtbaren Bereich HALTEN - notfalls am Bildschirm.
             _scr = self.screen() or _win.screen()
             _sg = _scr.availableGeometry() if _scr else _r

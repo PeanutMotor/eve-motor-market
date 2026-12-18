@@ -318,6 +318,8 @@ def init_db():
 
 
 _KATMAP_CACHE = {"sig": None, "obj": None}
+_SIG_MERKER = [None]       # emm1470: (Pfad, SDE-Stand, Zeit, Siegel)
+_SDE_MERKER = {}          # emm1470: Name -> (Siegel, Daten), s. `_sde_merk`
 # SDE-STAND: wird bei jedem Neueinlesen der SDE hochgezaehlt. Der Datei-
 # Schluessel allein reicht NICHT (gemessen, aa425): industry.db laeuft im
 # WAL-Modus, neue Zeilen stehen zuerst in der -wal-Datei, und die Hauptdatei
@@ -333,6 +335,7 @@ def _sde_caches_verwerfen():
     Neueinlesen der SDE."""
     _SDE_STAND[0] += 1
     _KATMAP_CACHE.update({"sig": None, "obj": None})
+    _SDE_MERKER.clear()
     _RECIPES_CACHE.update({"sig": None, "obj": None})
 
 
@@ -341,12 +344,46 @@ def _industry_db_sig():
     derselbe Schluessel wie `recipes_cached`: die Datei selbst, kein Zaehler.
     Die -wal-Datei zaehlt bewusst NICHT mit: sqlite legt sie beim Oeffnen an
     und loescht sie beim Schliessen der letzten Verbindung wieder - der
-    Schluessel wuerde dann bei jedem Aufruf kippen (gemessen, aa425)."""
+    Schluessel wuerde dann bei jedem Aufruf kippen (gemessen, aa425).
+
+    EINE HALBE SEKUNDE GEMERKT (emm1470): `item_category_map` fragt je Item,
+    und jede Frage an die Datei gibt den Faden frei - zwei rechnende Faeden
+    warteten so 10 s aufeinander. Ein Neueinlesen der SDE zaehlt
+    `_SDE_STAND` hoch und gilt deshalb sofort."""
+    import time as _t1470
+    pfad, stand, jetzt = _db_path(), _SDE_STAND[0], _t1470.monotonic()
+    m = _SIG_MERKER[0]
+    if m is not None and m[0] == pfad and m[1] == stand and jetzt - m[2] < 0.5:
+        return m[3]
     try:
-        _st = os.stat(_db_path())
-        return (_st.st_size, int(_st.st_mtime_ns))
+        _st = os.stat(pfad)
+        sig = (_st.st_size, int(_st.st_mtime_ns))
     except OSError:
         return None
+    _SIG_MERKER[0] = (pfad, stand, jetzt, sig)
+    return sig
+
+
+def _sde_merk(name, laden):
+    """FESTE SPIELDATEN EINMAL LESEN (emm1470). `laden()` liest eine ganze
+    Tabelle; das Ergebnis gilt, bis die SDE neu eingelesen wird (Siegel und
+    Stand wie bei `item_category_map`). NUR LESEN: wer etwas herausgibt, das
+    ein Aufrufer veraendern koennte, gibt eine Kopie.
+
+    GEMESSEN am 16.12.2026 ("My build plans"): sqlite gibt nach JEDER Zeile
+    den Faden frei. Rechnen zwei Hintergrund-Faeden gleichzeitig Plaene,
+    lasen beide dieselben Tabellen Zeile fuer Zeile und warteten dabei
+    aufeinander - bis die Karten ihre Zahlen hatten, vergingen je nach
+    Zeitpunkt 1 oder 54 s bei gleicher Rechenarbeit."""
+    sig = (_db_path(), _industry_db_sig())
+    alt = _SDE_MERKER.get(name)
+    if alt is not None and sig[1] is not None and alt[0] == sig:
+        return alt[1]
+    stand = _SDE_STAND[0]
+    obj = laden()
+    if sig[1] is not None and stand == _SDE_STAND[0]:
+        _SDE_MERKER[name] = (sig, obj)
+    return obj
 
 
 def item_category_map() -> dict:
@@ -358,10 +395,10 @@ def item_category_map() -> dict:
     nur, wenn die SDE neu eingelesen wird; dann aendert sich die Datei und
     die Kopie wird verworfen. NUR LESEN: niemand im Programm schreibt in das
     zurueckgegebene Woerterbuch (gemessen, wie bei recipes_cached)."""
-    if not os.path.exists(_db_path()):
-        return {}
     sig = _industry_db_sig()
-    if sig is not None and _KATMAP_CACHE["sig"] == sig and _KATMAP_CACHE["obj"] is not None:
+    if sig is None:                      # keine Datenbank
+        return {}
+    if _KATMAP_CACHE["sig"] == sig and _KATMAP_CACHE["obj"] is not None:
         return _KATMAP_CACHE["obj"]
     stand = _SDE_STAND[0]
     try:
@@ -379,6 +416,34 @@ def item_category_map() -> dict:
 
 # Standard-Rassen-IDs (feste EVE-Konstanten, seit Spielbeginn unverändert):
 RACE_NAMES = {1: "Caldari", 2: "Minmatar", 4: "Amarr", 8: "Gallente"}
+
+
+def bp_zu_produkt(recipes) -> dict:
+    """{Blaupause: (Produkt, Aktivitaet)} fuer alles Baubare - Fertigung
+    UND Reaktion; bei Kollision gewinnt die Fertigung. Aus "My blueprints"
+    herausgeloest (emm1460), weil die Seite die Zuordnung auch OHNE Preise
+    braucht. Rein."""
+    aus = {}
+    for pid, (bp_id, act, _q) in recipes.product_to_bp.items():
+        if act in (MANUFACTURING, REACTION):
+            if bp_id not in aus or act == MANUFACTURING:
+                aus[bp_id] = (pid, act)
+    return aus
+
+
+def produkt_klasse(product_id, activity, reaction_products, gruppe) -> str:
+    """"end" / "component" / "reaction" - die drei Haken von "My blueprints"
+    (emm1460, EINE Stelle fuer die Zeilen mit und ohne Preise). Rein."""
+    if activity == REACTION or product_id in reaction_products:
+        return "reaction"
+    if "Component" in (gruppe or "") or "Construction" in (gruppe or ""):
+        return "component"
+    return "end"
+
+
+def tech_stufe(meta) -> str:
+    """"T1" / "T2" / "T3" aus der meta_group_id des Produkts. Rein."""
+    return {2: "T2", 14: "T3"}.get(meta, "T1")
 
 
 def item_race_map() -> dict:
@@ -422,10 +487,15 @@ def bp_job_skills_map() -> dict:
     Kopieren, Invention). emm1068, Nutzer 27.11.2026: "MoMa soll ab jetzt
     auch darauf achten welcher charakter die noetigen skills ueberhaupt hat".
     Leer, wenn die SDE diese Daten (noch) nicht hat - dann einmal "Load
-    recipes"; leer heisst: NICHTS wird eingeschraenkt."""
+    recipes"; leer heisst: NICHTS wird eingeschraenkt.
+
+    GEMERKT (emm1470) wie `item_category_map`: je Plan-Karte wurde die
+    Tabelle mehrmals neu gelesen und bremste nebenher die Oberflaeche.
+    NUR LESEN."""
     if not os.path.exists(_db_path()):
         return {}
-    try:
+
+    def _laden():
         out = {}
         with _conn() as c:
             for r in c.execute(
@@ -434,6 +504,8 @@ def bp_job_skills_map() -> dict:
                 out.setdefault((int(r["blueprint_id"]), int(r["activity_id"])),
                                {})[int(r["skill_id"])] = int(r["level"] or 0)
         return out
+    try:
+        return _sde_merk("bp_job_skills", _laden)
     except Exception:
         return {}
 
@@ -481,10 +553,17 @@ def skills_fehlen(req, char_skills):
 # Invention von 159 Blaupausen, Name ueber den ESI-Namens-Cache geprueft),
 # nicht aus dem Gedaechtnis. Der Import nimmt den Skill kuenftig ueber den
 # NAMEN auf; die Konstante traegt Datenbanken, die vorher geladen wurden.
-# BEWUSST NUR DIESER EINE: dieselbe Luecke haben Subsystem-Technology-,
-# Triglavian- und Upwell-Skills (rund 40 Blaupausen) - im Spiel UNGEMESSEN.
+# (emm1467) 22242 = "Capital Ship Construction" (Pflicht-Skill der Invention
+# von 55 Blaupausen: Capital-Module, Jaeger, XL-Waffen) zaehlt als DRITTER
+# Skill mit /30 mit. ZWEI NUTZER-MESSUNGEN 16.12.2026 im Spiel, Siren I ohne
+# Decryptor, beide Encryption 4 / Graviton 4 / Electronic 4: Peanut Motor
+# (Capital 3) 49,9 %, Elrasier (Capital 2, vom Nutzer im Spiel geprueft)
+# 48,7 % - MoMa rechnete bei beiden 46,5 %. Meine Aussage in emm1352 ("Pflicht-,
+# aber kein Datacore-Skill, gehoert nicht hinein") war ungemessen und falsch.
+# NUR GEMESSENES: dieselbe Luecke haben Outpost Construction (40 Blaupausen),
+# Subsystem-Technology-, Triglavian- und Upwell-Skills - im Spiel UNGEMESSEN.
 # Eine zu HOCH gerechnete Chance kauft zu wenig Datacores (Regel 3).
-INV_SCIENCE_NACHTRAG = frozenset({11442})
+INV_SCIENCE_NACHTRAG = frozenset({11442, 22242})
 
 
 def bp_invention_skills_map() -> dict:
@@ -529,8 +608,11 @@ def bp_invention_skills_map() -> dict:
 
 def invention_skill_modifier(bp_id, char_skills, invention_skills_map):
     """Offizielle EVE-Formel: SkillModifier = 1 + Encryption-Level/40 +
-    (Datacore-Skill-1-Level + Datacore-Skill-2-Level)/30 - multipliziert
+    (Summe der Science-Skill-Level)/30 - multipliziert
     direkt auf die Basis-Erfolgschance (VOR dem Decryptor-Modifikator).
+    Meist sind es zwei Science-Skills, bei Capital-Teilen und Jaegern DREI
+    (emm1467, im Spiel gemessen - s. INV_SCIENCE_NACHTRAG); bis dahin
+    zaehlten nur die zwei hoechsten.
     Ohne SDE-Daten für dieses Blueprint (invention_skills_map leer) oder ohne
     Charakter-Skilldaten: 1.0 (keine Änderung, alter Pfad bleibt aktiv statt
     zu raten). char_skills: {skill_id: level}, normalisierte int-Keys."""
@@ -540,10 +622,19 @@ def invention_skill_modifier(bp_id, char_skills, invention_skills_map):
     cs = char_skills or {}
     enc_id = info.get("encryption")
     enc_level = int(cs.get(enc_id, 0) or 0) if enc_id else 0
-    sci_levels = sorted((int(cs.get(sid, 0) or 0) for sid in (info.get("science") or [])),
-                        reverse=True)
-    sci_sum = sum(sci_levels[:2])
+    sci_sum = sum(int(cs.get(sid, 0) or 0) for sid in (info.get("science") or []))
     return 1.0 + enc_level / 40.0 + sci_sum / 30.0
+
+
+def invention_best_modifier(bp_id, invention_skills_map):
+    """Der hoechste Skill-Faktor dieser T1-Blaupause: alles Stufe 5
+    (emm1467). EINE Stelle fuer den Best-Case-Boden im Swing-Scan und die
+    Obergrenze beim Zurueckrechnen - vorher stand dort fest "zwei
+    Science-Skills" (1 + 5/40 + 10/30). Ohne Daten zur Blaupause gelten
+    weiter zwei."""
+    info = (invention_skills_map or {}).get(bp_id) or {}
+    n = max(2, len(info.get("science") or []))
+    return 1.0 + 5 / 40.0 + 5 * n / 30.0
 
 
 def item_volume_map(type_ids=None) -> dict:
@@ -557,19 +648,17 @@ def item_volume_map(type_ids=None) -> dict:
     Empty if the SDE predates the volume column (re-load fixes it)."""
     if not os.path.exists(_db_path()):
         return {}
-    try:
+
+    def _laden():
         with _conn() as c:
-            if type_ids:
-                ids = [int(t) for t in type_ids]
-                q = ("SELECT type_id, COALESCE(packaged_volume, volume) AS v "
-                     "FROM item_cat WHERE COALESCE(packaged_volume, volume) IS NOT NULL "
-                     "AND type_id IN (%s)" % ",".join("?" * len(ids)))
-                rows = c.execute(q, ids)
-            else:
-                rows = c.execute(
-                    "SELECT type_id, COALESCE(packaged_volume, volume) AS v FROM item_cat "
-                    "WHERE COALESCE(packaged_volume, volume) IS NOT NULL")
-            return {r["type_id"]: (r["v"] or 0.0) for r in rows}
+            return {r["type_id"]: (r["v"] or 0.0) for r in c.execute(
+                "SELECT type_id, COALESCE(packaged_volume, volume) AS v FROM item_cat "
+                "WHERE COALESCE(packaged_volume, volume) IS NOT NULL")}
+    try:
+        alle = _sde_merk("volumen", _laden)
+        if not type_ids:
+            return dict(alle)
+        return {t: alle[t] for t in (int(x) for x in type_ids) if t in alle}
     except Exception:
         return {}
 
@@ -999,12 +1088,14 @@ def ships_with_unpackaged_volume(type_ids) -> set:
     ids = list(type_ids or [])
     if not os.path.exists(_db_path()) or not ids:
         return set()
-    try:
+
+    def _laden():
         with _conn() as c:
-            q = ("SELECT type_id FROM item_cat WHERE category_id IN (6,65) "
-                 "AND packaged_volume IS NULL AND type_id IN (%s)"
-                 % ",".join("?" * len(ids)))
-            return {r["type_id"] for r in c.execute(q, [int(t) for t in ids])}
+            return {r["type_id"] for r in c.execute(
+                "SELECT type_id FROM item_cat WHERE category_id IN (6,65) "
+                "AND packaged_volume IS NULL")}
+    try:
+        return _sde_merk("ungepackt", _laden) & {int(t) for t in ids}
     except Exception:
         return set()
 
@@ -1569,17 +1660,15 @@ def group_names(type_ids) -> dict:
     ids = list(type_ids)
     if not os.path.exists(_db_path()) or not ids:
         return {}
-    try:
-        out = {}
+
+    def _laden():
         with _conn() as c:
-            for i in range(0, len(ids), 900):
-                chunk = ids[i:i + 900]
-                q = ("SELECT ic.type_id AS tid, gn.name AS gn FROM item_cat ic "
-                     "LEFT JOIN group_name gn ON gn.group_id=ic.group_id "
-                     "WHERE ic.type_id IN (%s)" % ",".join("?" * len(chunk)))
-                for r in c.execute(q, chunk):
-                    out[r["tid"]] = r["gn"] or ""
-        return out
+            return {r["tid"]: r["gn"] or "" for r in c.execute(
+                "SELECT ic.type_id AS tid, gn.name AS gn FROM item_cat ic "
+                "LEFT JOIN group_name gn ON gn.group_id=ic.group_id")}
+    try:
+        alle = _sde_merk("gruppen", _laden)
+        return {t: alle[t] for t in (int(x) for x in ids) if t in alle}
     except Exception:
         return {}
 
@@ -1667,7 +1756,17 @@ _RIG_EFFECT_DOMAINS = [
     # entweder "basic_ship" ODER "advanced_ship", nie beide), damit die
     # Schnittmenge in jedem Fall trifft. Tupel-Wert statt String = mehrere
     # Domaenen aus einem Fragment, s. rig_domains() unten.
-    ("AllShip", ("basic_ship", "advanced_ship")),
+    # (emm1451, Nutzer 15.12.2026: "Auf einer Sotyio kann man Capitals
+    # bauen" - und auf die Frage "Soll der XL-Ship-Rig der Sotiyo auch fuer
+    # Capitals gelten?": "Ja, einbauen"). AUCH CAPITALS: CCPs eigene
+    # Industrie-Daten (`industrymodifiersources` -> `industrytargetfilters`,
+    # gelesen 15.12.2026) geben diesem Rig den Filter "Ships" = Kategorien 6
+    # und 32 - Kategorie 6 sind ALLE Schiffe. Die Ausnahme fuer Capitals
+    # (emm719, "laut CCP") war nie gemessen; in einer Sotiyo passen nur
+    # XL-Rigs, Capitals und Supercapitals bekamen dort also 0 % Bonus -
+    # der Plan kaufte zu viel Material (die sichere Seite, darum unbemerkt).
+    ("AllShip", ("basic_ship", "advanced_ship", "capital_ship",
+                 "supercapital_ship")),
     ("Structure", "structure"),
     ("Ammo", "ammo"),
     ("Charge", "ammo"),
@@ -1734,6 +1833,9 @@ _CAP_SHIP_HINTS = ("Carrier", "Command Carrier", "Dreadnought", "Titan",
 # irgendwann weg oder heisst eine Gruppe anders, faellt das Schiff still auf
 # "groesse_unbekannt" und bekommt 0 % - genau der Fall, den wir hier jagen.
 # aa184 nagelt die vier Command Carrier einzeln fest.
+# (emm1452) s. `item_domains`: diese zwei werden VOR der Liste darunter
+# geprueft und bekommen den L-Set-Capital-Rig nicht.
+_RIG_SUPERCAP_HINTS = ("Titan", "Supercarrier")
 _RIG_CAP_SHIP_HINTS = ("Carrier", "Command Carrier", "Dreadnought", "Titan",
                        "Supercarrier", "Force Auxiliary", "Capital Industrial")
 
@@ -1843,6 +1945,17 @@ def item_domains(category_id, group_name, meta_group_id, is_reaction=False) -> s
         return {"drone"}
     # Schiffe (Kategorie 6): Capital vs. Größe × Tier
     if category_id == 6:
+        # (emm1452) TITAN UND SUPERCARRIER SIND EINE EIGENE DOMAENE. Nutzer
+        # 15.12.2026: "dann sollten sie den boni nicht bekommen, lieber zu
+        # viel material als zuwenig am ende". CCPs Industrie-Daten geben dem
+        # "L-Set Capital Ship"-Rig den Filter "Capital Ships" = Gruppen
+        # Dreadnought, Carrier, Capital Industrial Ship, Force Auxiliary,
+        # Lancer Dreadnought, Command Carrier - Titan (30) und Supercarrier
+        # (659) stehen NICHT darin. Sie bekommen nur noch den XL-Set Ship
+        # Rig ("AllShip", alle Schiffe). VOR den Capital-Hinweisen pruefen:
+        # "Supercarrier" enthaelt "Carrier".
+        if any(h in g for h in _RIG_SUPERCAP_HINTS):
+            return {"supercapital_ship"}
         if any(h in g for h in _RIG_CAP_SHIP_HINTS):
             return {"capital_ship"}
         # Tier UND Groesse - der generische Tag bleibt zusaetzlich erhalten,
@@ -2974,7 +3087,7 @@ def download_sde(progress=None):
         # (emm1352) Datacore-Skills OHNE Fertigungszeit-Bonus gehoeren in
         # die Invention-Chance, aber nicht in `science_skill_ids` (die
         # steuern die Bauzeit) - s. INV_SCIENCE_NACHTRAG.
-        _inv_sci_extra = ("Nanite Engineering",)
+        _inv_sci_extra = ("Nanite Engineering", "Capital Ship Construction")
         inv_science_extra_ids = set()
         try:
             _q = ("SELECT typeID FROM invTypes WHERE typeName IN (%s)"
@@ -3608,6 +3721,7 @@ def download_sde(progress=None):
 
 # ---- in-memory recipe index (built once per scan) --------------------------
 _RECIPES_CACHE = {"sig": None, "obj": None}
+_RECIPES_SPERRE = __import__("threading").Lock()
 
 
 def recipes_cached():
@@ -3641,10 +3755,40 @@ def recipes_cached():
         return Recipes()                 # kein Schluessel -> lieber frisch
     if _RECIPES_CACHE["sig"] == sig and _RECIPES_CACHE["obj"] is not None:
         return _RECIPES_CACHE["obj"]
-    obj = Recipes()
-    _RECIPES_CACHE["sig"] = sig
-    _RECIPES_CACHE["obj"] = obj
-    return obj
+    # EINER LAEDT, DIE ANDEREN WARTEN (emm1470): nach dem Start luden mehrere
+    # Hintergrund-Rechnungen dieselben Rezepte gleichzeitig.
+    with _RECIPES_SPERRE:
+        if (_RECIPES_CACHE["sig"] == sig
+                and _RECIPES_CACHE["obj"] is not None):
+            return _RECIPES_CACHE["obj"]
+        stand = _SDE_STAND[0]
+        obj = Recipes()
+        if stand == _SDE_STAND[0]:       # waehrenddessen keine neue SDE
+            _RECIPES_CACHE["sig"] = sig
+            _RECIPES_CACHE["obj"] = obj
+        return obj
+
+
+def _ganze_tabelle(c, spalten, tabelle):
+    """Alle Zeilen einer Tabelle aus GANZEN ZAHLEN in einem Stueck
+    (emm1470): sqlite gibt nach jeder Zeile den Faden frei - bei 37'000
+    Zeilen neben einem rechnenden Faden dauerte das Sekunden statt 0,1 s.
+    Als EIN JSON-Wert ist es eine einzige Zeile. Reihenfolge wie beim
+    gewoehnlichen Lesen; steht irgendwo etwas anderes als eine ganze Zahl
+    (oder nichts), wird gewoehnlich gelesen."""
+    import json as _js
+    namen = ",".join(spalten)
+    try:
+        roh = c.execute(
+            "SELECT json_group_array(json_array(%s)) FROM (SELECT %s FROM %s)"
+            % (namen, namen, tabelle)).fetchone()[0]
+        zeilen = _js.loads(roh)
+        if all(type(x) is int or x is None for z in zeilen for x in z):
+            return zeilen
+    except (sqlite3.Error, ValueError, TypeError):
+        pass
+    return [tuple(r) for r in c.execute(
+        "SELECT %s FROM %s" % (namen, tabelle))]
 
 
 class Recipes:
@@ -3675,8 +3819,8 @@ class Recipes:
             # nicht kastrieren).
             published = set()
             try:
-                published = {row["type_id"] for row in
-                             c.execute("SELECT type_id FROM item_cat")}
+                published = {z[0] for z in
+                             _ganze_tabelle(c, ("type_id",), "item_cat")}
             except Exception:
                 published = set()
             use_pub = len(published) > 1000
@@ -3714,18 +3858,23 @@ class Recipes:
                 # Je (Quelle, Produkt) - nur je Produkt ueberschrieb bei drei
                 # Relic-Quellen und liess alle mit derselben Chance rechnen.
                 probs[(r["blueprint_id"], r["product_id"])] = r["probability"]
-            for r in c.execute("SELECT * FROM materials"):
-                key = (r["blueprint_id"], r["activity_id"])
-                self.bp_materials.setdefault(key, []).append(
-                    (r["material_id"], r["quantity"]))
+            for _bp, _akt, _mat, _menge in _ganze_tabelle(
+                    c, ("blueprint_id", "activity_id", "material_id",
+                        "quantity"), "materials"):
+                self.bp_materials.setdefault((_bp, _akt), []).append(
+                    (_mat, _menge))
             try:
-                for r in c.execute("SELECT * FROM activities"):
-                    self.activity_time[(r["blueprint_id"], r["activity_id"])] = r["time"]
-                    try:
-                        mr = r["max_runs"]
-                    except Exception:
-                        mr = None
-                    self.activity_max_runs[(r["blueprint_id"], r["activity_id"])] = mr or 0
+                try:
+                    _zeiten = _ganze_tabelle(
+                        c, ("blueprint_id", "activity_id", "time",
+                            "max_runs"), "activities")
+                except sqlite3.Error:        # alte Datenbank ohne max_runs
+                    _zeiten = [tuple(_z) + (None,) for _z in _ganze_tabelle(
+                        c, ("blueprint_id", "activity_id", "time"),
+                        "activities")]
+                for _bp, _akt, _sek, _mr in _zeiten:
+                    self.activity_time[(_bp, _akt)] = _sek
+                    self.activity_max_runs[(_bp, _akt)] = _mr or 0
             except Exception:
                 pass
             # assemble invention info keyed by the produced BPC. Je BPC ALLE
@@ -4698,96 +4847,17 @@ def full_build_chain(type_id, units, recipes: Recipes, opts: dict,
                      else (opts.get("me_reaction", 0) or 0))
         else:
             me_pct = me_map.get(tid) if tid in me_map else (opts.get("me", 0) or 0)
-        me = (me_pct or 0) / 100.0
+        # (emm1465) DER FAKTOR, NICHT DER ANTEIL: `material_menge` will 0,9
+        # (was bleibt), hier stand seit 1.0.7 die 0,1 (was wegfaellt). Die
+        # Kette brauchte damit scheinbar nur 1 Stueck je Run - gemessen:
+        # 20 statt 180 Runs bei ME 10 (Discord Spaceballs 2, 16.12.2026).
+        me = 1 - (me_pct or 0) / 100.0
         for m, base_qty in mats:
             jq = material_menge(base_qty, runs, me)
             recurse(m, jq, depth + 1)
 
     recurse(type_id, units, 0)
     return build_runs
-
-
-def plan_materials(jobs, price_fn, recipes: Recipes, opts: dict, stocks=None):
-    """Aggregate the full build tree across several jobs, subtracting stock.
-    jobs = [(type_id, units)] – how many finished units of each you want.
-    stocks = {type_id: available qty} – what you already have; consumed greedily
-    at the level it applies, so having an intermediate part cuts BOTH that build
-    and its sub-materials.
-    Returns {to_buy:{tid:qty}, to_build:{tid:qty}, buy_cost, end:{tid:units},
-             used:{tid:qty}} (used = how much stock was consumed)."""
-    from collections import defaultdict
-    to_buy = defaultdict(float)
-    to_build = defaultdict(float)
-    end = defaultdict(float)
-    used = defaultdict(float)
-    have = dict(stocks or {})          # remaining stock, consumed as we go
-    memo = {}
-    topts = dict(opts)
-    topts["tree_depth"] = 99          # fully expand; max_depth still caps recursion
-
-    def take_stock(tid, need):
-        avail = have.get(tid, 0)
-        if avail <= 0 or need <= 0:
-            return need
-        u = min(avail, need)
-        have[tid] = avail - u
-        used[tid] += u
-        return need - u
-
-    def walk(node, mult):
-        for c in node["components"]:
-            need = take_stock(c["type_id"], c["qty"] * mult)
-            if need <= 0:
-                continue
-            if c["decision"] == "build" and c.get("subtree"):
-                to_build[c["type_id"]] += need
-                walk(c["subtree"], need)      # nur den Rest bauen → weniger Sub-Material
-            else:
-                to_buy[c["type_id"]] += need
-
-    for tid, units in jobs:
-        if units <= 0:
-            continue
-        tree = build_tree(tid, price_fn, recipes, topts, memo)
-        if not tree:
-            continue
-        end[tid] += units
-        walk(tree, units)
-    buy_cost = sum((price_fn(t) or 0) * q for t, q in to_buy.items())
-    te_fallback = opts.get("te_factor", 1.0)
-    te_mfg = opts.get("te_factor_mfg", te_fallback)
-    te_reaction = opts.get("te_factor_reaction", te_fallback)
-    runs = {}
-    times = {}                 # tid -> Gesamt-Jobzeit (s) über alle Runs
-    cat_time = {"reaction": 0.0, "component": 0.0, "end": 0.0}
-    cat_jobs = {"reaction": 0, "component": 0, "end": 0}
-    end_ids = set(end)
-    for tid, q in list(to_build.items()) + list(end.items()):
-        bp = recipes.product_to_bp.get(tid)
-        if not bp:
-            continue
-        bp_id, act, oq = bp
-        oq = oq or 1
-        rr = int(-(-q // oq))
-        if tid in to_build:
-            runs[tid] = rr
-        base_t = recipes.activity_time.get((bp_id, act), 0) or 0
-        te = te_reaction if act == REACTION else te_mfg
-        # Gleiche Je-Item-Ueberschreibung wie in build_time (Sitzung 9).
-        te = (opts.get("te_by_tid") or {}).get(tid, te)
-        t = base_t * rr * te
-        times[tid] = t
-        if tid in end_ids:
-            cat_time["end"] += t; cat_jobs["end"] += rr
-        elif tid in recipes.reaction_products:
-            cat_time["reaction"] += t; cat_jobs["reaction"] += rr
-        else:
-            cat_time["component"] += t; cat_jobs["component"] += rr
-    total_time = sum(times.values())
-    return {"to_buy": dict(to_buy), "to_build": dict(to_build),
-            "buy_cost": buy_cost, "end": dict(end), "used": dict(used), "runs": runs,
-            "times": times, "cat_time": cat_time, "cat_jobs": cat_jobs,
-            "total_time": total_time}
 
 
 def science_job_fee(eiv_run, runs, cost_index, structure_bonus=0.0,
@@ -4940,7 +5010,16 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None,
             fee += science_job_fee(_eiv_run(bp_id), attempts,
                                    _idx_inv, _sb, _sx)
             _steuer("inv", _eiv_run(bp_id), _idx_inv, _sx)
-        if _idx_cp is not None and not _relic:
+        # (emm1453/emm1459) EIGENE T1-KOPIEN STATT ORIGINAL: besitzt der
+        # Nutzer kein Original, aber T1-Kopien (`opts["inv_t1_kopien"]` =
+        # {T2-Blaupause: Runs seiner T1-Kopien}, vom Fenster aus dem
+        # Blaupausen-Besitz oder dem Haken "Own T1 BPC" gefuellt), wird NICHT
+        # kopiert - also auch keine Kopier-Gebuehr. Das gilt auch, wenn die
+        # Runs nicht reichen: aus einer Kopie laesst sich nicht kopieren, die
+        # fehlenden Runs muss er kaufen (das Fenster nennt ihre Zahl).
+        _t1k1453 = (opts.get("inv_t1_kopien") or {}).get(bp_id)
+        _kopie_da1453 = bool(_t1k1453)
+        if _idx_cp is not None and not _relic and not _kopie_da1453:
             # Bei T3 wird NICHT kopiert - das Relic wird direkt erfunden.
             # (Die Gebuehr waere ueber die leere Fertigungs-EIV des Relics
             # ohnehin 0, aber die Rechnung soll das WISSEN, nicht erraten.)
@@ -5049,6 +5128,19 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     maxd = opts.get("max_depth", 12)
     never = opts.get("never_build") or set()
     excluded = opts.get("excluded") or set()   # „hab ich schon“ → ganz aus dem Plan
+    # TEIL-KAUF (emm1441, Nutzer 14.12.2026: "der Bauplan darf dann auch
+    # teils/ teils machen also einen Teil kaufen einen teil selber bauen ab
+    # der stelle wo es sich lohnt"). {tid: Stueck, die HOECHSTENS gekauft
+    # werden}: bis dahin sind die Orders am Hub guenstiger als der Eigenbau,
+    # der Rest wird gebaut. Die Zahl kommt von `plan_mit_teilkauf` (aus dem
+    # Orderbuch); ohne die Option ist die Karte leer und NICHTS aendert sich.
+    _teil_kauf = {}
+    for _k1441, _v1441 in (opts.get("teil_kauf") or {}).items():
+        try:
+            _teil_kauf[int(_k1441)] = max(0.0, float(_v1441))
+        except (TypeError, ValueError):
+            continue
+    teil_kauf_aus = {}                  # {tid: wirklich gekaufter Teil}
     stock = dict(opts.get("stock") or {})      # {tid: qty} vorhandene Assets → abziehen
     stock_used = {}
     marg_opts = dict(opts); marg_opts["force_build"] = False
@@ -5207,6 +5299,10 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     queue = deque(t for t in buildable if consumers[t] == 0)
     processed = set()
 
+    # (emm1449) s. `build_estimate`: nur wo verbrauchter Bestand ueberhaupt
+    # bewertet wird (Vorgabe) und Bestand da ist.
+    _lager_entscheid1449 = bool(stock) and bool(opts.get("stock_at_market", True))
+
     def build_estimate(tid, D):
         bp_id, activity, out_qty, mats = recipe_of[tid]
         runs = int(math.ceil(D / out_qty)) if D > 0 else 0
@@ -5217,7 +5313,30 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
             em = eff(m)
             if em is None:               # Material weder bau- noch bepreisbar
                 complete = False
-            c += jq * (em or 0)
+            # (emm1449) ZUTATEN, DIE SCHON IM LAGER LIEGEN, ZAEHLEN IN DER
+            # ENTSCHEIDUNG SO, WIE DER PLAN SIE DANACH BUCHT. Befund der
+            # Fracht-Durchsicht 15.12.2026, nachgestellt (Nutzer: "was der
+            # plan kauft trotzdem das fertige teil neu ?ich hoffe nicht!"):
+            # die Entscheidung rechnete JEDE Zutat mit `eff()` - dem
+            # Landepreis MIT Fracht -, gebucht wird verbrauchter Bestand aber
+            # mit `stock_price_of` (ohne Fracht: er liegt schon am Bau-Ort).
+            # X kaufen 645 gelandet, bauen aus gekauftem M 850, aus M im
+            # Lager 400 - der Plan kaufte X (6'450 statt 4'000).
+            # Gedeckt gilt nur, was der Bestand NACH dem Bedarf der schon
+            # entschiedenen Verbraucher noch hergibt (`demand[m]` waechst mit
+            # jedem, der vor diesem Item "bauen" gesagt hat). Ohne eigene
+            # Bestands-Preisfunktion ist `stock_price_of` == `eff` - dann
+            # aendert sich nichts.
+            _lager1449 = 0.0
+            if _lager_entscheid1449 and em is not None:
+                _frei1449 = (float(stock.get(m, 0) or 0)
+                             - float(demand.get(m, 0.0) or 0.0))
+                if _frei1449 > 1e-9:
+                    _sp1449 = stock_price_of(m)
+                    if _sp1449 is not None and 0 < _sp1449 < em:
+                        _lager1449 = min(float(jq), _frei1449)
+                        c += _lager1449 * _sp1449
+            c += (jq - _lager1449) * (em or 0)
             eiv.append((m, base_qty * runs))
         if tid != BUENDEL_ID:           # das Buendel ist kein Job
             # MIT DEN STRUKTUR-WERTEN DIESES ITEMS (emm1255, Befund der
@@ -5268,6 +5387,24 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
         ok = buildable.get(tid, False)
         buy_price = buy_price_of(tid)
         do_build = False
+        # TEIL-KAUF (emm1441): der guenstige Teil wird gekauft, der Rest in
+        # GANZEN Runs gebaut - abgerundet, damit kein Ueberschuss entsteht
+        # (die paar Stueck bis zum vollen Run werden mitgekauft). Nie fuer
+        # ein Endprodukt, nie ohne Kaufpreis; bleibt kein ganzer Run uebrig,
+        # ist es ein gewoehnlicher Kauf.
+        _tk_kauf, _teil1441 = 0.0, False
+        if (ok and _teil_kauf and tid in _teil_kauf and not _ist_ende(tid)
+                and buy_price is not None):
+            _out1441 = recipe_of[tid][2] or 1
+            _rest1441 = D - min(D, _teil_kauf[tid])
+            _runs1441 = int(math.floor(_rest1441 / _out1441 + 1e-9))
+            if _runs1441 > 0:
+                _tk_kauf = D - _runs1441 * _out1441
+                if _tk_kauf < 1e-9:
+                    _tk_kauf = 0.0      # alles bauen: kein Kauf-Teil
+                D = float(_runs1441 * _out1441)
+                demand[tid] = D
+                _teil1441 = True
         if ok:
             bcost, runs, eiv, activity, out_qty, bp_id, complete = build_estimate(tid, D)
             buy_est = (buy_price * D) if buy_price is not None else None
@@ -5370,8 +5507,18 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
                 _fallback = buy_price_src(tid)[1] if buy_est is not None else False
                 if _fallback or buy_est is None:
                     nicht_kaufbar.add(tid)
+                # (emm1441) Den REST eines Teil-Kaufs entscheidet nicht
+                # mehr der Flachpreis - der gilt nur fuer die guenstigste
+                # Order, und die ist im Kauf-Teil schon verbraucht. Die
+                # harten Regeln darueber (Reaktionen aus, Material ohne
+                # Preis) gelten weiter.
                 do_build = (force or _prefer_owned or buy_est is None
-                            or _fallback or bcost <= buy_est)
+                            or _fallback or bcost <= buy_est or _teil1441)
+        if _tk_kauf > 0:
+            buy[tid] += _tk_kauf
+        if _teil1441 and do_build:
+            # 0 = wegen der Tiefe GANZ gebaut (kein Order war guenstiger).
+            teil_kauf_aus[tid] = _tk_kauf
         if not do_build:
             decision[tid] = "buy"
             buy[tid] += D
@@ -5520,6 +5667,9 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     # Nur wenn es welche gibt - ein Plan ohne Kauf-Enden traegt den Schluessel
     # nicht und ist damit Feld fuer Feld derselbe wie vor emm950.
     _kauf_extra = ({"kauf_enden": sorted(_kauf_enden)} if _kauf_enden else {})
+    # (emm1441) Ebenso: nur ein Plan MIT Teil-Kauf traegt den Schluessel.
+    if teil_kauf_aus:
+        _kauf_extra["teil_kauf"] = dict(teil_kauf_aus)
     return {**_kauf_extra,
             "inv_buy": inv_buy, "inv_stock_used": inv_stock_used,
             "total_cost": total, "mat_cost": mat_cost, "stock_cost": stock_cost,
@@ -5676,7 +5826,68 @@ def refine_plan_with_ladder(plan, orderbooks, price_fn=None):
            "rows": rows}
 
 
-def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None):
+def plan_mit_markttiefe(plan, orderbooks, price_fn=None, avg_fn=None):
+    """DIE MARKTTIEFE IM PLAN SELBST (emm1432).
+
+    Nutzer 14.12.2026, an vier Zahlen fuer dieselbe Einkaufsliste: "nicht mal
+    der Bauplan zeigt die richtigen Material kosten an. Die Materialkosten
+    sind desshalb hoeher weil wir uns sehr tief in die Orderbuecher kaufen.
+    Merkt denn Moma das nicht ?" - und: "kauft man von Sell orderen direkt
+    muss Ordertiefe beachtet werden". Gemessen: der Plan rechnete jedes
+    Kauf-Material mit EINEM Preis (bester Sell x Menge); bei 135'150 Inferno
+    XL Torpedo waren das 8'527 statt im Schnitt 11'242 je Stueck - 367 Mio
+    zu wenig Material, entsprechend zu viel Gewinn.
+
+    `plan` = Ergebnis von `production_plan`, `orderbooks` = {type_id:
+    [(preis, menge), ...]} (Sell-Seite am Kauf-Hub), `price_fn` = der ROHE
+    Flachpreis, mit dem verglichen wird. Je Kauf-Material MIT Buch und MIT
+    Flachpreis: Kosten ueber die Tiefe (`ladder_detail_for_buy`, dieselbe
+    Rechnung wie "Order-book exact") minus Menge x Flachpreis = Zuschlag.
+    Der Zuschlag wandert in `buy_cost_items[tid]`, `mat_cost` und
+    `total_cost` - alles, was den Plan liest (Kosten je Endprodukt,
+    Einfrieren, Plan-Karten, Baukosten als Einkaufspreis), sieht damit
+    dieselbe Zahl. Fracht-im-Preis bleibt, wie sie war (der Zuschlag ist
+    eine Differenz roher Preise).
+
+    -> der Plan selbst (unveraendert), wenn nichts zu aendern ist oder er
+    die Tiefe schon traegt; sonst eine KOPIE mit `tiefe` = {"mehr": Summe
+    der Zuschlaege, "items": {tid: Zuschlag}}. BAUEN-ODER-KAUFEN ist davon
+    unberuehrt (entscheidet weiter am Flachpreis). Rein."""
+    if not plan or plan.get("tiefe") is not None:
+        return plan
+    buy = plan.get("buy") or {}
+    posten = dict(plan.get("buy_cost_items") or {})
+    mehr, je = 0.0, {}
+    for tid, need in buy.items():
+        ob = (orderbooks or {}).get(tid) or []
+        if not ob:
+            continue
+        need_i = int(round(need))
+        if need_i < 1:
+            continue
+        flach = price_fn(tid) if price_fn else None
+        if flach is None:
+            continue
+        tief = ladder_detail_for_buy({tid: need}, {tid: ob}, price_fn,
+                                     avg_fn)["mat_cost"]
+        zus = float(tief) - need_i * float(flach)
+        if abs(zus) < 0.005:
+            continue
+        posten[tid] = float(posten.get(tid, 0.0) or 0.0) + zus
+        je[tid] = zus
+        mehr += zus
+    if not je:
+        return plan
+    neu = dict(plan)
+    neu["buy_cost_items"] = posten
+    neu["mat_cost"] = float(plan.get("mat_cost") or 0.0) + mehr
+    neu["total_cost"] = float(plan.get("total_cost") or 0.0) + mehr
+    neu["tiefe"] = {"mehr": mehr, "items": je}
+    return neu
+
+
+def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None,
+                      parallel=0):
     """Echte, orderbuch-basierte Baukosten \u00fcber mehrere Baumengen hinweg \u2013
     Ersatz f\u00fcr den Flachpreis-Materialeinkauf, den production_plan() sonst
     nutzt. Beantwortet: "ab welcher Baumenge wird der MATERIAL-EINKAUF am
@@ -5719,11 +5930,24 @@ def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None):
     ref_plan = plan_fn(ref_qty)
     material_ids = set((ref_plan.get("buy") or {}).keys())
     orderbooks = {}
-    for tid in material_ids:
+
+    def _buch(tid):
         try:
-            orderbooks[tid] = orderbook_fn(tid) or []
+            return orderbook_fn(tid) or []
         except Exception:
-            orderbooks[tid] = []
+            return []
+    if parallel and int(parallel) > 1 and len(material_ids) > 1:
+        # (emm1432) `parallel` Abrufe gleichzeitig: seit der Bauplan die
+        # Buecher bei JEDEM Oeffnen holt, zaehlt die Wartezeit - jedes
+        # Material bleibt GENAU EINMAL abgefragt.
+        from concurrent.futures import ThreadPoolExecutor
+        _ids = sorted(material_ids)
+        with ThreadPoolExecutor(max_workers=int(parallel)) as _ex:
+            for _tid, _ob in zip(_ids, _ex.map(_buch, _ids)):
+                orderbooks[_tid] = _ob
+    else:
+        for tid in material_ids:
+            orderbooks[tid] = _buch(tid)
 
     out = []
     for q in all_qtys:
@@ -5767,6 +5991,349 @@ def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None):
                     "short_materials": shorts, "buy": dict(buy),
                     "_orderbooks": orderbooks})
     return out
+
+
+def teilkauf_menge(orderbook, bedarf, grenze, aufschlag=0.0):
+    """Wie viele Stueck lohnt es zu KAUFEN, bevor der Eigenbau guenstiger
+    ist? (emm1441, rein.)
+
+    `orderbook` = [(preis, menge), ...] der Sell-Seite, `grenze` = was ein
+    selbst gebautes Stueck kostet, `aufschlag` = was je gekauftem Stueck
+    noch dazukommt (Fracht im Preis). Gezaehlt werden alle Orders, deren
+    Preis + Aufschlag UNTER der Grenze liegt - guenstigste zuerst,
+    hoechstens `bedarf`. Bei Gleichstand wird gebaut (wie der Plan:
+    `bcost <= buy_est`).
+
+    -> int. Ohne Grenze (None) oder ohne Buch: der ganze Bedarf (dann
+    aendert sich nichts)."""
+    need = int(round(bedarf or 0))
+    if need < 1:
+        return 0
+    if grenze is None or not orderbook:
+        return need
+    q = 0
+    for preis, menge in sorted(((float(a), float(b)) for a, b in orderbook),
+                               key=lambda x: x[0]):
+        if preis + float(aufschlag or 0.0) >= float(grenze):
+            break
+        q += int(menge)
+        if q >= need:
+            return need
+    return max(0, min(need, q))
+
+
+# Wie viele Kauf-Materialien eines Plans hoechstens auf Teil-Kauf geprueft
+# werden (die mit dem groessten Tiefe-Zuschlag zuerst). Jede Pruefung
+# rechnet den ganzen Plan einmal neu.
+TEILKAUF_MAX_ITEMS = 6
+# (emm1443) Zutaten eines Versuchs, die im selben Versuch mitgeteilt werden,
+# und die Obergrenze aller Plan-Laeufe einer Pruefung (je Lauf wenige ms).
+TEILKAUF_MAX_KINDER = 3
+TEILKAUF_MAX_LAEUFE = 16
+
+
+def plan_mit_teilkauf(plan, kette_fn, orderbooks, bau_fn, aufschlag_fn=None,
+                      max_items=TEILKAUF_MAX_ITEMS, sperre=None, out_fn=None):
+    """BAUEN ODER KAUFEN MIT DER MARKTTIEFE ENTSCHEIDEN - AUCH TEILS/TEILS
+    (emm1441).
+
+    Nutzer 14.12.2026: "aber wenn ich mich so Tief in die orderbuecher
+    fresse, waere es doch besser der Bauplan entscheidet bauen statt kaufen
+    vorallem bei inferno XL Torpedo" und "der Bauplan darf dann auch teils/
+    teils machen also einen Teil kaufen einen teil selber bauen ab der
+    stelle wo es sich lohnt". GEMESSEN an seinem Plan: `production_plan`
+    entscheidet am Flachpreis (8'527 - eine einzige Order), bezahlt wurden
+    ueber die Tiefe im Schnitt 11'377; der Eigenbau liegt dazwischen.
+
+    `plan`      = Plan MIT Tiefe (`plan_mit_markttiefe`).
+    `kette_fn`  = caps -> derselbe Plan mit `opts["teil_kauf"] = caps`,
+                  durch DIESELBE Rechenkette und wieder mit Tiefe (None =
+                  nicht rechenbar).
+    `bau_fn`    = tid -> Baukosten je Stueck (`build_cost`, mit derselben
+                  Preisfunktion wie der Plan) oder None.
+    `aufschlag_fn` = tid -> Fracht je gekauftem Stueck (0 ohne).
+
+    Je Kauf-Material mit Tiefe-Zuschlag (groesster zuerst): Kaufmenge aus
+    dem Buch (`teilkauf_menge`), Plan damit neu rechnen, und NUR
+    UEBERNEHMEN, WENN DIE GESAMTKOSTEN WIRKLICH SINKEN - beide Plaene mit
+    Tiefe, dieselbe Zahl, die der Kopf zeigt. Damit kann der Plan durch
+    diese Funktion nie teurer werden als ohne sie. Bekannte Grenze: die
+    Baukosten der Grenze kennen die Tiefe der Zutaten nicht - der
+    Gesamtvergleich faengt das auf, findet aber nicht immer die allerbeste
+    Aufteilung.
+
+    AUCH GEBAUTE TEILE (emm1450, Nutzer 15.12.2026: "ich will doch so
+    guenstig wie moeglich bauen ... Das muss ueberall verglichen werden mit
+    jedem ITem/Mineral ERz whatever"). GEMESSEN an seinem Plan: seit die
+    Entscheidung Zutaten im Lager ohne Fracht rechnet (emm1449), baute der
+    Plan alle 135'150 Inferno XL Torpedo selbst - die 9'350 Orders unter den
+    Baukosten wurden nicht mehr geprueft, weil hier nur GEKAUFTE Materialien
+    Kandidaten waren. Jetzt wird auch ein GEBAUTES Teil versucht, wenn
+      * Orders im Buch unter seinen Baukosten liegen (dieselbe Grenze wie
+        oben), oder
+      * sein letzter Run nur angebrochen gebraucht wird und die fehlenden
+        Stueck zu kaufen guenstiger ist als ein ganzer Run -
+    wieder NUR UEBERNOMMEN, WENN DIE GESAMTKOSTEN SINKEN. Und umgekehrt
+    ein GEKAUFTES Teil, dessen Bau je Stueck guenstiger waere und das nur
+    wegen des angebrochenen letzten Runs gekauft wird: volle Runs bauen,
+    den Rest kaufen (`out_fn` = tid -> Stueck je Run; ohne sie entfaellt
+    dieser Versuch). `sperre` = Teile, die nie geteilt werden (Endprodukte;
+    was der Nutzer per "Use what you have" oder "always build" erzwungen
+    oder per Blacklist vom Bauen ausgenommen hat).
+
+    -> der uebernommene Plan (traegt `teil_kauf` = {tid: gekaufter Teil}
+    und `teil_kauf_spart` = Ersparnis gegen den Plan ohne) oder `plan`
+    selbst. Rein."""
+    if not plan or not kette_fn:
+        return plan
+    try:
+        plan.get("tiefe")
+    except AttributeError:
+        return plan
+    sperre = {int(_x) for _x in (sperre or ())}
+    _bau_memo = {}
+
+    def _bau(tid):
+        if tid not in _bau_memo:
+            try:
+                _bau_memo[tid] = bau_fn(tid) if bau_fn else None
+            except Exception:
+                _bau_memo[tid] = None
+        return _bau_memo[tid]
+
+    def _auf(tid):
+        try:
+            return float(aufschlag_fn(tid) if aufschlag_fn else 0.0)
+        except Exception:
+            return 0.0
+
+    def _gebaut_wahl(pl, tid):
+        """Fuer ein GEBAUTES Teil: (geschaetzte Ersparnis, Kaufmenge) oder
+        None. Kaufmenge = die Orders unter den Baukosten; 0 = nur die
+        Stueck des angebrochenen letzten Runs kaufen."""
+        runs = int((pl.get("build_runs") or {}).get(tid) or 0)
+        made = float((pl.get("build_made") or {}).get(tid) or 0)
+        if runs < 1 or made <= 0:
+            return None
+        ueber = float((pl.get("surplus") or {}).get(tid) or 0)
+        need = int(round(made - ueber))
+        ob = (orderbooks or {}).get(tid) or []
+        grenze = _bau(tid)
+        if need < 1 or not ob or grenze is None or grenze <= 0:
+            return None
+        auf = _auf(tid)
+        buch = sorted(((float(a), float(b)) for a, b in ob),
+                      key=lambda x: x[0])
+        q = teilkauf_menge(buch, need, grenze, auf)
+        # WAS DAS LAGER DECKT, WIRD NICHT GEKAUFT: `grenze` sind die
+        # Baukosten aus GEKAUFTEN Zutaten. Die Runs, deren Zutaten im
+        # Lager liegen, sind guenstiger - gekauft wird hoechstens der
+        # Teil, den das Lager nicht deckt (Schaetzung aus `stock_used`
+        # und `build_mats`; das Urteil faellt der Gesamtvergleich).
+        _su = pl.get("stock_used") or {}
+        _kf = pl.get("buy") or {}
+        _anteil = 1.0
+        for _eintrag in ((pl.get("build_mats") or {}).get(tid) or ()):
+            try:
+                _m, _mq = _eintrag[0], float(_eintrag[1] or 0)
+            except (TypeError, ValueError, IndexError):
+                continue
+            if _mq <= 0:
+                continue
+            if _m in _su:
+                _anteil = min(_anteil, float(_su[_m] or 0) / _mq)
+            elif _m in _kf:
+                _anteil = 0.0
+        _gedeckt = int(math.floor(max(0.0, _anteil) * runs + 1e-9)
+                       * (made / runs))
+        q = min(q, max(0, need - _gedeckt))
+        spar = 0.0
+        if q > 0:
+            rest = q
+            for preis, menge in buch:
+                n = min(rest, int(menge))
+                spar += n * (grenze - preis - auf)
+                rest -= n
+                if rest <= 0:
+                    break
+        elif ueber > 0:
+            # nur der angebrochene Run: die fehlenden Stueck kaufen statt
+            # einen ganzen Run zu bauen
+            out = made / runs
+            stueck = int(round(need - math.floor(need / out + 1e-9) * out))
+            if stueck < 1:
+                return None
+            kosten, rest = 0.0, stueck
+            for preis, menge in buch:
+                n = min(rest, int(menge))
+                kosten += n * (preis + auf)
+                rest -= n
+                if rest <= 0:
+                    break
+            if rest > 0:
+                return None
+            spar = out * grenze - kosten
+        if spar <= 0.5:
+            return None
+        return spar, min(q, need)
+
+    def _rest_wahl(pl, tid):
+        """Fuer ein GEKAUFTES Teil ohne guenstigere Orders: lohnt es, die
+        vollen Runs zu bauen und nur den Rest zu kaufen? -> geschaetzte
+        Ersparnis oder None."""
+        if out_fn is None:
+            return None
+        ob = (orderbooks or {}).get(tid) or []
+        grenze = _bau(tid)
+        if not ob or grenze is None or grenze <= 0:
+            return None
+        try:
+            out = float(out_fn(tid) or 0)
+        except Exception:
+            return None
+        need = float((pl.get("buy") or {}).get(tid) or 0)
+        if out <= 0 or need < out:
+            return None
+        p0 = min(float(a) for a, _b in ob) + _auf(tid)
+        if p0 <= grenze:
+            return None             # kaufen ist je Stueck nicht teurer
+        spar = math.floor(need / out + 1e-9) * out * (p0 - grenze)
+        return spar if spar > 0.5 else None
+
+    def _alle_kandidaten(pl, aus):
+        """[(Art, tid)] - Art 0 = gekauft mit Tiefe-Zuschlag, 1 = gebaut
+        mit guenstigeren Orders / angebrochenem Run, 2 = gekauft, volle
+        Runs bauen. Die groesste geschaetzte Ersparnis zuerst."""
+        zus = dict((pl.get("tiefe") or {}).get("items") or {})
+        tk = pl.get("teil_kauf") or {}
+        gef = []
+        erste = set()
+        for t in _kandidaten(pl, aus):
+            if t in sperre:
+                continue
+            erste.add(t)
+            gef.append((float(zus.get(t) or 0), 0, t))
+        for t in (pl.get("build_runs") or {}):
+            if t in aus or t in sperre or t in tk:
+                continue
+            w = _gebaut_wahl(pl, t)
+            if w:
+                gef.append((w[0], 1, t))
+        dec = pl.get("decision") or {}
+        for t in (pl.get("buy") or {}):
+            if (t in aus or t in sperre or t in tk or t in erste
+                    or dec.get(t) != "buy"):
+                continue
+            w = _rest_wahl(pl, t)
+            if w:
+                gef.append((w, 2, t))
+        return [(a, t) for _s, a, t in
+                sorted(gef, key=lambda x: (-x[0], x[2]))]
+
+    def _kandidaten(pl, aus):
+        """Kauf-Materialien von `pl` mit Tiefe-Zuschlag, groesster zuerst."""
+        zus = dict((pl.get("tiefe") or {}).get("items") or {})
+        dec = pl.get("decision") or {}
+        buy = pl.get("buy") or {}
+        return sorted((t for t, z in zus.items()
+                       if (z or 0) > 0 and dec.get(t) == "buy" and buy.get(t)
+                       and t not in aus),
+                      key=lambda t: (-zus[t], t))
+
+    def _kaufmenge(pl, tid):
+        """Wie viel von `tid` zu kaufen lohnt - None = alles (kein Versuch)."""
+        ob = (orderbooks or {}).get(tid) or []
+        if not ob:
+            return None
+        try:
+            grenze = bau_fn(tid) if bau_fn else None
+        except Exception:
+            grenze = None
+        if grenze is None or grenze <= 0:
+            return None
+        need = int(round((pl.get("buy") or {}).get(tid) or 0))
+        q = teilkauf_menge(ob, need, grenze,
+                           (aufschlag_fn(tid) if aufschlag_fn else 0.0))
+        return None if q >= need else q
+
+    laeufe = [0]
+
+    def _rechne(caps):
+        if laeufe[0] >= TEILKAUF_MAX_LAEUFE:
+            return None
+        laeufe[0] += 1
+        try:
+            return kette_fn(caps)
+        except Exception:
+            return None
+
+    def _kosten(pl):
+        return float(pl["total_cost"])
+
+    best, caps = plan, {}
+    versucht = set()
+    _versuche1450 = 0
+    while _versuche1450 < max(0, int(max_items)):
+        # (emm1443) Kandidaten aus dem BESTEN Plan bisher, nicht nur aus dem
+        # Ausgangsplan: was ein angenommener Teil-Kauf neu einkauft, kann
+        # selbst tief im Buch stehen.
+        # (emm1450) Alle drei Arten (`_alle_kandidaten`), die groesste
+        # geschaetzte Ersparnis zuerst. Gezaehlt werden nur echte
+        # Versuche - ein Rohstoff ohne Rezept verbraucht keinen mehr.
+        kand = _alle_kandidaten(best, versucht)
+        if not kand:
+            break
+        _art1450, tid = kand[0]
+        versucht.add(tid)
+        if _art1450 == 1:
+            _w1450 = _gebaut_wahl(best, tid)
+            q = _w1450[1] if _w1450 else None
+        elif _art1450 == 2:
+            q = 0
+        else:
+            q = _kaufmenge(best, tid)
+        if q is None:
+            continue
+        _versuche1450 += 1
+        versuch = dict(caps)
+        versuch[tid] = q
+        neu = _rechne(versuch)
+        if not neu or tid not in (neu.get("teil_kauf") or {}):
+            continue                     # der Plan hat nicht geteilt
+        # DIE KETTE (emm1443, gemessen): das selbst gebaute Teil braucht
+        # Zutaten, die der Plan vorher gar nicht kaufte. Stehen DIE tief im
+        # Buch, sah der Versuch teurer aus als der Ausgangsplan und wurde
+        # verworfen (18'700 blieb stehen, 9'650 waren moeglich). Deshalb
+        # VOR dem Urteil: die Zutaten, deren Kaufmenge durch den Versuch
+        # gewachsen ist, im selben Versuch mitteilen.
+        _vor = best.get("buy") or {}
+        kinder = [k for k in _kandidaten(neu, set(versuch))
+                  if float((neu.get("buy") or {}).get(k) or 0)
+                  > float(_vor.get(k) or 0) + 1e-9]
+        for kind in kinder[:TEILKAUF_MAX_KINDER]:
+            qk = _kaufmenge(neu, kind)
+            if qk is None:
+                continue
+            v2 = dict(versuch)
+            v2[kind] = qk
+            n2 = _rechne(v2)
+            try:
+                if (n2 and kind in (n2.get("teil_kauf") or {})
+                        and _kosten(n2) < _kosten(neu) - 0.5):
+                    neu, versuch = n2, v2
+            except (KeyError, TypeError, ValueError):
+                continue
+        try:
+            if _kosten(neu) < _kosten(best) - 0.5:
+                best, caps = neu, versuch
+        except (KeyError, TypeError, ValueError):
+            continue
+    if best is plan:
+        return plan
+    best = dict(best)
+    best.setdefault("teil_kauf", {})
+    best["teil_kauf_spart"] = float(plan["total_cost"]) - float(best["total_cost"])
+    return best
 
 
 def ladder_detail_for_buy(buy, orderbooks, price_fn=None, avg_fn=None):
@@ -6122,11 +6689,13 @@ def load_implant_time_bonuses():
 def load_decryptors():
     """Decryptors aus der SDE: [{type_id, name, prob_mult, me_mod, te_mod, run_mod}].
     Leer, wenn die SDE (noch) ohne Decryptor-Daten ist (dann Fallback im UI)."""
-    try:
+    def _laden():
         with _conn() as c:
-            rows = c.execute(
+            return [dict(r) for r in c.execute(
                 "SELECT type_id,name,prob_mult,me_mod,te_mod,run_mod "
-                "FROM decryptors ORDER BY name").fetchall()
+                "FROM decryptors ORDER BY name")]
+    try:
+        rows = _sde_merk("decryptoren", _laden)
     except Exception:
         return []
     out = []
@@ -7803,13 +8372,50 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 _erl = _pic.get(tid)
                 return _erl is None or c in _erl
 
+            # DIE LAGE WIRD GEMERKT (emm1466, Nutzer "Ja, beheben" zu den
+            # Haengern im Bauplan). GEMESSEN an "All 4 Mainfaction Ships":
+            # 88 % der Planer-Zeit steckten hier - `_lage` baute dieselbe
+            # Aufstellung zigtausendmal neu (allein `_wellen` je Charakter
+            # einmal), `_darf` lief 30 Millionen Mal. Sie aendert sich nur
+            # durch einen gelungenen Umzug oder das Zuruecksetzen; nur dort
+            # wird sie verworfen. Das ERGEBNIS ist unveraendert (aa1466).
+            # Ein EINTRAG haelt die Lage samt allem, was daraus folgt
+            # (Runden-Dauer, bewegliche Jobs, Kandidaten); nach einem
+            # Zuruecksetzen gilt wieder der Eintrag vom Anfang des Schritts.
+            _merk = {"akt": None, "traeger": None}
+
+            def _neu(eintrag=None):
+                _merk["akt"] = eintrag
+                _merk["traeger"] = None
+
             def _lage():
+                if _merk["akt"] is not None:
+                    return _merk["akt"]["je"]
                 je = {c: [] for c in cid_slots}
                 for (_ti, _tid, _nm), _chl in tr_chunks.items():
                     _tvx = tv_by_track.get((_ti, _tid, _nm), 0.0)
                     for _cr in _chl:
                         je[tracks[_ti]].append((_cr * _tvx, _cr, _ti, _tid, _nm))
+                _merk["akt"] = {"je": je, "wellen": {}, "mov": {}, "ab": {},
+                                "wahl": None}
                 return je
+
+            def _beweglich(a, b):
+                """Wie viele Jobs von `a` duerfte `b` bauen? Je Item gezaehlt
+                statt je Job gefragt."""
+                _je9 = _lage()
+                _e9 = _merk["akt"]
+                _m9 = _e9["ab"].get((a, b))
+                if _m9 is None:
+                    _z = _e9["mov"].get(a)
+                    if _z is None:
+                        _z = {}
+                        for r in _je9[a]:
+                            _z[r[3]] = _z.get(r[3], 0) + 1
+                        _e9["mov"][a] = _z
+                    _m9 = sum(_n9 for _t9, _n9 in _z.items() if _darf(_t9, b))
+                    _e9["ab"][(a, b)] = _m9
+                return _m9
 
             def _umzug(rec, ziel):
                 _d1, _cr, _ti, _tid, _nm = rec
@@ -7828,8 +8434,12 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 # schon traegt, ist immer erlaubt (dort laeuft es
                 # nacheinander); ein NEUER Slot nur, solange die Zahl der
                 # Traeger unter der Zahl der Blaupausen bleibt.
-                _traeger = sum(1 for (_i4, _t4, _n4), _c4 in tr_chunks.items()
-                               if _t4 == _tid and _c4)
+                if _merk["traeger"] is None:
+                    _merk["traeger"] = {}
+                    for (_i4, _t4, _n4), _c4 in tr_chunks.items():
+                        if _c4:
+                            _merk["traeger"][_t4] = _merk["traeger"].get(_t4, 0) + 1
+                _traeger = _merk["traeger"].get(_tid, 0)
                 if len(_chl) == 1:
                     _traeger -= 1           # die Quelle wird frei
                 _kand = (_tr_z if _traeger < _cap_for(_tid) else
@@ -7844,16 +8454,21 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 _chl.remove(_cr)
                 load[_ti] = max(0.0, load[_ti] - _cr * _tv_s)
                 tr_runs[_key_s] -= _cr
+                _zaehl = _merk["traeger"]      # mitfuehren statt neu zaehlen
                 if not _chl:
+                    _zaehl[_tid] = _zaehl.get(_tid, 0) - 1
                     tr_chunks.pop(_key_s, None)
                     tr_runs.pop(_key_s, None)
                     tv_by_track.pop(_key_s, None)
                 _key_z = (_zt, _tid, _nm)
+                if not tr_chunks.get(_key_z):
+                    _zaehl[_tid] = _zaehl.get(_tid, 0) + 1
                 tr_chunks.setdefault(_key_z, []).append(_cr)
                 tr_runs[_key_z] = tr_runs.get(_key_z, 0.0) + _cr
                 if _key_z not in tv_by_track:
                     tv_by_track[_key_z] = _tv_neu
                 load[_zt] += _cr * tv_by_track[_key_z]
+                _merk["akt"] = None
                 return True
 
             _gesperrt = set()
@@ -7868,8 +8483,13 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
             # Summe; kein Umzug darf den Empfaenger ueber den laengsten
             # Charakter VOR dem Ausgleich heben.
             def _wellen(c):
-                _ds = sorted((r[0] for r in _lage()[c]), reverse=True)
-                return sum(_ds[i] for i in range(0, len(_ds), _cap_c[c]))
+                _je9 = _lage()
+                _w9 = _merk["akt"]["wellen"].get(c)
+                if _w9 is None:
+                    _ds = sorted((r[0] for r in _je9[c]), reverse=True)
+                    _w9 = sum(_ds[i] for i in range(0, len(_ds), _cap_c[c]))
+                    _merk["akt"]["wellen"][c] = _w9
+                return _w9
             _w0 = max((_wellen(c) for c in cid_slots), default=0.0) + 1.0
 
             def _frei_geben(*cs):
@@ -7884,9 +8504,13 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
             _bewegt = False
             for _schritt in range(len(cid_slots) * len(cid_slots) + 64):
                 je = _lage()
+                _eintrag = _merk["akt"]
                 n = {c: len(je[c]) for c in cid_slots}
-                best = None
-                for a in cid_slots:
+                _wahl9 = _eintrag["wahl"]
+                _bauen9 = _wahl9 is None
+                if _bauen9:
+                    _wahl9 = _eintrag["wahl"] = []
+                for a in (cid_slots if _bauen9 else ()):
                     if n[a] < 1:
                         continue
                     ra = _rd(n[a], a)
@@ -7894,7 +8518,7 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                     for b in cid_slots:
                         if b == a:
                             continue
-                        _mov = sum(1 for r in je[a] if _darf(r[3], b))
+                        _mov = _beweglich(a, b)
                         if _mov < 1:
                             continue
                         rb = _rd(n[b], b)
@@ -7908,13 +8532,16 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                         for k in _ks:
                             d1 = ((_rd(n[a] - k, a) - ra)
                                   + (_rd(n[b] + k, b) - rb))
-                            if d1 >= 0 or (a, b, k) in _gesperrt:
+                            if d1 >= 0:
                                 continue
                             _key = (d1, -_cap_c[b], _rd(n[b] + k, b),
                                     _cap_c[a], -k,
                                     _reihe[a], _reihe[b])
-                            if best is None or _key < best[0]:
-                                best = (_key, a, b, k)
+                            _wahl9.append((_key, a, b, k))
+                if _bauen9:
+                    _wahl9.sort(key=lambda _x9: _x9[0])
+                best = next((_x9 for _x9 in _wahl9
+                             if _x9[1:] not in _gesperrt), None)
                 if best is None:
                     # MEHRERE KLEINE ZUSAMMEN AUF EINEN GROSSEN: paarweise
                     # spart hier nichts mehr - aber zwei (oder mehr) kleinere
@@ -7959,6 +8586,7 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                             _frei_geben(b, *_wahl)
                             break
                         _setzen1107(_vor)
+                        _neu(_eintrag)
                         _gesperrt_b.add(b)
                     if _weiter:
                         continue
@@ -8028,6 +8656,7 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                                 _frei_geben(a, b)
                                 break
                             _setzen1107(_vor)
+                            _neu(_eintrag)
                             _gesperrt.add((a, b, "s"))
                         if _weiter:
                             break
@@ -8050,6 +8679,7 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                     # gerechnet laenger -> zurueck; DIESE Stueckzahl ruht,
                     # eine kleinere fuer dasselbe Paar wird noch versucht.
                     _setzen1107(_vor)
+                    _neu(_eintrag)
                     _gesperrt.add((a, b, k))
                 else:
                     _bewegt = True

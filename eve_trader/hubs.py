@@ -213,8 +213,8 @@ def station_for_region(region_id: int) -> int:
 # Kaufpreis hier ein versprochener Erloes, den es nicht gibt. Ist eine
 # Sprungzahl nicht zu bekommen, zaehlt die Order NICHT.
 # SELL-Orders haben keine Reichweite - sie bleiben stationsgebunden.
-# NICHT erfasst: Spielerstrukturen als Hub (deren Abruf kennt nur die eigenen
-# Orders der Struktur).
+# SPIELERSTRUKTUREN als Hub: deren Abruf kennt nur die eigenen Orders der
+# Struktur - `struktur_regional` holt den Rest der Region dazu (emm1472).
 # ---------------------------------------------------------------------------
 _SPRUNG = {}
 _SPRUNG_GELADEN = [False]
@@ -352,6 +352,33 @@ def reichweite_erreicht(reichweite, system, hub_system, spruenge) -> bool:
     return j is not None and j <= n
 
 
+def hub_stationen() -> set:
+    """Die festen Handels-Hubs (Jita 4-4, Amarr, Dodixie, Rens, Hek)."""
+    return {h[3] for h in NPC_HUBS}
+
+
+def eigene_order_deckt(reichweite, mein_system, ziel_system, spruenge_fn=None) -> bool:
+    """Deckt MEINE Kauf-Order (Feld `range`) ein anderes System ab? (emm1471)
+
+    MAERKTE SIND REGIONAL (Nutzer 17.12.2026: "die maerkte funktionieren
+    Regional nicht nur auf station begrenzt"). Wer in Perimeter mit 1 Sprung
+    Reichweite kauft, will den Verkaeufer in Jita - der verkauft dort aber an
+    die hoechste Order, auch wenn DIE nur in der Station gilt. Ist die
+    Entfernung nicht zu bekommen, gilt sie als abgedeckt (lieber ein
+    Konkurrent zu viel als ein uebersehener, wie emm408)."""
+    rg = str(reichweite)
+    if rg in ("station", "None", ""):
+        return False
+    if mein_system is None or ziel_system is None:
+        return rg == "region"
+    spr = {}
+    if rg not in ("region", "solarsystem") and int(mein_system) != int(ziel_system):
+        spr = (spruenge_fn or spruenge_viele)({int(mein_system)}, int(ziel_system))
+        if spr.get(int(mein_system)) is None:
+            return True
+    return reichweite_erreicht(rg, mein_system, ziel_system, spr)
+
+
 def kauf_reichweite_anwenden(agg, kandidaten, hub_system, spruenge_fn=None) -> int:
     """Die Kandidaten, die den Hub erreichen, in die Kauf-Seite von `agg`
     einrechnen (buy_max, buy_qty und - wo vorhanden - buy_orders,
@@ -380,6 +407,67 @@ def kauf_reichweite_anwenden(agg, kandidaten, hub_system, spruenge_fn=None) -> i
         elif preis == a["buy_max"] and "buy_best_qty" in a:
             a["buy_best_qty"] += menge
     return n
+
+
+def region_kauforders(region_id: int) -> list:
+    """ALLE Kauf-Orders einer Region (oeffentlich, emm1472). Eine fehlende
+    Seite ist ein Fehler - lieber keine Auskunft als eine lueckenhafte."""
+    url = f"{config.ESI_BASE}/markets/{int(region_id)}/orders/"
+
+    def seite(p):
+        r = esi._get_with_retry(url, params={"order_type": "buy", "page": p},
+                                headers=_UA, timeout=40)
+        r.raise_for_status()
+        return r
+    erste = seite(1)
+    aus = list(erste.json() or [])
+    n = int(erste.headers.get("X-Pages", "1"))
+    if n > 1:
+        with cf.ThreadPoolExecutor(max_workers=16) as ex:
+            for r in ex.map(seite, range(2, n + 1)):
+                aus += r.json() or []
+    return aus
+
+
+def struktur_regional(agg, structure_id, region_id, system, holen=None,
+                      eigene_reichweite=None, eigene_ids=()) -> int:
+    """KAUF-ORDERS DER REGION, DIE EINE SPIELER-STRUKTUR ERREICHEN, in ihre
+    Kaufpreise einrechnen (emm1472) - dieselbe Regel wie beim Scan einer
+    NPC-Station (emm1119).
+
+    Nutzer 17.12.2026: "das muesste man auch so fixen, alles andere wuerde
+    Order erstellen die nicht ausgeloest weirden" - wer den hoechsten
+    Kaufpreis der Struktur ueberbietet, liegt sonst unter einer Order von
+    nebenan und wird nie bedient. Ohne bekanntes System zaehlen nur die
+    Orders, die fuer die ganze Region gelten. -> Anzahl eingerechneter
+    Orders; ein gescheiterter Abruf wirft (der Aufrufer sagt es).
+
+    `eigene_reichweite` (emm1473): womit der Nutzer hier kauft
+    (`store.kauf_reichweite_am_ort`). Deckt sie einen Handels-Hub ab, steht
+    dessen hoechste Kauf-Order in `buy_konk` - zum Ueberbieten, nicht als
+    Erloes (s. `store.kauf_zu_schlagen`)."""
+    if not agg or not region_id:
+        return 0
+    orders = (holen or region_kauforders)(int(region_id))
+    if eigene_reichweite:
+        _hubs, _deckt, _eig = hub_stationen(), {}, set(eigene_ids or ())
+        for o in orders:
+            a = agg.get(o.get("type_id"))
+            if (a is None or not o.get("is_buy_order")
+                    or o.get("location_id") not in _hubs
+                    or o.get("order_id") in _eig):
+                continue
+            _s = o.get("system_id")
+            if _s not in _deckt:
+                _deckt[_s] = eigene_order_deckt(eigene_reichweite, system, _s)
+            if _deckt[_s]:
+                a["buy_konk"] = max(float(a.get("buy_konk") or 0.0),
+                                    float(o["price"]))
+    kand = [k for k in (kauf_kandidat(o, int(structure_id)) for o in orders)
+            if k is not None]
+    if system is None:
+        return kauf_reichweite_anwenden(agg, kand, -1, lambda _s, _z: {})
+    return kauf_reichweite_anwenden(agg, kand, int(system))
 
 
 def fetch_hub_orders(region_id: int, station_id: int, progress=None) -> dict:
@@ -475,10 +563,23 @@ def load_location_orders(loc: dict, settings, progress=None) -> dict:
             raise RuntimeError(_txt(KEIN_ZUGRIFF_SCHLUESSEL).format(
                     name=loc.get('name', loc['structure_id']))) from e
         raise
-    return {tid: {"sell_min": b["sell_min"], "buy_max": b["buy_max"],
-                  "sell_qty": b["sell_qty"], "buy_qty": b["buy_qty"],
-                  "sell_orders": list(b["sell"])}
-            for tid, b in book.items()}
+    agg = {tid: {"sell_min": b["sell_min"], "buy_max": b["buy_max"],
+                 "sell_qty": b["sell_qty"], "buy_qty": b["buy_qty"],
+                 "sell_orders": list(b["sell"])}
+           for tid, b in book.items()}
+    # (emm1472) wie an einer NPC-Station: auch Kauf-Orders der Region, die
+    # bis hierher reichen. Scheitert das, gelten die der Struktur allein.
+    try:
+        _sys = esi.resolve_structure(
+            settings["client_id"], loc["character_id"],
+            loc["structure_id"]).get("solar_system_id")
+    except Exception:
+        _sys = None
+    try:
+        struktur_regional(agg, loc["structure_id"], loc.get("region_id"), _sys)
+    except Exception as e:
+        print("structure orders: regional buy orders not loaded:", e)
+    return agg
 
 
 def leere_zielmaerkte(source: dict, target: dict, deals: list, cap: int = 200) -> list:

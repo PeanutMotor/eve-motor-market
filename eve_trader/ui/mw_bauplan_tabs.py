@@ -463,6 +463,21 @@ class BauplanTabs:
         info.setWordWrap(True)
         info.setObjectName("Muted")
         lay.addWidget(info)
+        # (emm1374) ZUM BAUPLAN: Nutzer 12.12.2026: "koennen wir in dem
+        # Fenster einen knopf einblenden show needed skills for this
+        # Buildplan ? Damit man schoen sieht welcher charakter noch was
+        # lernen muss ?" - das Fenster gibt es schon (Tools -> Skills,
+        # emm1068); der Knopf oeffnet genau dieses.
+        from PySide6.QtWidgets import QHBoxLayout as _HB1374
+        _zeile1374 = _HB1374()
+        _pb1374 = QPushButton(" " + t("Show needed skills for this build plan"))
+        _pb1374.setIcon(icons.icon("target"))
+        _pb1374.setToolTip(t("Opens the list of skills this build plan needs at minimum, with every character next to it \u2013 red where a character still has to train. The same window as Tools \u2192 Skills."))
+        _pb1374.clicked.connect(lambda: self._plan_skills_fenster())
+        _zeile1374.addWidget(_pb1374)
+        _zeile1374.addStretch(1)
+        lay.addLayout(_zeile1374)
+        dlg._plan_btn = _pb1374
         # ZWEI KARTEN (emm1070, Nutzer 27.11.2026: "charaktere scrollen ohne
         # das die Skills verschwinden, also skills und charaktere in 2 karten
         # legen"): links die Skill-Namen, rechts die Charaktere.
@@ -548,7 +563,14 @@ class BauplanTabs:
             return 0
         self.settings["bau_t1_zusatzkopien"] = True
         self._bd_zusatz, self._bd_zusatz_laeufe = {}, 0
-        _rb()                       # -> _zusatz_pruefen rechnet den Vorschlag
+        # (emm1466) hier wird das Ergebnis SOFORT gebraucht - nicht im
+        # Hintergrund suchen ("Auto build plan" zeigt selbst an, dass es
+        # rechnet).
+        self._bd_zusatz_sofort = True
+        try:
+            _rb()                   # -> _zusatz_pruefen rechnet den Vorschlag
+        finally:
+            self._bd_zusatz_sofort = False
         n = len(getattr(self, "_bd_zusatz", None) or {})
         if n:
             _rb()                   # ... und der Run planner wendet ihn an
@@ -592,18 +614,118 @@ class BauplanTabs:
     def _zusatz_pruefen(self):
         """Nach Run planner UND Science-Block: den Vorschlag neu rechnen. Hat
         er sich geaendert, wird EINMAL neu aufgebaut (hoechstens zweimal
-        hintereinander - sonst bleibt der letzte Stand)."""
-        from .mw_helpers import zusatzkopien_vorschlag
+        hintereinander - sonst bleibt der letzte Stand).
+
+        GROSSE PLAENE SUCHEN IM HINTERGRUND (emm1466). GEMESSEN in fehler.log
+        vom 16.12.2026: diese Suche hielt das Fenster 22-mal an, zusammen
+        581 s, einmal 56 s. Bis das Ergebnis da ist, gilt der letzte
+        Vorschlag weiter; kommt es fuer Eingaben, die es nicht mehr gibt
+        (inzwischen neu gerechnet, anderes Fenster), wird es verworfen - der
+        neue Lauf hat dann laengst seine eigene Suche gestartet."""
+        from .mw_helpers import (zusatzkopien_vorschlag, zusatz_schluessel,
+                                 zusatz_gemerkt, ZUSATZ_HINTERGRUND_AB)
         neu = {}
+        self._bd_zusatz_sucht = None
         if self.settings.get("bau_t1_zusatzkopien"):
             try:
-                neu = zusatzkopien_vorschlag(
-                    getattr(self, "_bd_planer_eingabe", None),
-                    getattr(self, "_bd_forschung_eingabe", None),
-                    self._zusatz_kandidaten())
+                _pe = getattr(self, "_bd_planer_eingabe", None)
+                _fe = getattr(self, "_bd_forschung_eingabe", None)
+                _kd = self._zusatz_kandidaten()
+                _arbeit = len(_kd) * len((_pe or {}).get("jobs") or [])
+                _key = zusatz_schluessel(_pe, _fe, _kd)
+                if (_arbeit >= ZUSATZ_HINTERGRUND_AB and _key is not None
+                        and not getattr(self, "_bd_zusatz_sofort", False)
+                        and zusatz_gemerkt(_key) is None):
+                    self._zusatz_suchen(_key, _pe, _fe, _kd)
+                    return False
+                neu = zusatzkopien_vorschlag(_pe, _fe, _kd)
             except Exception as _zk_e:
                 self._log_exception("Extra T1 copies", str(_zk_e))
                 neu = {}
+        return self._zusatz_anwenden(neu)
+
+    def _zusatz_suchen(self, schluessel, pe, fe, kandidaten):
+        """Die Suche im Hintergrund vormerken (emm1466).
+
+        ERST WENN RUHE IST (emm1468). GEMESSEN am 16.12.2026 beim Oeffnen von
+        "All 4 Mainfaction Ships": der Plan rechnet dabei fuenfmal neu, jedes
+        Mal startete eine Suche - dreimal 12 bis 21 s Rechenzeit neben dem
+        Laden, und die ersten beiden Ergebnisse wurden verworfen. Ein zweiter
+        Faden nimmt der Oberflaeche in Python Rechenzeit weg. Jetzt startet
+        jede neue Anfrage die Wartezeit neu, gesucht wird nur einmal."""
+        from PySide6.QtCore import QTimer as _QT1468
+        from . import mw_helpers as _mwh1468
+        self._bd_zusatz_sucht = schluessel
+        self._bd_zusatz_auftrag = (schluessel, pe, fe, list(kandidaten))
+        lbl = getattr(self, "_bd_zusatz_lbl", None)
+        try:
+            if lbl is not None:
+                lbl.setText(t("Searching for useful extra copies \u2026"))
+                lbl.show()
+        except RuntimeError:
+            pass
+        _uhr = getattr(self, "_bd_zusatz_uhr", None)
+        if _uhr is None:
+            _uhr = self._bd_zusatz_uhr = _QT1468(self)
+            _uhr.setSingleShot(True)
+            _uhr.timeout.connect(lambda: self._zusatz_suche_starten())
+        _uhr.start(int(_mwh1468.ZUSATZ_RUHE_MS))
+
+    def _zusatz_suche_starten(self):
+        """Der vorgemerkte Auftrag, sobald nichts mehr laedt (emm1468). Ein
+        Lauf zur Zeit. -> True, wenn die Suche gestartet wurde."""
+        import copy as _cp
+        import time as _zt
+        from .mw_helpers import zusatzkopien_vorschlag
+        schluessel, pe, fe, kandidaten = (
+            getattr(self, "_bd_zusatz_auftrag", None) or (None,) * 4)
+        if (schluessel is None
+                or getattr(self, "_bd_zusatz_sucht", None) != schluessel
+                or getattr(self, "_bd_dialog", None) is None):
+            return False
+        if (getattr(self._bd_dialog, "_lade_offen", None)
+                or self._bd_abruf_unterwegs("") is not None):
+            self._bd_zusatz_uhr.start(1000)      # es laedt noch: spaeter
+            return False
+        # KEIN VERWEIS AUF DEN FADEN: `_run` laesst ihn nach dem Ende von Qt
+        # loeschen (deleteLater), ein festgehaltener Verweis zeigt danach auf
+        # ein totes Objekt. Nur der Startzeitpunkt - nach 2 Minuten gilt ein
+        # Lauf als verloren (abgebrochen meldet er sich nie zurueck).
+        _seit = getattr(self, "_bd_zusatz_laeuft", None)
+        if _seit and _zt.monotonic() - _seit < 120.0:
+            return False        # `fertig` fragt danach fuer den neuen Stand
+        self._bd_zusatz_laeuft = _zt.monotonic()
+        fenster = getattr(self, "_bd_dialog", None)
+        pe, fe, kd = _cp.deepcopy(pe), _cp.deepcopy(fe), list(kandidaten)
+        _t0 = _zt.perf_counter()
+
+        def fertig(neu):
+            self._bd_zusatz_laeuft = None
+            self._log_step("extra copies: searched %.1fs in the background "
+                           "(%d candidates, %d jobs)" % (
+                               _zt.perf_counter() - _t0, len(kd),
+                               len(pe.get("jobs") or [])))
+            if getattr(self, "_bd_dialog", None) is None:
+                return
+            if (fenster is not getattr(self, "_bd_dialog", None)
+                    or getattr(self, "_bd_zusatz_sucht", None) != schluessel):
+                # inzwischen neu gerechnet: fuer den JETZIGEN Stand suchen
+                if getattr(self, "_bd_zusatz_sucht", None) is not None:
+                    self._zusatz_pruefen()
+                return
+            self._bd_zusatz_sucht = None
+            self._zusatz_anwenden(neu)
+
+        def fehler(msg):
+            self._bd_zusatz_laeuft = None
+            self._log_exception("Extra T1 copies (background)", str(msg))
+
+        self._run(Worker(lambda: zusatzkopien_vorschlag(pe, fe, kd)),
+                  fertig, fehler, overlay=False)
+        return True
+
+    def _zusatz_anwenden(self, neu):
+        """Einen Vorschlag uebernehmen. -> True, wenn neu aufgebaut wird."""
         alt = getattr(self, "_bd_zusatz", None) or {}
         kurz = lambda d: {int(a): (int(b["k"]), int(b["runs"])) for a, b in d.items()}
         self._zusatz_text(neu)
@@ -1683,17 +1805,17 @@ class BauplanTabs:
             _cb()
         # RUECKMELDUNG (Nutzer 26.09.2026: "der Knopf macht nichts"). Bei ihm
         # stand die einzige erfundene Karte schon auf ihrem besten Decryptor,
-        # die andere hatte "Own BPC" - also aenderte sich sichtbar nichts. Jetzt
+        # die andere hatte "Own T2 BPC" - also aenderte sich sichtbar nichts. Jetzt
         # sagt die Seitenleiste, was geschah: gewechselt / schon beste /
         # uebersprungen. Jede Blaupause bekommt IHREN besten Decryptor.
         if _lbl is not None:
             try:
                 _lbl.setText((t(
                     "Checked {n} blueprint(s): {chg} changed, {same} already on "
-                    "their best decryptor, {skip} skipped (Own BPC).")
+                    "their best decryptor, {skip} skipped (Own T2 BPC).")
                     if ziel not in ("runs", "zeit", "chance") else t(
                     "Checked {n} blueprint(s): {chg} changed, {same} "
-                    "unchanged, {skip} skipped (Own BPC).")).format(
+                    "unchanged, {skip} skipped (Own T2 BPC).")).format(
                         n=len(_rang), chg=_geaendert,
                         same=len(_rang) - _geaendert,
                         skip=max(0, _alle - len(_rang))))
@@ -1772,6 +1894,50 @@ class BauplanTabs:
                 continue
         return out
 
+    # ------------------------------------------------------------------
+    # "OWN T1 BPC" JE INVENTION-KARTE (emm1457, Nutzer 15.12.2026: "wollen
+    # wir nicht einfach einen knopf machen unter ownt T2 BPC der heisst Own
+    # T1 BPC ?" - "ja bauen"). Die EIGENE ANGABE fuer Faelle, die Eve MoMa
+    # nicht sieht: die T1-Kopie liegt nicht an einer verknuepften
+    # Baustruktur (sein Charon-Fall: Jita) oder in einem Corp-Hangar, den es
+    # nicht lesen darf. `_bd_t1_eigen` = {T2-Blaupause: [Runs, Kopien]} -
+    # nur angehakte Karten stehen darin. Gespeichert im Plan ("t1_eigen"),
+    # sofort beim Aendern wie der Regler.
+    @staticmethod
+    def _t1_eigen_aus_plan(p):
+        out = {}
+        for k, v in ((p or {}).get("t1_eigen") or {}).items():
+            try:
+                runs, kop = int(v[0]), int(v[1])
+                if runs >= 1 and kop >= 1:
+                    out[int(k)] = [runs, kop]
+            except (TypeError, ValueError, IndexError):
+                continue
+        return out
+
+    def _t1_eigen_fuer_plan(self):
+        """Stand als speicherbares {"bp_id": [Runs, Kopien]}."""
+        d = getattr(self, "_bd_t1_eigen", None)
+        return {str(int(k)): [int(v[0]), int(v[1])] for k, v in
+                (d if isinstance(d, dict) else {}).items()}
+
+    def _t1_eigen_merken(self):
+        """In den gespeicherten Plan schreiben. Ungespeichert -> nichts
+        (kommt mit "Save build plan"). True = geschrieben."""
+        pid = getattr(self, "_bd_open_plan_id", None)
+        if pid is None:
+            return False
+        stand = self._t1_eigen_fuer_plan()
+        for p in (self.settings.get("bau_saved_plans", []) or []):
+            if p.get("id") != pid:
+                continue
+            if (p.get("t1_eigen") or {}) != stand:
+                p["t1_eigen"] = stand
+                from .. import config as _cfg
+                _cfg.save_settings_async(self.settings)
+            return True
+        return False
+
     def _inv_split_fuer_plan(self):
         """Regler-Stand als speicherbares {"bp_id": Kopien}."""
         d = getattr(self, "_bd_inv_split", None)
@@ -1803,11 +1969,11 @@ class BauplanTabs:
                     "Default: 1 invention job at a time (long invention "
                     "time)."),
         "einkauf": ("Materials bought?",
-                    "Detected when you click Create shopping list or "
-                    "freeze the plan."),
+                    "Detected when you copy the list for Multibuy or go to the Shopping list in the shopping window."),
         "frost": ("Plan frozen?",
-                  "Freeze the plan once the purchase is done - then its "
-                  "numbers stay fixed."),
+                  # (emm1403) vorher "once the purchase is done".
+                  "Freeze the plan before you buy - then its materials "
+                  "stay fixed and the shopping list lists it."),
         "gespeichert": ("Plan saved?",
                         "Not saved yet - without saving the plan is gone "
                         "when you close it."),
@@ -1879,16 +2045,7 @@ class BauplanTabs:
             f"border:none; background:transparent;")
         kopf.addWidget(zaehl)
         kopf.addStretch()
-        zu = QPushButton()
-        zu.setIcon(icons.icon("close"))
-        zu.setFixedSize(22, 22)
-        zu.setCursor(Qt.PointingHandCursor)
-        zu.setStyleSheet("QPushButton{border:none; background:transparent; padding:0;}")
-        zu.setToolTip(t(
-            "Hide the checklist - it stays hidden for every build plan. "
-            "Bring it back under Tools - Checklist."))
-        zu.clicked.connect(lambda *_a: self._cl_schalten(False))
-        kopf.addWidget(zu)
+        # (emm1482) kein Kreuz mehr: die Checkliste ist immer da.
         v.addLayout(kopf)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -1919,7 +2076,6 @@ class BauplanTabs:
         v.addLayout(grid)
         self._bd_cl_btns = btns
         self._bd_cl_zaehl = zaehl
-        self._bd_cl_zu = zu
         # SIE AKTUALISIERT SICH SELBST: ein Sekundentakt, der an der Karte
         # haengt und mit ihr stirbt. Acht Texte setzen kostet nichts, und so
         # braucht nicht jede der ~15 Stellen, die einen Zustand aendern,
@@ -2017,22 +2173,6 @@ class BauplanTabs:
                     _cfg.save_settings_async(self.settings)
                     break
         return self._cl_refresh()
-
-    def _cl_schalten(self, an):
-        """Checkliste zeigen/verstecken - gemerkt fuer ALLE Plaene."""
-        an = bool(an)
-        self.settings["bau_checkliste_an"] = an
-        from .. import config as _cfg
-        _cfg.save_settings_async(self.settings)
-        try:
-            k = getattr(self, "_bd_cl_karte", None)
-            if k is not None:
-                k.setVisible(an)
-            a = getattr(self, "_bd_cl_act", None)
-            if a is not None and a.isChecked() != an:
-                a.setChecked(an)
-        except RuntimeError:
-            pass
 
     def _cl_karte_mit_titel(self, titel):
         """Die Klapp-Karte mit diesem (uebersetzten) Titel im offenen
@@ -3190,8 +3330,20 @@ class BauplanTabs:
             "Eve MoMa."))
         kopf.addWidget(titel)
         kopf.addStretch()
+        # (emm1402) DIE PLAN-AUSWAHL GUT SICHTBAR (Nutzer 13.12.2026, Bild der
+        # Seite: "Stock locations Dropdown bitte genauso ersichtlich ...
+        # machen") - fette Beschriftung davor, amberner Rahmen wie der Knopf
+        # "Shopping for" der Shopping list. Der Stil gilt nur dem Feld selbst
+        # (Selektor QComboBox), nicht seinem Tooltip oder der Aufklappliste.
+        _pl1402 = QLabel(t("Build plan:"))
+        _pl1402.setStyleSheet("font-weight:700;")
+        kopf.addWidget(_pl1402)
         self._lager_plan_cb = QComboBox()
-        self._lager_plan_cb.setMinimumWidth(220)
+        self._lager_plan_cb.setMinimumWidth(260)
+        self._lager_plan_cb.setStyleSheet(
+            f"QComboBox{{padding:6px 12px; border:1px solid {theme.AMBER}; "
+            f"border-radius:{theme.RAD_GROSS}; color:{theme.AMBER}; "
+            f"font-weight:700;}}")
         self._lager_plan_cb.setToolTip(t(
             "Which plans' material to list. Saved, frozen plans that are not "
             "completed. The search below finds any item regardless."))
@@ -3369,8 +3521,8 @@ class BauplanTabs:
         self._lager_struct_btn.setIcon(icons.icon("factory"))
         self._lager_struct_btn.setToolTip(t(
             "Switches on exactly the structures linked under Settings → "
-            "Structures (the same set the build plan's own „Already on "
-            "hand“ uses when its stock scope is not „everywhere“) - "
+            "Structures (the same set the build plan's shopping list "
+            "uses when its stock scope is not „everywhere“) - "
             "every other location goes off, so both pages agree."))
         self._lager_struct_btn.clicked.connect(
             lambda: self._lager_nur_strukturen())
@@ -4436,6 +4588,59 @@ class BauplanTabs:
             self._lager_suche.setPlainText(_n), self._lager_zeichnen()))
         m.exec(baum.viewport().mapToGlobal(pos))
 
+    def _lager_bedarf_fuer(self, res, plan_ids):
+        """(bedarf, fremd_abzug, eigen_schutz) fuer eine Plan-Auswahl
+        (emm1400, aus `_lager_zeichnen` herausgeloest). `plan_ids` None =
+        alle eingefrorenen Plaene; EIN Plan = Einzelplan-Ansicht; MEHRERE =
+        ihr Bedarf ADDIERT, der Bestand wird danach in `lagerorte.karten`
+        EINMAL abgezogen (GEMESSEN an seinen Plaenen, 13.12.2026: 42 von 206
+        Materialien stehen in mehr als einem Plan - je Plan einzeln
+        abgezogen kaufte man zu wenig).
+
+        FREMDE ANSPRUECHE (emm789, Audit 31.10.2026, K1/M1): Einzelplan:
+        dieselben Regeln wie der offene Bauplan - die Ansprueche der ANDEREN
+        reservierten Plaene mindern das Verfuegbare, der eigene Anspruch
+        schuetzt (Rang-Plaene ohne Eigenschutz, wie in _recompute_bd_stock).
+        Alle oder mehrere Plaene: reservierte Plaene, die NICHT in der
+        Auswahl stehen, werden abgezogen - sonst deckt ihr reserviertes
+        Hangar-Material rechnerisch fremde Fehlmengen."""
+        je = res.get("bedarf_je_plan") or {}
+        if plan_ids is None:
+            bedarf = res.get("bedarf") or {}
+        elif len(plan_ids) == 1:
+            bedarf = je.get(plan_ids[0]) or {}
+        else:
+            bedarf = {}
+            for _p1400 in plan_ids:
+                for _t1400, _l1400 in (je.get(_p1400) or {}).items():
+                    bedarf.setdefault(int(_t1400), []).extend(list(_l1400 or []))
+        _fremd789, _eigen789 = {}, {}
+        try:
+            if plan_ids is not None and len(plan_ids) == 1:
+                pid = plan_ids[0]
+                _fremd789, _ = self._reserved_by_other_plans(
+                    self.settings, pid)
+                _eigen789 = self._reserved_by_this_plan(self.settings, pid)
+                if str(pid) in self.plan_rang(self.settings):
+                    _eigen789 = {}
+            else:
+                _in_ansicht789 = {str(_p) for _p in
+                                  (je if plan_ids is None else plan_ids)}
+                _mitgl789 = set(self.buendel_mitglieder(self.settings))
+                for _p789 in (self.settings.get("bau_saved_plans") or []):
+                    if (not _p789.get("reserve") or _p789.get("done_manual")
+                            or str(_p789.get("id")) in _in_ansicht789
+                            or str(_p789.get("id")) in _mitgl789):
+                        continue
+                    for _t789, _q789 in (self.plan_anspruch_mitlaufend(
+                            _p789) or {}).items():
+                        _fremd789[int(_t789)] = (_fremd789.get(int(_t789), 0)
+                                                 + int(_q789 or 0))
+        except Exception as _e789:
+            _fremd789, _eigen789 = {}, {}
+            self._log_exception("Stock Locations: Ansprueche", str(_e789))
+        return bedarf, _fremd789, _eigen789
+
     def _lager_zeichnen(self):
         from .. import lagerorte
         res = self._lager_daten
@@ -4481,47 +4686,16 @@ class BauplanTabs:
         aktiv = [o for o, _n, _m in orte if str(o) not in aus]
         begriffe = lagerorte.suchbegriffe(self._lager_suche.toPlainText())
         pid = self._lager_plan_cb.currentData()
-        bedarf = (res.get("bedarf_je_plan") or {}).get(pid) if pid is not None \
-            else res.get("bedarf")
-        bedarf = bedarf or {}
+        # (emm1400) Bedarf und Ansprueche kommen aus `_lager_bedarf_fuer` -
+        # dieselbe Rechnung speist die Plan-Zeilen der Shopping list.
+        bedarf, _fremd789, _eigen789 = self._lager_bedarf_fuer(
+            res, None if pid is None else [pid])
         # SELBSTGEBAUTES BLEIBT SICHTBAR (emm527): sein Bedarf steht seit
         # dem Umbau nicht mehr drin (wer ein Teil selbst baut, meldet es
         # nicht), aber die Seite heisst "wo liegt mein Material" - die
         # Zeile gehoert zum Nachsehen weiter her, nur eben ohne Fehlbetrag.
         nur = None if begriffe else (set(bedarf)
                                      | (res.get("built") or set()))
-        # FREMDE ANSPRUECHE AUCH HIER (emm789, Audit 31.10.2026, K1/M1):
-        # Einzelplan-Ansicht: dieselben Regeln wie der offene Bauplan -
-        # die Ansprueche der ANDEREN reservierten Plaene mindern das
-        # Verfuegbare, der eigene Anspruch schuetzt (Rang-Plaene ohne
-        # Eigenschutz, wie in _recompute_bd_stock). Alle-Plaene-Ansicht:
-        # reservierte, NIE eingefrorene Plaene stehen nicht in der
-        # Bedarfs-Summe - ihr Anspruch wird abgezogen, sonst deckt ihr
-        # reserviertes Hangar-Material rechnerisch fremde Fehlmengen.
-        _fremd789, _eigen789 = {}, {}
-        try:
-            if pid is not None:
-                _fremd789, _ = self._reserved_by_other_plans(
-                    self.settings, pid)
-                _eigen789 = self._reserved_by_this_plan(self.settings, pid)
-                if str(pid) in self.plan_rang(self.settings):
-                    _eigen789 = {}
-            else:
-                _in_ansicht789 = {str(_p) for _p in
-                                  (res.get("bedarf_je_plan") or {})}
-                _mitgl789 = set(self.buendel_mitglieder(self.settings))
-                for _p789 in (self.settings.get("bau_saved_plans") or []):
-                    if (not _p789.get("reserve") or _p789.get("done_manual")
-                            or str(_p789.get("id")) in _in_ansicht789
-                            or str(_p789.get("id")) in _mitgl789):
-                        continue
-                    for _t789, _q789 in (self.plan_anspruch_mitlaufend(
-                            _p789) or {}).items():
-                        _fremd789[int(_t789)] = (_fremd789.get(int(_t789), 0)
-                                                 + int(_q789 or 0))
-        except Exception as _e789:
-            _fremd789, _eigen789 = {}, {}
-            self._log_exception("Stock Locations: Ansprueche", str(_e789))
         karten, fehlt = lagerorte.karten(
             zeilen, namen, ort_namen, res.get("besitzer_namen") or {},
             res.get("beh_namen") or {}, bedarf=bedarf, nur_tids=nur,
@@ -5088,7 +5262,7 @@ class BauplanTabs:
         from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel,
                                        QTableWidget, QTableWidgetItem,
                                        QHeaderView)
-        from .mw_helpers import plan_skill_bedarf, skill_zelle
+        from .mw_helpers import plan_skill_bedarf, skill_zelle, chars_mit_rolle
         try:
             req_map = industry.bp_job_skills_map() or {}
         except Exception as _e:
@@ -5102,6 +5276,9 @@ class BauplanTabs:
         except Exception as _ce:
             self._log_exception("Skills-Fenster: Charaktere", str(_ce))
             chars = []
+        # (emm1380) nur Charaktere mit einer Rolle in "Build characters".
+        chars, _ohne1380 = chars_mit_rolle(
+            chars, self.settings, [_k for _k, _l in self._ROSTER_ROLES])
         sk_alle = self.settings.get("bau_char_skills") or {}
 
         def _stufe(cid, sid):
@@ -5139,6 +5316,10 @@ class BauplanTabs:
                     "level 0, yellow = below the minimum, green = enough, "
                     "\u201e\u2013\u201c = no skills loaded for this character. "
                     "Click a column header to sort.")
+        if _ohne1380:
+            _it += " " + t("{n} character(s) without a role in „Build "
+                           "characters“ are not listed.").format(
+                               n=_ohne1380)
         info = QLabel(_it)
         info.setWordWrap(True)
         info.setObjectName("Muted")
@@ -7381,8 +7562,23 @@ class BauplanTabs:
                 return
             _me_sp, _te_sp, _obc_cb, _obc_runs_lbl, _obc_runs_sp = own_bpc_widgets
             fb_card = QFrame(); fb_card.setObjectName("Card")
-            fb_v = QVBoxLayout(fb_card)
-            fb_v.setContentsMargins(14, 10, 14, 10); fb_v.setSpacing(6)
+            # (emm1461) MIT BILD, wie die Karten mit Invention (Nutzer
+            # 16.12.2026: "dann verschwindet das Bild von der Rhea T2
+            # Blueprint. bitte auch da einfuegen").
+            _fb_h = QHBoxLayout(fb_card)
+            _fb_h.setContentsMargins(12, 8, 12, 8); _fb_h.setSpacing(12)
+            _fb_bp = (recipes.product_to_bp.get(top_type_id) or (None,))[0]
+            if _fb_bp:
+                _fb_sp, _fb_kn = self._bpc_bild_spalte(
+                    _fb_bp, "bp",
+                    t("Copy T2 Blueprint") if _obc_an else t("Copy Blueprint"),
+                    self._bp_name_fuer(names.get(top_type_id),
+                                       industry.MANUFACTURING))
+                self._bpc_spalten_gleich(_fb_sp)
+                _fb_h.addWidget(_fb_sp, 0, Qt.AlignTop)
+                self._bd_inv_fb_bild = _fb_sp          # b-Suite
+            fb_v = QVBoxLayout(); fb_v.setSpacing(6)
+            _fb_h.addLayout(fb_v, 1)
             fb_title = QLabel(t("\u2699 End product ME/TE ({name})").format(name=names.get(top_type_id, "")))
             fb_title.setStyleSheet(f"color:{theme.CYAN}; font-weight:700;")
             fb_v.addWidget(fb_title)
@@ -7407,7 +7603,7 @@ class BauplanTabs:
                 # beim Oeffnen aus My Blueprints auf eine eigene Kopie -
                 # der Satz sagt jetzt genau das.
                 fb_info = QLabel(t(
-                    "„Own BPC“ is active for this item, so no invention is "
+                    "„Own T2 BPC“ is active for this item, so no invention is "
                     "planned - decryptor, success chance and copies have no "
                     "effect and are hidden. It is ticked automatically when "
                     "you open the plan from My Blueprints on your own copy; "
@@ -7417,6 +7613,14 @@ class BauplanTabs:
                                    "apply, e.g. if your own blueprint is already researched."))
             fb_info.setObjectName("Muted"); fb_info.setWordWrap(True)
             fb_v.addWidget(fb_info)
+            _null1464 = (self._own_t2_hinweis(
+                top_type_id, getattr(self, "_bd_me", 0),
+                getattr(self, "_bd_te", 0)) if _obc_an else "")
+            if _null1464:
+                _nl1464 = QLabel("\u26a0 " + _null1464)
+                _nl1464.setStyleSheet(f"color:{theme.AMBER};")
+                _nl1464.setWordWrap(True)
+                fb_v.addWidget(_nl1464)
             # REICHEN DIE EIGENEN RUNS UEBERHAUPT? (emm706, selbst beim
             # Durchdenken gefunden und dem Nutzer vorab gesagt): die Rechnung
             # setzt die Invention bei "Eigene BPC" auf 0 - AUCH wenn die
@@ -7477,7 +7681,23 @@ class BauplanTabs:
                              "build settings)."))
             empty.setObjectName("Muted"); empty.setWordWrap(True)
             cards_layout.insertWidget(cards_layout.count() - 1, empty)
+            # (emm1461) mit "Own T2 BPC" waere der Satz falsch ("everything is
+            # T1/BPO ...") - den Grund nennt dann die Karte selbst.
+            if _obc_weg:
+                empty.hide()
             _own_bpc_fallback_card()
+            # (emm1459) NICHTS ZU ERFINDEN = KEIN INVENTION-BEDARF. Nutzer
+            # 15.12.2026: "copy und invention bleibt immer im Runplaner
+            # obwohl nicht noetig". NACHGESTELLT am Testfenster (Einzelplan
+            # mit erfundenem Ende, "Own T2 BPC" angehakt): der Bedarf blieb
+            # {900: 4 Versuche} - er wird erst WEITER UNTEN geleert, dieser
+            # fruehe Ausstieg liess den alten stehen, und der Run planner
+            # liest genau ihn (`_science_block`). Mit dieser Zeile: {}.
+            self._bd_invention_needs = {}
+            try:
+                self._science_spaeter()
+            except Exception:
+                pass
             return
         need_names = set()
         for _tid, _bp_id, _runs, inv in items:
@@ -7639,6 +7859,10 @@ class BauplanTabs:
         adj_prices = (getattr(self, "_bd_opts", None) or {}).get("adjusted_prices", {}) or {}
         total_box = QLabel(); total_box.setStyleSheet(
             f"color:{theme.AMBER}; font-weight:800; font-size:15px;")
+        # (emm1461) UMBRECHEN: die lange Zeile zog den ganzen Reiter breiter
+        # als das Fenster (Nutzer-Bild 16.12.2026: Karten rechts
+        # abgeschnitten, waagerechter Rollbalken).
+        total_box.setWordWrap(True)
         self._bd_inv_total_box = total_box      # b-Suite
         _card_costs = {}
         # bp_id -> {datacores:[(id,qty)], decryptor_id, decryptor_qty,
@@ -7708,9 +7932,26 @@ class BauplanTabs:
             # zeigte die Aufteilung, sagte aber nie, dass es KOPIEN sind.
             try:
                 _zut = getattr(self, "_bd_last_assignments", None) or []
-                _kop = industry.kopien_fuers_bauen(
-                    _zut,
-                    ohne_tids=getattr(self, "_bd_invention_targets", set()))
+                # (emm1461) REAKTIONS-FORMELN LASSEN SICH NICHT KOPIEREN (SDE:
+                # alle 120 Formeln kennen nur die Aktivitaet 11) - der Rat
+                # "16671: 28 copies" (Titanium Carbide) war im Spiel nicht
+                # ausfuehrbar.
+                _ohne1461 = set(getattr(self, "_bd_invention_targets", None)
+                                or set()) | {
+                    int(_a["tid"]) for _a in _zut
+                    if _a.get("tid") is not None
+                    and (recipes.product_to_bp.get(int(_a["tid"]))
+                         or (0, 0))[1] == industry.REACTION}
+                _kop = industry.kopien_fuers_bauen(_zut, ohne_tids=_ohne1461)
+                # Namen: die Zuteilung traegt manchmal nur "#16671".
+                _oN1461 = [int(_e["tid"]) for _e in _kop
+                           if str(_e.get("name") or "#").startswith("#")]
+                _nN1461 = store.cached_names(_oN1461) if _oN1461 else {}
+                for _e in _kop:
+                    if int(_e["tid"]) in _oN1461:
+                        _e["name"] = (names.get(int(_e["tid"]))
+                                      or _nN1461.get(int(_e["tid"]))
+                                      or _e["name"])
                 if _kop:
                     _z = []
                     for _e in _kop[:6]:
@@ -7757,6 +7998,51 @@ class BauplanTabs:
             # war leer - das Feld sass rechts aussen und lag hinter der
             # Seitenleiste, weil die Karten breiter sind als der sichtbare
             # Bereich. Links ist es immer zu sehen.
+            # ALLE AUF / ALLE ZU (emm1487, Nutzer 18.12.2026: "mache auch
+            # einen knopf im invention Tab oben links nenne ihn Expand ...
+            # damit man per klick alle aufklappen kann und alle zuklappen
+            # kann"). Nur mit mehr als einer Karte - eine allein steht offen.
+            self._bd_inv_klapp_alle_btn = None
+            self._bd_inv_alle_stand = None
+            self._bd_inv_klapp_sammeln = False
+            if len(items) > 1:
+                _alle_btn = QPushButton()
+                _alle_btn.setCursor(Qt.PointingHandCursor)
+                _tl.addWidget(_alle_btn)
+                self._bd_inv_klapp_alle_btn = _alle_btn
+
+                def _alle_pfeile():
+                    return [k["pfeil"] for k in
+                            (getattr(self, "_bd_inv_karten", None) or {}).values()]
+
+                def _alle_stand(_b=_alle_btn):
+                    try:
+                        _pf_a = _alle_pfeile()
+                        _auf = bool(_pf_a) and all(p.isChecked() for p in _pf_a)
+                        icons.klapp_setzen(
+                            _b, _auf, t("Collapse") if _auf else t("Expand"))
+                        _b.setToolTip(t("Close all invention cards") if _auf
+                                      else t("Open all invention cards"))
+                    except RuntimeError:
+                        pass             # Fenster schon zu
+
+                def _alle_klick():
+                    _pf_a = _alle_pfeile()
+                    _ziel = not (bool(_pf_a)
+                                 and all(p.isChecked() for p in _pf_a))
+                    # EIN Speichern am Ende statt eines je Karte.
+                    self._bd_inv_klapp_sammeln = True
+                    try:
+                        for p in _pf_a:
+                            p.setChecked(_ziel)
+                    finally:
+                        self._bd_inv_klapp_sammeln = False
+                    from .. import config as _cfg_a
+                    _cfg_a.save_settings_async(self.settings)
+                    _alle_stand()
+                _alle_btn.clicked.connect(lambda *_a: _alle_klick())
+                self._bd_inv_alle_stand = _alle_stand
+                _alle_stand()
             _tl.addWidget(QLabel(t("Free science slots:")))
             self._inv_slots = QSpinBox()
             # BIS 100 (Nutzer 28.11.2026: "ich kann nicht ueber 10 slots hinaus
@@ -7803,11 +8089,28 @@ class BauplanTabs:
                 self._bd_inv_rek1353 = {}
                 self._log_exception("Invention: frozen attempts",
                                     str(_e1353))
+        # (emm1381) DIE VERSUCHE DES EINGEFRORENEN PLANS je Blaupause und das
+        # Material je Versuch - fuer den Restbedarf der Materialliste
+        # (`_inv_rest_esi`). Aus dem Schnappschuss zurueckgerechnet, mit
+        # ODER ohne Merker; geht es nicht eindeutig auf, bleibt es None und
+        # der Materialien-Reiter rechnet wie bisher.
+        self._bd_inv_plan1381 = None
+        if isinstance(_fz1353, dict) and _fz1353.get("plan_snapshot"):
+            try:
+                from .mw_helpers import inv_versuche_aus_schnappschuss as _ivs1381
+                _je1381, _dat1381 = self._inv_je_versuch(items, recipes)
+                _v1381 = _ivs1381(_fz1353.get("plan_snapshot"), _je1381)
+                if _v1381:
+                    self._bd_inv_plan1381 = {"je": _je1381,
+                                             "versuche": dict(_v1381)}
+            except Exception as _e1381:
+                self._bd_inv_plan1381 = None
+                self._log_exception("Invention: plan attempts", str(_e1381))
         for tid, bp_id, runs_needed, inv in items:
             self._bd_invention_targets.add(tid)
             t1_bp, base_runs, base_prob_sde, datacores = inv
             # Offizielle Formel: SkillModifier = 1 + Encryption/40 +
-            # (Datacore1+Datacore2)/30, VOR dem Decryptor-Modifikator auf die
+            # (Summe der Science-Skills)/30, VOR dem Decryptor-Modifikator auf die
             # Basis-Erfolgschance angewandt. Ohne passende Charakter-/SDE-
             # Daten bleibt der Modifier bei 1.0 (reiner SDE-Basiswert, wie
             # bisher) - kein Raten.
@@ -7841,8 +8144,10 @@ class BauplanTabs:
             # bleibt immer stehen und traegt rechts die Kurzfassung
             # (Decryptor · Versuche · Invention-Kosten, `sum_lbl`, gefuellt
             # in _recompute); alles andere liegt in `_body` und klappt mit
-            # dem Pfeil weg. Zustand je Blaupause in `bau_inv_zu` (Liste der
-            # zugeklappten Blaupausen-IDs, Standard OFFEN - wie `bau_multi_zu`).
+            # dem Pfeil weg. Zustand je Blaupause in `bau_inv_zu` / seit
+            # emm1487 `bau_inv_auf` (was der Nutzer selbst zu- bzw.
+            # aufgeklappt hat). STANDARD seit emm1487: eine Karte allein
+            # OFFEN, mehrere ZU (`mw_helpers.inv_karte_offen`).
             head_row = QHBoxLayout(); head_row.setSpacing(6)
             _pf = QPushButton()
             _pf.setCheckable(True)
@@ -7854,11 +8159,17 @@ class BauplanTabs:
                          f"{extra_names.get(t1_bp, f'#{t1_bp}')}")
             head.setStyleSheet(f"color:{theme.CYAN}; font-size:15px; font-weight:700;")
             head_row.addWidget(head)
-            head_row.addStretch()
             sum_lbl = QLabel("")
             sum_lbl.setObjectName("Muted")
             sum_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            head_row.addWidget(sum_lbl)
+            # (emm1488) Die Kurzfassung traegt jetzt sechs Angaben. Sie nimmt
+            # den Platz rechts vom Namen und darf SCHRUMPFEN - eine lange
+            # Zeile zoege sonst die Karte breiter als das Fenster (wie einst
+            # die Summenzeile, b1461). Der ganze Text steht im Tooltip.
+            sum_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            sum_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            sum_lbl.setMinimumWidth(0)
+            head_row.addWidget(sum_lbl, 1)
             outer.addLayout(head_row)
             _body = QWidget()
             body = QVBoxLayout(_body); body.setContentsMargins(0, 0, 0, 0)
@@ -7868,28 +8179,37 @@ class BauplanTabs:
             self._bd_inv_karten[int(bp_id)] = {"pfeil": _pf, "body": _body,
                                                "kurz": sum_lbl}   # b-Suite
 
-            def _klapp(_on, _b=_body, _btn=_pf, _bp=int(bp_id)):
+            def _zeig(_on, _b=_body, _btn=_pf):
                 _b.setVisible(bool(_on))
                 icons.klapp_setzen(_btn, _on)
-                try:
-                    _zu = [int(x) for x in (self.settings.get("bau_inv_zu") or [])]
-                except (TypeError, ValueError):
-                    _zu = []
-                _zu = [x for x in _zu if x != _bp]
-                if not _on:
-                    _zu.append(_bp)
-                if _zu != list(self.settings.get("bau_inv_zu") or []):
+
+            def _klapp(_on, _bp=int(bp_id), _z=_zeig):
+                # NUR DER KLICK WIRD GEMERKT (emm1487): die Vorgabe beim
+                # Aufbau darf nicht als Wahl des Nutzers in der Liste landen.
+                from .mw_helpers import inv_klapp_merken
+                _z(_on)
+                _alt = (list(self.settings.get("bau_inv_zu") or []),
+                        list(self.settings.get("bau_inv_auf") or []))
+                _zu, _auf = inv_klapp_merken(_bp, _on, _alt[0], _alt[1])
+                if (_zu, _auf) != _alt:
                     self.settings["bau_inv_zu"] = _zu
-                    from .. import config as _cfg_k
-                    _cfg_k.save_settings(self.settings)
-            _pf.toggled.connect(_klapp)
-            try:
-                _offen0 = int(bp_id) not in [int(x) for x in
-                                             (self.settings.get("bau_inv_zu") or [])]
-            except (TypeError, ValueError):
-                _offen0 = True
+                    self.settings["bau_inv_auf"] = _auf
+                    if not getattr(self, "_bd_inv_klapp_sammeln", False):
+                        from .. import config as _cfg_k
+                        _cfg_k.save_settings(self.settings)
+                _st = getattr(self, "_bd_inv_alle_stand", None)
+                if _st is not None and not getattr(
+                        self, "_bd_inv_klapp_sammeln", False):
+                    _st()
+            from .mw_helpers import inv_karte_offen
+            _offen0 = inv_karte_offen(
+                bp_id, self.settings.get("bau_inv_zu"),
+                self.settings.get("bau_inv_auf"), len(items))
             _pf.setChecked(_offen0)
-            _klapp(_offen0)          # Symbol und Sichtbarkeit auch ohne Wechsel
+            _zeig(_offen0)           # Symbol und Sichtbarkeit auch ohne Wechsel
+            _pf.toggled.connect(_klapp)
+            if getattr(self, "_bd_inv_alle_stand", None) is not None:
+                self._bd_inv_alle_stand()
 
             # DATACORES UND SKILL-BONUS IN EINER ZEILE (Nutzer 26.09.2026,
             # kompakter). Vorher: gruenes Band ueber die ganze Breite plus
@@ -8057,8 +8377,9 @@ class BauplanTabs:
             # gibt. Gefuellt in _recompute ueber `t1_original_lage`.
             t1_warn_lbl = QLabel("")
             t1_warn_lbl.setWordWrap(True)
-            left.addWidget(t1_warn_lbl)
-            t1_warn_lbl.hide()
+            # (emm1459) steht im Kasten "T1 copies for the invention"
+            # (weiter unten, `_sp_box`) - dort, wo auch der Haken und die
+            # Anleitung stehen.
             self._bd_inv_t1_warn = getattr(self, "_bd_inv_t1_warn", None) or {}
             self._bd_inv_t1_warn[int(bp_id)] = t1_warn_lbl     # b-Suite
             # "COPY DECRYPTOR" STATT "BEST DECRYPTOR" (emm329, Nutzer 02.10.2026:
@@ -8107,33 +8428,39 @@ class BauplanTabs:
             # dasselbe.
             row.addLayout(left, 1)
 
-            right = QHBoxLayout(); right.setSpacing(10)
-            out_icon_lbl = self._icon_label(bp_id, size=48, kind="bp")
-            right.addWidget(out_icon_lbl)
+            # ZWEI KARTEN, GLEICH GEBAUT (emm1461): links Bild + Kopier-Knopf,
+            # rechts Titel, Name, Angaben, Haken. Seit emm1485 oben die
+            # T1-Kopien (`_sp_box`), darunter die Blaupause, mit der gebaut wird.
+            right = QHBoxLayout(); right.setSpacing(12)
+            right.setContentsMargins(12, 8, 12, 8)
+            _t2_sp, _t2_copy = self._bpc_bild_spalte(
+                bp_id, "bp", t("Copy T2 Blueprint"),
+                self._bp_name_fuer(names.get(tid), industry.MANUFACTURING))
+            right.addWidget(_t2_sp, 0, Qt.AlignTop)
             # "COPY T1 ORIGINAL" NEBEN DEM BILD (Nutzer 01.10.2026: "einen
             # amber umrahmten Button 'Copy T1 Original' damit ich den
             # Blueprint kopieren und ingame ins Industriefenster einfuegen
             # kann um das T1 zu bearbeiten - selber Kopier-Button wie im
-            # Runplaner"). Kopiert den Namen des T1-ORIGINALS (Kopf der
-            # Karte), nicht den des T2-Ergebnisses daneben: kopiert und
-            # erfunden wird ingame vom T1. Gleicher Rahmen und gleicher
-            # Kopierweg (`_copy_bp_name_value`) wie die Runplaner-Knoepfe.
-            _t1_nm = str(extra_names.get(t1_bp) or "").strip()
-            if _t1_nm and not _t1_nm.startswith("#"):
-                _t1_copy = QPushButton(t("Copy T1 Blueprint"))
-                _t1_copy.setCursor(Qt.PointingHandCursor)
-                _t1_copy.setMinimumHeight(24)
-                _t1_copy.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-                _t1_copy.setToolTip(t("Click copies the blueprint name:") + f"\n{_t1_nm}")
-                _t1_copy.setStyleSheet(theme.kopier_knopf_stil())
-                _t1_copy.clicked.connect(
-                    lambda _c=False, _nm=_t1_nm: self._copy_bp_name_value(_nm))
-                right.addWidget(_t1_copy, 0, Qt.AlignVCenter)
+            # Runplaner"). Seit emm1461 in der T1-Karte unter dem T1-BILD -
+            # beim T2-Bild stand er neben der falschen Blaupause.
+            _t1_rel1461 = int(t1_bp) in (
+                getattr(recipes, "relic_quellen", None) or set())
+            _t1_sp, _t1_copy = self._bpc_bild_spalte(
+                t1_bp, "icon" if _t1_rel1461 else "bpc",
+                t("Copy T1 Blueprint"), extra_names.get(t1_bp))
+            if _t1_copy is not None:
                 self._bd_inv_t1_copy = getattr(self, "_bd_inv_t1_copy", None) or {}
                 self._bd_inv_t1_copy[int(bp_id)] = _t1_copy   # b-Suite
-            out_col = QVBoxLayout(); out_col.setSpacing(2)
+            self._bpc_spalten_gleich(_t2_sp, _t1_sp)
+            self._bd_inv_bilder = getattr(self, "_bd_inv_bilder", None) or {}
+            self._bd_inv_bilder[int(bp_id)] = (_t2_sp, _t1_sp)   # b-Suite
+            out_col = QVBoxLayout(); out_col.setSpacing(4)
+            _t2_titel = QLabel(t("BLUEPRINT FOR BUILDING"))
+            _t2_titel.setStyleSheet(
+                f"color:{theme.CYAN}; font-weight:700; "
+                f"font-size:{theme.FS_BASE};")
+            out_col.addWidget(_t2_titel)
             out_name = QLabel("<b>" + t("{name} Blueprint").format(name=names.get(tid, f"#{tid}")) + "</b>")
-            out_name.setStyleSheet(f"color:{theme.CYAN};")
             out_col.addWidget(out_name)
             outcome_lbl = QLabel(); outcome_lbl.setWordWrap(True)
             out_col.addWidget(outcome_lbl)
@@ -8160,7 +8487,7 @@ class BauplanTabs:
                 # nächsten Umschalten, siehe Test).
                 combo.setEnabled(not _obc_cb.isChecked())
                 combo.setToolTip(
-                    t("With \u201eOwn BPC instead of invention\u201c the invention is "
+                    t("With \u201eOwn T2 BPC instead of invention\u201c the invention is "
                       "skipped - the decryptor no longer matters.")
                     if _obc_cb.isChecked() else "")
                 # SAGEN, WESSEN ME/TE HIER GEFRAGT SIND (Sitzung 19). Mit
@@ -8178,7 +8505,7 @@ class BauplanTabs:
                     _obc_gefunden = self._bd_lookup_owned_bp_for_item(top_type_id)
                     if _obc_gefunden:
                         _obc_txt = t(
-                            "\u26a0 Own BPC: the invention settings above do not "
+                            "\u26a0 Own T2 BPC: the invention settings above do not "
                             "apply. ME {me} % / TE {te} % come from your own copy "
                             "(the worst-researched one you own) and are what is "
                             "being calculated. Change them if you want.").format(
@@ -8186,7 +8513,7 @@ class BauplanTabs:
                                 te=int(_obc_gefunden.get("te", 0) or 0))
                     else:
                         _obc_txt = t(
-                            "\u26a0 Own BPC: the invention settings above do not "
+                            "\u26a0 Own T2 BPC: the invention settings above do not "
                             "apply. No copy of your own was found via ESI, so ME/TE "
                             "stay at 0/0 and 0/0 is what is being calculated \u2013 "
                             "enter your own values.")
@@ -8217,14 +8544,20 @@ class BauplanTabs:
                 # stuende hier eine Wahl, die nichts bewegt.
                 combo.setEnabled(False)
                 combo.setToolTip(t(
-                    "With \u201eOwn BPC instead of invention\u201c the invention is "
+                    "With \u201eOwn T2 BPC instead of invention\u201c the invention is "
                     "skipped - the decryptor no longer matters."))
                 _obc_hint = QLabel(t(
-                    "\u26a0 Own BPC for this end product: the invention is skipped, "
+                    "\u26a0 Own T2 BPC for this end product: the invention is skipped, "
                     "your ME/TE count (below or in the \u201eEnd products\u201c card)."))
                 _obc_hint.setWordWrap(True)
                 _obc_hint.setStyleSheet(f"color:{theme.AMBER}; font-size:11px;")
                 out_col.addWidget(_obc_hint)
+                _null1464 = self._own_t2_hinweis(
+                    tid, (getattr(self, "_bd_me_je_ende", None) or {}).get(int(tid)),
+                    (getattr(self, "_bd_te_je_ende", None) or {}).get(int(tid)),
+                    recipes=recipes)
+                if _null1464:
+                    _obc_hint.setText(_obc_hint.text() + "\n" + _null1464)
             # EIGENE ME/TE DIREKT IN DER INVENTION-KARTE (Nutzer 26.09.2026:
             # "eigentlich sollte man da manuell ME/TE eingeben koennen, und dann
             # sollte es oben in der Endprodukt-Anzeige automatisch auf 'Own'
@@ -8241,7 +8574,7 @@ class BauplanTabs:
                     and _mz_i is not None:
                 _own_an = bool((getattr(self, "_bd_own_bpc_je_ende", None) or {}).get(int(tid)))
                 _own_row = QHBoxLayout(); _own_row.setSpacing(8)
-                _own_cb = QCheckBox(t("Own BPC (your own ME/TE)"))
+                _own_cb = QCheckBox(t("Own T2 BPC (your own ME/TE)"))
                 _own_cb.setChecked(_own_an)
                 _own_cb.setToolTip(t(
                     "Ticked = you build from your own researched copy: the invention "
@@ -8276,11 +8609,30 @@ class BauplanTabs:
             right.addLayout(out_col, 1)
             body.addLayout(row)          # Eingabe (Datacores + Decryptor)
             body.addLayout(_best_row)    # "Best Decryptor" links, ueber dem Namen
-            _out_w = QWidget(); _out_w.setLayout(right)
-            body.addWidget(_out_w)       # Ergebnis DARUNTER, nicht daneben
+            # EIN RAHMEN FUER BEIDE (emm1483, Nutzer 18.12.2026: "BPC T2 und
+            # Copy T1 gehoeren jeweils zusammen, jetzt haben sie aber je eine
+            # Karte fuer sich, kannst du das bitte einheitlicher
+            # zusammenfuegen, damit man erkennt, die gehoeren zusammen").
+            # REIHENFOLGE WIE IM SPIEL (emm1485, Nutzer 18.12.2026: "Ja,
+            # umdrehen"): OBEN die T1-Kopien fuer die Invention (`_sp_box`,
+            # wird weiter unten an Platz 0 eingesetzt), darunter - nur durch
+            # eine feine Linie getrennt - die Blaupause, mit der gebaut wird.
+            # Bis dahin stand das Ergebnis ueber dem, was man zuerst tut.
+            _paar1483 = QFrame(); _paar1483.setObjectName("Card")
+            _paar_v1483 = QVBoxLayout(_paar1483)
+            _paar_v1483.setContentsMargins(0, 0, 0, 0)
+            _paar_v1483.setSpacing(0)
+            _out_w = QWidget()
+            _out_w.setLayout(right)
+            _paar_v1483.addWidget(_out_w)
+            body.addWidget(_paar1483)    # Ergebnis DARUNTER, nicht daneben
+            self._bd_inv_paar = getattr(self, "_bd_inv_paar", None) or {}
+            self._bd_inv_paar[int(bp_id)] = _paar1483          # b-Suite
 
+            # Der Hinweis auf eigene T2-Kopien gehoert zur T2-Blaupause -
+            # er steht jetzt in ihrem Teil, nicht mehr zwischen den Karten.
             need_lbl = QLabel(); need_lbl.setWordWrap(True)
-            body.addWidget(need_lbl)
+            out_col.addWidget(need_lbl)
 
             # KOPIERANLEITUNG JE KARTE (Nutzer 26.09.2026: "Alles, was ich pro
             # T2-Blueprint sehen will, ist, wie ich kopieren muss und wie viel -
@@ -8299,9 +8651,141 @@ class BauplanTabs:
             # also bediente der Regler der ersten Karte die LETZTE. Jetzt
             # gehoert alles der Karte (`_bd_inv_split_w[bp_id]`), gemerkt wird
             # je Blaupause (`_bd_inv_split` {bp_id: Kopien}).
-            _sp_box = QFrame(); _sp_box.setObjectName("Card")
-            _spl = QVBoxLayout(_sp_box)
-            _spl.setContentsMargins(12, 8, 12, 8); _spl.setSpacing(6)
+            # (emm1483) kein eigener Rahmen mehr: der T1-Teil sitzt im
+            # gemeinsamen Rahmen `_paar1483`, die Trennlinie gehoert zu ihm
+            # (verschwindet also mit, wenn er ausgeblendet wird). Seit
+            # emm1485 steht er OBEN, die Linie also an seinem unteren Rand.
+            _sp_box = QWidget()
+            _sp_v1483 = QVBoxLayout(_sp_box)
+            _sp_v1483.setContentsMargins(0, 0, 0, 0); _sp_v1483.setSpacing(0)
+            _sp_lr1483 = QHBoxLayout(); _sp_lr1483.setContentsMargins(12, 0, 12, 0)
+            _sp_linie1483 = QFrame(); _sp_linie1483.setFixedHeight(1)
+            _sp_linie1483.setStyleSheet(
+                f"background:{theme.BORDER}; border:none;")
+            _sp_lr1483.addWidget(_sp_linie1483)
+            _sp_h = QHBoxLayout()
+            _sp_h.setContentsMargins(12, 8, 12, 8); _sp_h.setSpacing(12)
+            _sp_v1483.addLayout(_sp_h)
+            _sp_v1483.addLayout(_sp_lr1483)
+            _sp_h.addWidget(_t1_sp, 0, Qt.AlignTop)
+            _spl = QVBoxLayout(); _spl.setSpacing(6)
+            _sp_h.addLayout(_spl, 1)
+            # (emm1459) EIN KASTEN, DER SICH SELBST ERKLAERT. Nutzer
+            # 15.12.2026: "irgendwie alles komisch ... verwirrend falsch
+            # oder am falschen Ort" und "jemand der nicht weiss warum und
+            # wieso das alles so gezeigt wird versteht das nicht". Von oben
+            # nach unten: WORUM es geht (ein Satz), WAS Eve MoMa gefunden hat
+            # (`t1_warn_lbl`), die EIGENE ANGABE (Haken), WAS ZU TUN ist
+            # (Kopieranleitung ODER "kein Kopieren"), der Regler.
+            _t1_ist_relic1459 = int(t1_bp) in (
+                getattr(recipes, "relic_quellen", None) or set())
+            _t1_titel1459 = QLabel(t("T1 COPIES FOR THE INVENTION"))
+            _t1_titel1459.setStyleSheet(
+                f"color:{theme.CYAN}; font-weight:700; "
+                f"font-size:{theme.FS_BASE};")
+            _t1_erkl1459 = QLabel(t(
+                "Every invention attempt uses one run of a T1 copy. You get "
+                "T1 copies by copying your T1 original \u2013 or you already "
+                "own some."))
+            _t1_erkl1459.setObjectName("Muted")
+            _t1_erkl1459.setWordWrap(True)
+            _spl.addWidget(_t1_titel1459)
+            _spl.addWidget(QLabel(
+                "<b>" + str(extra_names.get(t1_bp) or f"#{t1_bp}") + "</b>"))
+            _spl.addWidget(_t1_erkl1459)
+            _spl.addWidget(t1_warn_lbl)
+            t1_warn_lbl.hide()
+            if _t1_ist_relic1459:
+                _t1_titel1459.hide()
+                _t1_erkl1459.hide()
+            # (emm1457) "OWN T1 BPC" - s. `_t1_eigen_aus_plan`.
+            _t1e1457 = (getattr(self, "_bd_t1_eigen", None) or {}).get(int(bp_id))
+            _t1e_row = QHBoxLayout(); _t1e_row.setSpacing(8)
+            _t1e_cb = QCheckBox(t("Own T1 BPC"))
+            _t1e_cb.setChecked(bool(_t1e1457))
+            _t1e_cb.setToolTip(t(
+                "Tick this if you own T1 COPIES of this blueprint that the "
+                "plan cannot see \u2013 for example because they do not lie "
+                "at a linked build structure. Enter how many runs they have "
+                "together and how many copies there are. The plan then "
+                "invents directly from them: no copying, no copy fee. If the "
+                "runs are not enough, it says how many are missing."))
+            _t1e_rl = QLabel(t("Runs:"))
+            _t1e_runs = QSpinBox(); _t1e_runs.setRange(1, 99999)
+            _t1e_runs.setValue(int((_t1e1457 or [1, 1])[0] or 1))
+            _t1e_runs.setToolTip(t(
+                "Runs of all your T1 copies of this blueprint together."))
+            _t1e_kl = QLabel(t("Copies:"))
+            _t1e_kop = QSpinBox(); _t1e_kop.setRange(1, 999)
+            _t1e_kop.setValue(int((_t1e1457 or [1, 1])[1] or 1))
+            _t1e_kop.setToolTip(t(
+                "How many T1 copies these are \u2013 one copy carries one "
+                "invention job at a time."))
+            ohne_mausrad(_t1e_runs); ohne_mausrad(_t1e_kop)
+            for _w1457 in (_t1e_runs, _t1e_kop):
+                _w1457.setEnabled(bool(_t1e1457))
+                _w1457.setMaximumWidth(110)
+            for _w1457 in (_t1e_cb, _t1e_rl, _t1e_runs, _t1e_kl, _t1e_kop):
+                _t1e_row.addWidget(_w1457)
+            _t1e_hin1459 = QLabel(t(
+                "\u2190 tick this if you own T1 copies the plan does not see"))
+            _t1e_hin1459.setObjectName("Muted")
+            _t1e_row.addWidget(_t1e_hin1459)
+            if _t1_ist_relic1459:
+                _t1e_hin1459.hide()
+            _t1e_row.addStretch()
+            _spl.addLayout(_t1e_row)
+            if int(t1_bp) in (getattr(recipes, "relic_quellen", None) or set()):
+                # T3: die Quelle ist ein Relic, keine Blaupause.
+                for _w1457 in (_t1e_cb, _t1e_rl, _t1e_runs, _t1e_kl, _t1e_kop):
+                    _w1457.hide()
+
+            def _t1e_aendern(_bp=int(bp_id), _cb=_t1e_cb, _r=_t1e_runs,
+                             _k=_t1e_kop):
+                _d = dict(getattr(self, "_bd_t1_eigen", None) or {})
+                if (_cb.isChecked() and _bp not in _d
+                        and _r.value() <= 1 and _k.value() <= 1):
+                    # (emm1458) FRISCH ANGEHAKT, NOCH NICHTS EINGETRAGEN
+                    # (Nutzertest 15.12.2026: "Own BPC T1 anhakcen bewirkt
+                    # gar nichts" - das Feld stand auf 1 Run): vorbelegt mit
+                    # dem, was Eve MoMa selbst sieht; sieht es nichts, mit
+                    # dem Bedarf des Plans - der Haken sagt ja "ich habe
+                    # sie". Die Zahl steht daneben und laesst sich aendern.
+                    _e1458 = (getattr(self, "_bd_inv_t1_erkannt", None)
+                              or {}).get(_bp) or (0, 0, 0)
+                    _r.setValue(max(1, int(_e1458[0] or 0)
+                                    or int(_e1458[2] or 0)))
+                    _k.setValue(max(1, int(_e1458[1] or 0)))
+                _neu = ([int(_r.value()), int(_k.value())]
+                        if _cb.isChecked() else None)
+                if _d.get(_bp) == _neu:
+                    return
+                if _neu is None:
+                    _d.pop(_bp, None)
+                else:
+                    _d[_bp] = _neu
+                self._bd_t1_eigen = _d
+                _r.setEnabled(_cb.isChecked())
+                _k.setEnabled(_cb.isChecked())
+                self._t1_eigen_merken()
+                # Die Karte wird beim Neurechnen neu gefuellt - nicht mitten
+                # in ihrem eigenen Signal.
+                QTimer.singleShot(0, lambda: (
+                    getattr(self, "_bd_full_rebuild", None)
+                    or (lambda: None))())
+            # AN DIESE KARTE GEBUNDEN (`_f=`): ohne das riefe der Haken der
+            # ersten Karte die Funktion der LETZTEN (spaete Bindung in der
+            # Schleife - gefunden von b1457).
+            _t1e_cb.toggled.connect(
+                lambda _v, _f=_t1e_aendern: _f())
+            _t1e_runs.editingFinished.connect(
+                lambda _f=_t1e_aendern: _f())
+            _t1e_kop.editingFinished.connect(
+                lambda _f=_t1e_aendern: _f())
+            self._bd_inv_t1_eigen_w = getattr(self, "_bd_inv_t1_eigen_w", None) or {}
+            self._bd_inv_t1_eigen_w[int(bp_id)] = {
+                "cb": _t1e_cb, "runs": _t1e_runs, "kopien": _t1e_kop,
+                "aendern": _t1e_aendern}
             _cp_kopf = QLabel("\u2013")
             _cp_kopf.setTextInteractionFlags(Qt.TextSelectableByMouse)
             _spl.addWidget(_cp_kopf)
@@ -8335,7 +8819,7 @@ class BauplanTabs:
             _inv_lbl.setWordWrap(True)
             _inv_row.addWidget(_inv_lbl, 1)
             _spl.addLayout(_inv_row)
-            body.addWidget(_sp_box)
+            _paar_v1483.insertWidget(0, _sp_box)   # emm1485: oben
             # EIGENE BPC IM BUENDEL: keine Invention fuer dieses Ende, also
             # auch nichts zu kopieren - die Kopieranleitung waere irrefuehrend.
             if int(getattr(self, "_bd_type", 0) or 0) == industry.BUENDEL_ID \
@@ -8371,7 +8855,7 @@ class BauplanTabs:
                 _opts0["me_map"] = dict(_opts0.get("me_map") or {})
                 _opts0["me_map"][tid] = 0
                 _opts0["invention"] = False
-                _pm = (getattr(self, "_bd_pricemap", None) or {}).get
+                _pm = self._bd_kauf_pfn()        # emm1446: Einkaufsart
                 mc0_per_run = (industry.build_cost(tid, _pm, recipes, _opts0) or 0.0) * _prod_qty
             except Exception:
                 mc0_per_run = 0.0
@@ -8476,7 +8960,7 @@ class BauplanTabs:
                 # Adjusted Price (emm829). Die Karte nahm NUR den Adjusted
                 # Price - fuer Relics gibt es keinen, sie waren damit gratis.
                 def _p829(_t):
-                    _v = (getattr(self, "_bd_pricemap", None) or {}).get(_t)
+                    _v = self._bd_kauf_pfn()(_t)     # emm1446
                     if _v is not None and _v > 0:
                         return float(_v)
                     return float(adj_prices.get(_t, 0) or 0)
@@ -8513,7 +8997,24 @@ class BauplanTabs:
                         "attempts needed").format(n=_owned_runs) + '</span>'
                     if _owned_runs else "")
                 need_lbl.setVisible(bool(_owned_runs))
+                # DIE SUMME DER KARTE = DER POSTEN IM PLAN (emm1463). Nutzer-
+                # Bilder 16.12.2026: Karte 84'439'040, Details "Invention"
+                # 163'811'119 - die Karte zaehlte nur Datacores und Decryptor,
+                # die Jobgebuehren fuer Kopieren und Invention fehlten. Jetzt
+                # DIESELBE Funktion wie der Plan (Regel 9), mit der Wahl, die
+                # gerade in DIESER Karte steht.
                 total_cost = ap["confident_cost"]
+                try:
+                    _o1463 = dict(getattr(self, "_bd_opts", None) or {})
+                    _dm1463 = dict(_o1463.get("inv_decryptor_map") or {})
+                    _dm1463[bp_id] = dv
+                    _o1463["inv_decryptor_map"] = _dm1463
+                    _o1463["inv_confidence"] = self._bd_inv_confidence()
+                    total_cost = float(industry._inv_cost(
+                        bp_id, runs_needed, recipes, self._bd_kauf_pfn(),
+                        _o1463) or 0.0)
+                except Exception as _e1463:
+                    self._log_exception("Invention card: total", str(_e1463))
                 _inv_attempts_n = int(ap["confident_attempts"] or 0)
                 # DIE GESAMTMENGE STEHT DABEI (emm1035, Nutzer 26.11.2026:
                 # "links stehen nur x2 Datacores ... ich haette gerne das da
@@ -8544,7 +9045,7 @@ class BauplanTabs:
                 dec_warn_lbl.setText(t(
                     "\u26a0 No decryptor chosen yet \u2013 pick one or press "
                     "\u201eAuto-Decryptor\u201c; building from your own copy? "
-                    "Tick \u201eOwn BPC\u201c and enter its ME/TE.") if _dec_offen else "")
+                    "Tick \u201eOwn T2 BPC\u201c and enter its ME/TE.") if _dec_offen else "")
                 dec_warn_lbl.setVisible(_dec_offen)
                 self._bd_inv_dec_offen = getattr(self, "_bd_inv_dec_offen", None) or {}
                 self._bd_inv_dec_offen[int(bp_id)] = _dec_offen
@@ -8552,14 +9053,39 @@ class BauplanTabs:
                 # ohne geladenen Besitz (oder mit gescheitertem Abruf) bleibt
                 # die Zeile leer - eine falsche Warnung ist schlimmer als
                 # keine (Regel 1). Nicht bei eigener T2-Kopie: dann wird gar
-                # nicht kopiert (Combo gesperrt = Own BPC).
+                # nicht kopiert (Combo gesperrt = Own T2 BPC).
                 from .mw_helpers import t1_original_lage as _t1lage512
                 _lage512, _bpo512, _bpcr512 = _t1lage512(
                     t1_bp, getattr(self, "_bd_owned_bp_cache", None),
                     self._bd_bp_im_job_wirksam(),
-                    getattr(self, "_bd_bp_fehler", None))
+                    self._bd_bp_fehler_echt())           # emm1455
+                # (emm1454) WAS DIE KARTE UEBER DAS T1-ORIGINAL WEISS, steht im
+                # Schrittprotokoll - einmal je Stand, nicht bei jedem Rechnen.
+                # Nutzertest 15.12.2026 (Rhea): der Blueprints-Reiter meldete
+                # "too few runs (BPC)", die Karte schwieg - von aussen war
+                # nicht zu sehen, welche Lage sie hatte.
+                try:
+                    _dg1454 = (int(t1_bp or 0), str(_lage512), int(_bpo512 or 0),
+                               int(_bpcr512 or 0),
+                               len(getattr(self, "_bd_bp_fehler", None) or ()),
+                               len(getattr(self, "_bd_owned_bp_cache", None) or ()),
+                               len(getattr(self, "_bd_bp_fehler_bekannt", None)
+                                   or ())) + tuple(self._bd_t1_woanders(t1_bp))
+                    _alt1454 = getattr(self, "_bd_inv_lage_log", None)
+                    if not isinstance(_alt1454, dict):
+                        _alt1454 = self._bd_inv_lage_log = {}
+                    if _alt1454.get(int(bp_id)) != _dg1454:
+                        _alt1454[int(bp_id)] = _dg1454
+                        self._log_step(
+                            "invention source: t1 bp %d state=%s originals=%d "
+                            "copy runs=%d failed fetches=%d blueprints known=%d "
+                            "(known states among the failed: %d) | elsewhere: "
+                            "originals=%d copies=%d runs=%d"
+                            % _dg1454)
+                except Exception:
+                    pass
                 if not combo.isEnabled():
-                    _lage512 = "unknown"          # Own BPC: kein Kopierjob
+                    _lage512 = "unknown"          # Own T2 BPC: kein Kopierjob
                 # T3: ES GIBT KEIN T1-ORIGINAL (emm831). Die Warnung "du
                 # besitzt das T1-Original nicht" waere hier schlicht falsch -
                 # man kopiert nichts, man VERBRAUCHT Relics. Ob genug Relics
@@ -8569,12 +9095,104 @@ class BauplanTabs:
                 if int(t1_bp) in (getattr(recipes, "relic_quellen", None) or set()):
                     _lage512 = "unknown"
                 _t1txt512 = _t1farbe512 = ""
-                if _lage512 == "copies_only":
-                    _t1farbe512 = theme.RED
+                # (emm1453) EIGENE T1-KOPIEN ALS QUELLE - eine Stelle
+                # (`t1_kopie_quelle`): reichen ihre Runs fuer Versuche + Bau
+                # des T1-Teils, wird nicht kopiert.
+                from .mw_helpers import (t1_kopie_quelle as _tq_fn1453,
+                                         t1_kopien_frei as _tkf1453)
+                _tq1453 = None
+                # (emm1457) "OWN T1 BPC" ANGEHAKT: die eigene Angabe gilt -
+                # vor allem, was Eve MoMa erkannt hat (nicht bei Own T2 BPC:
+                # dann wird gar nicht erfunden).
+                _eig1457 = ((getattr(self, "_bd_t1_eigen", None) or {})
+                            .get(int(bp_id)) if combo.isEnabled() else None)
+                _lage_t1 = "copies_only" if _eig1457 else _lage512
+                if _lage_t1 == "copies_only":
+                    _p2b1453 = getattr(recipes, "product_to_bp", None) or {}
+                    _t1prod1453 = next(
+                        (_t for _t, _e in _p2b1453.items()
+                         if _e and _e[0] == t1_bp
+                         and _e[1] == industry.MANUFACTURING), None)
+                    _bau1453 = int((((getattr(self, "_bd_plan_ref", None)
+                                      or {}).get("plan") or {})
+                                    .get("build_runs") or {})
+                                   .get(_t1prod1453) or 0)
+                    _tq1453 = (_tq_fn1453(
+                        "copies_only", _eig1457[0], _eig1457[1],
+                        _inv_attempts_n, _bau1453) if _eig1457 else
+                        _tq_fn1453(
+                        _lage512, _bpcr512,
+                        _tkf1453(t1_bp, getattr(self, "_bd_owned_bp_cache",
+                                                None))[0],
+                        _inv_attempts_n, _bau1453))
+                # (emm1458) fuers Vorbelegen des Hakens "Own T1 BPC": was Eve
+                # MoMa selbst sieht, und was der Plan braucht.
+                try:
+                    _erk1458 = getattr(self, "_bd_inv_t1_erkannt", None)
+                    if not isinstance(_erk1458, dict):
+                        _erk1458 = self._bd_inv_t1_erkannt = {}
+                    _kf1458 = _tkf1453(t1_bp, getattr(
+                        self, "_bd_owned_bp_cache", None))
+                    _p2b1458 = getattr(recipes, "product_to_bp", None) or {}
+                    _tp1458 = next(
+                        (_t for _t, _e in _p2b1458.items()
+                         if _e and _e[0] == t1_bp
+                         and _e[1] == industry.MANUFACTURING), None)
+                    # (emm1463) LIEGEN SIE WOANDERS, zaehlen sie hier
+                    # trotzdem: genau dafuer ist der Haken da. Vorher stand
+                    # nach dem Anhaken der BEDARF im Feld (8 Runs, 1 Kopie)
+                    # und die Karte meldete "enough" - er besitzt 4 Kopien
+                    # mit 4 Runs (Nutzer-Bilder 16.12.2026).
+                    if not _kf1458[1]:
+                        _wo1463 = self._bd_t1_woanders(t1_bp)
+                        if _wo1463[2]:
+                            _kf1458 = (_wo1463[1], _wo1463[2])
+                    _erk1458[int(bp_id)] = (
+                        int(_kf1458[1]), int(_kf1458[0]),
+                        int(_inv_attempts_n or 0) + int(
+                            (((getattr(self, "_bd_plan_ref", None) or {})
+                              .get("plan") or {}).get("build_runs") or {})
+                            .get(_tp1458) or 0))
+                except Exception:
+                    pass
+                if _lage_t1 == "copies_only" and _tq1453 and _tq1453["reicht"]:
+                    _t1farbe512 = theme.GREEN
                     _t1txt512 = t(
-                        "⚠ You do not own the T1 ORIGINAL – only "
-                        "copies ({n} runs). You cannot copy from a copy: buy "
-                        "or research the original first.").format(n=_bpcr512)
+                        "\u2713 You own {k} T1 copies with {have} runs in "
+                        "total and no original. That is enough for the "
+                        "{need} runs this plan uses ({inv} invention attempts "
+                        "+ {bau} to build the T1 item). No copying needed.").format(
+                            k=_tq1453["kopien"], have=_tq1453["runs"],
+                            need=_tq1453["bedarf"], inv=_tq1453["versuche"],
+                            bau=_tq1453["bau_runs"])
+                elif _lage_t1 == "copies_only":
+                    _t1farbe512 = theme.RED
+                    # (emm1458) MIT DER ZAHL DER KOPIEN UND MIT DEM, WAS
+                    # MIT IHNEN GEHT: jeder Versuch verbraucht EINEN Run.
+                    _t1txt512 = t(
+                        "\u26a0 You own {k} T1 copies with {have} runs in "
+                        "total and no original. This plan uses {need} runs "
+                        "({inv} invention attempts + {bau} to build the T1 "
+                        "item) \u2013 {miss} runs are missing. Buy more T1 "
+                        "copies or the original.").format(
+                            k=(_tq1453 or {}).get("kopien", 1),
+                            have=(_tq1453 or {}).get("runs", _bpcr512),
+                            need=(_tq1453 or {}).get("bedarf", 0),
+                            inv=(_tq1453 or {}).get("versuche", 0),
+                            bau=(_tq1453 or {}).get("bau_runs", 0),
+                            miss=(_tq1453 or {}).get("luecke", 0))
+                elif _lage_t1 == "none" and any(
+                        self._bd_t1_woanders(t1_bp)):
+                    # (emm1456) SIE GEHOERT IHM, LIEGT ABER WOANDERS - nicht
+                    # "du besitzt sie nicht" (s. `_bd_t1_woanders`).
+                    _wo1456 = self._bd_t1_woanders(t1_bp)
+                    _t1farbe512 = theme.AMBER
+                    _t1txt512 = t(
+                        "\u26a0 Your T1 blueprint is not at a linked build "
+                        "structure ({orig} original(s), {kop} copies with "
+                        "{runs} runs elsewhere). It only counts once it lies "
+                        "there \u2013 move it or link that structure.").format(
+                            orig=_wo1456[0], kop=_wo1456[1], runs=_wo1456[2])
                 elif _lage512 == "none":
                     _t1farbe512 = theme.RED
                     _t1txt512 = t(
@@ -8585,6 +9203,22 @@ class BauplanTabs:
                     _t1txt512 = t(
                         "⚠ Your T1 original is in a job right now – "
                         "free again when it finishes.")
+                elif _lage512 == "ok" and not _t1_ist_relic1459:
+                    # (emm1459) auch der NORMALFALL bekommt einen Satz -
+                    # sonst steht die Anleitung darunter ohne Begruendung.
+                    _t1farbe512 = theme.GREEN
+                    _t1txt512 = t(
+                        "\u2713 You own the T1 original: copy it as shown "
+                        "below, then start the invention jobs.")
+                # (emm1455) EHRLICH DAZU: liegt ein Original in einem
+                # Corp-Hangar, den Eve MoMa nicht lesen darf, sieht es das
+                # nicht.
+                if (_t1txt512 and not _eig1457
+                        and _lage512 in ("copies_only", "none") and (
+                        getattr(self, "_bd_bp_fehler_bekannt", None) or [])):
+                    _t1txt512 += " " + t(
+                        "(Not checked: blueprints in a corp hangar that Eve "
+                        "MoMa cannot read.)")
                 t1_warn_lbl.setStyleSheet(
                     f"color:{_t1farbe512 or theme.MUTED}; font-weight:700;")
                 t1_warn_lbl.setText(_t1txt512)
@@ -8609,7 +9243,8 @@ class BauplanTabs:
                                        _relic=(int(t1_bp) if int(t1_bp) in (
                                            getattr(recipes, "relic_quellen",
                                                    None) or set()) else None),
-                                       _relic_nm=extra_names.get(t1_bp, "")):
+                                       _relic_nm=extra_names.get(t1_bp, ""),
+                                       _tq=_tq1453):
                     _sw = (getattr(self, "_bd_inv_split_w", None) or {}).get(_bp)
                     if not _sw:
                         return
@@ -8624,6 +9259,14 @@ class BauplanTabs:
                     # stehen. Rechts = min(freie Slots, Versuche).
                     _max_sl = max(1, min(int(getattr(self, "_bd_inv_slots", 10) or 10),
                                          int(_att or 0) or 1))
+                    # (emm1453) aus eigenen T1-Kopien: eine Kopie traegt nur
+                    # EINEN Job - mehr gleichzeitig als Kopien geht nicht.
+                    if _tq:
+                        _max_sl = max(1, min(_max_sl, int(_tq["kopien"])))
+                        if _sw["slider"].value() > _max_sl:
+                            _sw["slider"].blockSignals(True)
+                            _sw["slider"].setValue(_max_sl)
+                            _sw["slider"].blockSignals(False)
                     if _sw["slider"].maximum() != _max_sl:
                         _sw["slider"].blockSignals(True)
                         _sw["slider"].setMaximum(_max_sl)
@@ -8636,7 +9279,18 @@ class BauplanTabs:
                     if not _auf["kopien"]:
                         _sw["kopf"].setText("\u2013")
                         _sw["lbl"].setText("")
+                        _sw["dauer_s"] = 0.0
+                        self._inv_kurz_zeigen(_bp)
                         return
+                    # (emm1488) DAUER FUER DIE KOPFZEILE: der Kopierjob (nur
+                    # wenn wirklich kopiert wird - nicht bei Relics und nicht
+                    # aus eigenen T1-Kopien) plus die Invention-Wellen. Genau
+                    # die zwei Zahlen, die die Karte unten zeigt.
+                    _sw["dauer_s"] = (
+                        (0.0 if (_relic or _tq) else float(_cpr or 0)
+                         * _auf["kopien"] * _auf["runs_je_kopie"])
+                        + float(_ipa or 0) * _auf["wellen"])
+                    self._inv_kurz_zeigen(_bp)
                     # GROSS, WIE IM SPIEL ZU TIPPEN. "Job Runs" und "Runs per
                     # Copy" heissen im Kopierfenster so und bleiben englisch, in
                     # JEDER Sprachfassung.
@@ -8665,6 +9319,37 @@ class BauplanTabs:
                             + f'<div style="color:{theme.MUTED}; '
                               f'font-size:{theme.FS_BASE};">'
                             + t("One relic is consumed per attempt.") + '</div>')
+                    elif _tq:
+                        # (emm1453/emm1459) NUR KOPIEN, KEIN ORIGINAL: es wird
+                        # NIE kopiert (aus einer Kopie geht das nicht) - auch
+                        # wenn die Runs nicht reichen. Dann steht da, wie weit
+                        # die Kopien tragen. Nutzer 15.12.2026: "copy und
+                        # invention bleibt immer im Runplaner obwohl nicht
+                        # noetig" / "only with the T1 original steht beim
+                        # Kopieren ... verwirrend".
+                        _geht1459 = max(0, min(
+                            int(_tq["versuche"]),
+                            int(_tq["runs"]) - int(_tq["bau_runs"])))
+                        _sw["kopf"].setText(
+                            f'<div style="color:{theme.MUTED}; font-size:{theme.FS_BASE};">'
+                            + t("No copying \u2013 start the invention jobs with your T1 copies \u2192")
+                            + '</div>'
+                            + f'<div style="font-size:15px; font-weight:700;">'
+                            + t("Your T1 copies: {k} with {r} runs").format(
+                                k=f'<span style="{_zahl}">{int(_tq["kopien"])}</span>',
+                                r=f'<span style="{_zahl}">{int(_tq["runs"])}</span>')
+                            + '</div>'
+                            + (f'<div style="color:{theme.MUTED}; '
+                               f'font-size:{theme.FS_BASE};">'
+                               + t("One run of a T1 copy is used per attempt.")
+                               + '</div>' if _tq["reicht"] else
+                               f'<div style="color:{theme.RED}; '
+                               f'font-size:{theme.FS_BASE}; font-weight:700;">'
+                               + t("Enough for {n} of the {a} planned attempts "
+                                   "\u2013 {miss} runs missing.").format(
+                                       n=_geht1459, a=int(_tq["versuche"]),
+                                       miss=int(_tq["luecke"]))
+                               + '</div>'))
                     else:
                         _sw["kopf"].setText(
                         f'<div style="color:{theme.MUTED}; font-size:{theme.FS_BASE};">'
@@ -8784,13 +9469,17 @@ class BauplanTabs:
                     # (1 x 1-Run-BPC je Versuch; Kopierzeit aus der SDE,
                     # Struktur-/Skill-Boni bewusst weggelassen -> "grob")
                     "inv_secs": int((inv_time_per_attempt or 0) * _attempts_n),
-                    "copy_secs": int((copy_secs_per_attempt or 0) * _attempts_n),
+                    # (emm1453) aus eigenen T1-Kopien wird nicht kopiert.
+                    "copy_secs": (0 if _tq1453 else
+                                  int((copy_secs_per_attempt or 0) * _attempts_n)),
+                    "t1_kopie": _tq1453,
                     # SCIENCE-BLOCK IM RUNPLANER (emm411): dieselben Zahlen
                     # wie die Kopieranleitung der Karte - EINE Quelle.
                     "runs_je_kopie": int(outcome.get("runs") or 1),
                     "prob": outcome.get("prob"),
                     "ipa": float(inv_time_per_attempt or 0),
-                    "cpr": float(copy_secs_per_attempt or 0),
+                    "cpr": (0.0 if _tq1453 else
+                            float(copy_secs_per_attempt or 0)),
                     # (emm1161) mit WELCHEN Skills ipa/cpr gerechnet sind -
                     # der Run planner rechnet daraus die Zeit des Charakters
                     # um, dem er den Job zuteilt.
@@ -8805,15 +9494,22 @@ class BauplanTabs:
                 self._science_spaeter()
                 # KURZFASSUNG IN DER KOPFZEILE (zugeklappte Karte): Decryptor,
                 # Versuche, Invention-Kosten - dieselben Zahlen wie unten.
+                # (emm1488, Nutzer 18.12.2026 "Ja, alle vier") dazu: was
+                # herauskommt (T2-Name), die Erfolgschance, die Dauer bis die
+                # T2-Kopien da sind, und ein Warnzeichen, wenn etwas fehlt.
                 _kz = (getattr(self, "_bd_inv_karten", None) or {}).get(int(bp_id))
                 if _kz and _kz.get("kurz") is not None:
-                    _kz["kurz"].setText(
-                        (f'<span style="color:{theme.AMBER}; font-weight:700;">\u26a0 </span>'
-                         if _dec_offen else "")
-                        + f"{_h_sum.escape(dec_anzeige(key))}  \u00b7  "
-                        + t("{n} attempts").format(n=_attempts_n)
-                        + f'  \u00b7  <span style="color:{theme.AMBER};">'
-                          f'\u2248{isk(total_cost)}</span>')
+                    _wa1488 = []
+                    if _dec_offen:
+                        _wa1488.append(dec_warn_lbl.text())
+                    if str(_t1txt512 or "").startswith("\u26a0"):
+                        _wa1488.append(str(_t1txt512))
+                    _kz["teile"] = {
+                        "t2": names.get(tid1361) or "",
+                        "dec": dec_anzeige(key), "versuche": _attempts_n,
+                        "prob": outcome.get("prob"), "isk": total_cost,
+                        "warn": _wa1488}
+                    self._inv_kurz_zeigen(bp_id)
                 _update_total()
 
             def _on_change(_idx, bp_id=bp_id, combo=combo):
@@ -8893,7 +9589,8 @@ class BauplanTabs:
                 Näherungsformel mehr, die von der Kopfzeile abweichen könnte."""
                 if top_type_id is not None:
                     ranked = industry.invention_best_decryptor_by_real_cost(
-                        top_type_id, self._bd_qty, self._bd_pricemap.get,
+                        # (emm1446) mit der Preisfunktion der EINKAUFSART.
+                        top_type_id, self._bd_qty, self._bd_kauf_pfn(),
                         self._bd_recipes, self._bd_opts, bp_id, decryptor_list)
                     # Ist gerade eine Orderbuch-Ladder aktiv (nach "Neu
                     # berechnen"), muss das Ranking dieselbe ladder-korrigierte
@@ -8921,11 +9618,11 @@ class BauplanTabs:
                                 _test_opts["inv_relic_map"] = _rm
                             try:
                                 _tp = industry.production_plan(
-                                    top_type_id, self._bd_qty, self._bd_pricemap.get,
+                                    top_type_id, self._bd_qty, self._bd_kauf_pfn(),
                                     self._bd_recipes, _test_opts)
                                 _mat_ladder = industry.ladder_cost_for_buy(
                                     (_tp or {}).get("buy") or {}, _obs,
-                                    self._bd_pricemap.get)
+                                    self._bd_kauf_pfn())
                                 # BESTAND NICHT VERGESSEN. Die Kopfzeile rechnet
                                 # mat_ladder + job + inv + stock_cost; hier
                                 # fehlte der letzte Summand. Folge: Decryptoren,
@@ -8950,7 +9647,7 @@ class BauplanTabs:
                     # dasselbe Relic je Versuch wie in der Karte (emm829) -
                     # sonst empfiehlt dieser Zweig an den Relic-Kosten vorbei.
                     def _p829b(_t):
-                        _v = (getattr(self, "_bd_pricemap", None) or {}).get(_t)
+                        _v = self._bd_kauf_pfn()(_t)     # emm1446
                         if _v is not None and _v > 0:
                             return float(_v)
                         return float(adj_prices.get(_t, 0) or 0)
@@ -8987,10 +9684,10 @@ class BauplanTabs:
             _dec_knopf_stand()
             # "BEST DECRYPTOR FOR ALL BLUEPRINTS" (Nutzer 26.09.2026: "damit man
             # nicht jeden Blueprint separat ansteuern muss"). Nur Karten, deren
-            # Decryptor-Wahl ueberhaupt gilt (bei "Own BPC" ist sie gesperrt).
+            # Decryptor-Wahl ueberhaupt gilt (bei "Own T2 BPC" ist sie gesperrt).
             # EIGENE BPC (Combo gesperrt): keine Rangliste - "Auto-Decryptor"
             # laesst die Karte aus (Nutzer-Screenshot 26.09.2026: Sacrilege mit
-            # Own BPC bekam "Parity"); "Copy Decryptor" sperrt `_dec_knopf_stand`.
+            # Own T2 BPC bekam "Parity"); "Copy Decryptor" sperrt `_dec_knopf_stand`.
             if combo.isEnabled():
                 self._bd_inv_rang[int(bp_id)] = (_rangliste, decryptor_list)
 
@@ -9004,6 +9701,15 @@ class BauplanTabs:
                 self._bd_opts.setdefault("inv_decryptor_map", {})[bp_id] = _dv0
         _update_total()
         cards_layout.insertWidget(insert_at, total_box)
+        # DIE GELBE SUMMENZEILE WIRD NICHT MEHR GEZEIGT (emm1490, Nutzer
+        # 18.12.2026 am Bild: "Der ganze lange gelbe Text ganz unten, ist das
+        # wirklch notwendig? nur verwirrung, besser auch weg ?"). Alles
+        # darin steht woanders: die Invention-Kosten unter "Details", die
+        # Datacores/Decryptoren/Relics im Materials-Reiter und in der
+        # Shopping list, die Kopien fuers Bauen im Run planner. Das Label
+        # bleibt gefuellt im Layout haengen (wie die Stufen-Karte, emm1043) -
+        # reine Anzeige, es steuert keine Rechnung.
+        total_box.hide()
         # DIE ZWEI EINKAUFS-HAKEN GEHOEREN HIERHER (Nutzer-Entscheid,
         # Sitzung 20). Sie standen als eigene Mini-Karte in der Seitenleiste
         # des Bauplans, danach kurz als Anhaengsel der Kategorien-Karte -
@@ -9158,7 +9864,7 @@ class BauplanTabs:
                         "{n} materials were already covered and are missing "
                         "now \u2013 check „{action}“ in the tools menu."
                     ).format(n=len(_verl_vor),
-                             action=t("Buy missing again")))
+                             action=t("Check missing materials")))
             # REPROCESSING (1.0.9): hier NUR noch Warnungen. Die Schritte,
             # die Ersparnis und "warum nicht" standen als Textblock ueber der
             # Liste - Nutzer 19.09.2026: "komisch und ueberladen". Jetzt: das
@@ -9471,6 +10177,19 @@ class BauplanTabs:
         except Exception as _ie:
             self._log_exception("Invention: ESI-Verbrauch", str(_ie))
             _inv_esi = {}
+        # (emm1381) EINGEFRORENER PLAN: der Restbedarf kommt aus den
+        # Versuchen des PLANS minus den gefahrenen (`_inv_rest_esi`), und
+        # gekauft wird gegen den ECHTEN Bestand - nicht gegen den
+        # Einfrier-Merge (`stock` = max(Einfrier-Stand, live)). None =
+        # nicht anwendbar, dann der alte Weg darunter.
+        _inv_rest1381, _echt1381 = None, None
+        try:
+            _inv_rest1381 = self._inv_rest_esi() if _inv_ids else None
+            if _inv_rest1381 is not None:
+                _echt1381 = self._bd_echter_bestand() or {}
+        except Exception as _e1381:
+            self._log_exception("Invention: remaining need", str(_e1381))
+            _inv_rest1381, _echt1381 = None, None
         for tid in all_ids:
             missing = (buy.get(tid, 0) or 0) + (_inv_buy.get(tid, 0) or 0)
             used = (stock_used.get(tid, 0) or 0) + (_inv_stock.get(tid, 0) or 0)
@@ -9479,7 +10198,16 @@ class BauplanTabs:
             gratis_q = _rp_gratis.get(tid, 0) or 0
             total = missing + used + built + reprocessed + gratis_q
             _inv_vb = 0
-            if tid in _inv_ids and _inv_esi.get(tid):
+            _neu1381 = (tid in _inv_ids and _inv_rest1381 is not None
+                        and _echt1381 is not None)
+            if _neu1381:
+                _rest1381 = max(0, int(_inv_rest1381.get(tid, 0) or 0))
+                _inv_vb = max(0, int(total) - _rest1381)
+                total = _rest1381
+                # gekauft wird Rest minus ECHTER Bestand (`inv_kaufmenge`
+                # nimmt das Minimum aus dieser Zahl und Rest - Bestand).
+                missing = int(total)
+            elif tid in _inv_ids and _inv_esi.get(tid):
                 _inv_vb = min(int(_inv_esi[tid]), int(total))
                 total -= _inv_vb
                 missing = min(int(missing), int(total))
@@ -9533,6 +10261,8 @@ class BauplanTabs:
                            "at the hub again, the normal cost comparison decides.")
             _si = src_map.get(tid) or {}
             _used_q = stock.get(tid, 0) or 0
+            if _neu1381:
+                _used_q = int(_echt1381.get(tid, 0) or 0)     # emm1381
             rows.append({"tid": tid, "name": names.get(tid, f"#{tid}"),
                         "total": total, "owned": _used_q,
                         "missing": missing, "built": built, "reason": reason,
@@ -9546,7 +10276,11 @@ class BauplanTabs:
                         "q_esi": int(_si.get("esi", _used_q) or 0),
                         "q_manual": _si.get("manual"),
                         "q_job": int(_si.get("job", 0) or 0),
-                        "inv_esi": int(_inv_vb)})
+                        "inv_esi": int(_inv_vb),
+                        # (emm1381) Restbedarf + echter Bestand statt
+                        # Einfrier-Merge - das Einkaufsfenster zeigt dann
+                        # auch in "At build location" den echten Stand.
+                        "inv_rest": bool(_neu1381)})
         rows.sort(key=lambda r: (_CAT_RANK.get(r["category"], 99),
                                  -r["missing"], r["name"]))
         # Daten fuer die Deckungs-Balken; angehaengt wird erst nach
@@ -9846,6 +10580,8 @@ class BauplanTabs:
                     r["reason"] = t(
                         "Nobody builds this item, and the remaining runs need "
                         "more than is in stock.")
+                    if int(r["tid"]) in (plan.get("teil_kauf") or {}):
+                        r["reason"] = ""        # emm1441: Grund steht unten
                 status_col = theme.AMBER
                 n_missing += 1
             elif _rest_bekannt and int(r["tid"]) not in _rest_fehlt:
@@ -9902,6 +10638,29 @@ class BauplanTabs:
                     "buy too much than too little); tick the running rows in "
                     "the run planner to take their material out of the "
                     "list.").format(n=f"{_lv_n:,}".replace(",", "'"))).strip()
+            # TEILS GEKAUFT, TEILS GEBAUT (emm1441): die Zeile sagt beides
+            # und warum - sonst stuende "kaufen" neben Runs im Run planner.
+            _tk_q1441 = (plan.get("teil_kauf") or {}).get(int(r["tid"]))
+            if _tk_q1441 is not None and int(built or 0) > 0:
+                if float(_tk_q1441) > 0:
+                    status_txt += " \u00b7 " + t(
+                        "the rest is built ({n} units)").format(
+                            n=f"{int(built):,}".replace(",", "'"))
+                    _tk_grund1441 = t(
+                        "Decided with the order book: the cheapest sell "
+                        "orders ({n} units) cost less than building, so the "
+                        "plan buys them. Beyond that the orders cost more "
+                        "than building - the plan builds the rest itself "
+                        "(see run planner).").format(
+                            n=f"{int(_tk_q1441):,}".replace(",", "'"))
+                else:
+                    _tk_grund1441 = t(
+                        "Decided with the order book: only a small part is "
+                        "on offer at the cheapest price - over the whole "
+                        "quantity buying costs more than building, so the "
+                        "plan builds it.")
+                r["reason"] = ((r.get("reason") or "") + "\n\n"
+                               + _tk_grund1441).strip()
             # ESI-VERZUG (emm424): nur wo Bestand gezeigt wird - genau dort
             # taeuscht ein "covered", wenn ein frischer Job es schon frass.
             _lag_n = int(_lag_verbr.get(int(r["tid"]), 0) or 0)
@@ -10684,9 +11443,66 @@ class BauplanTabs:
             pass
         return True
 
+    def _inv_kurz_zeigen(self, bp_id):
+        """KURZFASSUNG IN DER KOPFZEILE EINER INVENTION-KARTE (emm1488,
+        Nutzer 18.12.2026: "Haettest du noch vorschlaege was man in der
+        zugeklappten invention karten anzeigen koennte?" -> "Ja, alle vier").
+        Setzt den Text aus den Teilen, die `_recompute` gemerkt hat
+        (`_bd_inv_karten[bp]["teile"]`), und der Dauer aus der Aufteilung
+        (`_bd_inv_split_w[bp]["dauer_s"]`): Warnzeichen · was herauskommt ·
+        Decryptor · Versuche · Erfolgschance · Dauer · Kosten. Nur Anzeige -
+        dieselben Zahlen wie in der aufgeklappten Karte."""
+        import html as _h
+        try:
+            bp = int(bp_id)
+        except (TypeError, ValueError):
+            return
+        kz = (getattr(self, "_bd_inv_karten", None) or {}).get(bp)
+        te = (kz or {}).get("teile")
+        if not kz or not te or kz.get("kurz") is None:
+            return
+        dauer = float(((getattr(self, "_bd_inv_split_w", None) or {})
+                       .get(bp) or {}).get("dauer_s") or 0)
+        # NUR NOCH DREI ANGABEN (emm1490, Nutzer 18.12.2026 am Bild:
+        # "generell die ISK anzeige im zugeklappten invention Fenster finde
+        # ich unnoetig, weg damit. Die erfolgschance auch, wegggdamit,
+        # attempts auch, wegdamit"): was herauskommt, der Decryptor, die
+        # Dauer. Versuche, Chance und Kosten stehen weiter im Tooltip und
+        # in der aufgeklappten Karte.
+        teile = []
+        if te.get("t2"):
+            teile.append(f'<span style="color:{theme.TEXT};">\u2192 '
+                         f'{_h.escape(str(te["t2"]))}</span>')
+        teile.append(_h.escape(str(te.get("dec") or "")))
+        if dauer > 0:
+            teile.append(t("T2 copies in \u2248{d}").format(
+                d=self._fmt_dur(dauer)))
+        mehr = [t("{n} attempts").format(n=te.get("versuche"))]
+        if te.get("prob") is not None:
+            mehr.append(t("{pct} % chance").format(
+                pct=f'{float(te["prob"]) * 100:.1f}'))
+        mehr.append("\u2248" + isk(te.get("isk") or 0))
+        warn = [str(w) for w in (te.get("warn") or []) if w]
+        try:
+            kz["kurz"].setText(
+                (f'<span style="color:{theme.AMBER}; font-weight:700;">'
+                 f'\u26a0 </span>' if warn else "")
+                + "  \u00b7  ".join(teile))
+            import re as _re
+            klar = _re.sub(r"<[^>]+>", "", "  \u00b7  ".join(teile))
+            kz["kurz"].setToolTip(
+                ("\n".join(warn) + "\n\n" if warn else "") + _h.unescape(klar)
+                + "\n" + "  \u00b7  ".join(mehr)
+                + "\n" + t(
+                    "What comes out \u00b7 decryptor \u00b7 time until the T2 "
+                    "copies are ready (copying + invention as set below). "
+                    "Second line: attempts, success chance, invention cost."))
+        except RuntimeError:
+            pass                         # Fenster schon zu
+
     def _inv_sperre_setzen(self, layout):
         """Im eingefrorenen Plan sperren, was die INVENTION SELBST aendert:
-        Dropdowns (Decryptor, Relic), Haken (Own BPC, Zusatzkopien) und
+        Dropdowns (Decryptor, Relic), Haken (Own T2 BPC, Zusatzkopien) und
         Zahlenfelder (ME/TE). FREI bleiben seit emm1191 die Job-Regler und
         das Feld "Free science slots" - sie verteilen nur, wie die Jobs
         laufen, am Material aendern sie nichts. Kopier-Knoepfe bleiben
@@ -12052,10 +12868,16 @@ class BauplanTabs:
         _sortiert = sorted(needs.items(), key=lambda kv: _name(kv[0]).lower())
         _auf = {}
         for bp, info in _sortiert:
+            _k1453 = int(split.get(int(bp)) or split.get(str(bp)) or 1)
+            _tq1453 = info.get("t1_kopie") or None
+            if _tq1453:
+                # (emm1453) aus eigenen T1-Kopien: nie mehr Jobs
+                # gleichzeitig, als Kopien da sind.
+                _k1453 = max(1, min(_k1453, int(_tq1453.get("kopien") or 1)))
             _auf[bp] = industry.kopien_aufteilung(
                 int(info.get("attempts") or 0),
                 int(info.get("runs_je_kopie") or 1), slots=slots,
-                kopien=int(split.get(int(bp)) or split.get(str(bp)) or 1),
+                kopien=_k1453,
                 prob=info.get("prob"))
 
         # ---- Kopieren: EIN Kopierjob je T1-Original -----------------------
@@ -12084,9 +12906,13 @@ class BauplanTabs:
         # weg, die geplante ARBEIT stand noch drin.
         # ZUERST die Auftraege, DANN der Kopf: bleibt nichts uebrig (reiner
         # T3-Plan), darf auch keine leere Stufe "Copying" dastehen.
+        # (emm1453/emm1459) ... und NICHT, wo er nur T1-KOPIEN besitzt:
+        # dort gibt es kein Original, von dem sich kopieren liesse - auch
+        # wenn die Runs der Kopien nicht reichen.
         _copy_auftr = [(bp, 1) for bp, _i in _sortiert
                        if _auf[bp].get("kopien")
-                       and not (needs.get(bp) or {}).get("relic_id")]
+                       and not (needs.get(bp) or {}).get("relic_id")
+                       and not (needs.get(bp) or {}).get("t1_kopie")]
         # ZUSATZKOPIEN FUER DEN BAU (emm1123): eigene Kopierjobs am selben
         # T1-Original, NACH den Invention-Kopien. Schluessel = -tid (eine
         # echte Blaupause ist nie negativ). `_nk` = `needs` + diese Jobs.
@@ -12260,13 +13086,22 @@ class BauplanTabs:
                 _lg512, _bo512, _bc512 = _t1lage512(
                     _t1, getattr(self, "_bd_owned_bp_cache", None),
                     self._bd_bp_im_job_wirksam(),
-                    getattr(self, "_bd_bp_fehler", None))
+                    self._bd_bp_fehler_echt())           # emm1455
                 if _lg512 in ("copies_only", "none"):
                     z.setText(4, z.text(4) + " · " + (
                         _txt("you only own copies – not the original")
                         if _lg512 == "copies_only" else
+                        # (emm1456) woanders ist nicht "nicht besessen"
+                        _txt("your blueprint is not at a linked build structure")
+                        if any(self._bd_t1_woanders(_t1)) else
                         _txt("you do not own this original")))
                     z.setForeground(4, QColor(theme.RED))
+                    # (emm1453) AUCH IN DER NAMENSSPALTE: die Spalte "Stage"
+                    # lag beim Melder rechts ausserhalb des Fensters.
+                    z.setForeground(0, QColor(theme.RED))
+                    z.setToolTip(0, _txt(
+                        "You cannot copy from a copy: buy or research the "
+                        "T1 original first."))
                     z.setToolTip(4, _txt(
                         "You cannot copy from a copy: buy or research the "
                         "T1 original first."))
@@ -12657,6 +13492,70 @@ class BauplanTabs:
         except RuntimeError:
             pass                      # Kopfzeile schon abgeraeumt (Fenster zu)
 
+    def _own_t2_hinweis(self, tid, me, te, recipes=None):
+        """Warum steht bei "Own T2 BPC" 0/0? (emm1464, Nutzer 16.12.2026:
+        "warum ist rhea 0/0 ?" -> "Ja, Hinweis"). "" = nichts zu sagen: es
+        steht ein Wert da, es gibt eine eigene Kopie, oder die Blaupausen
+        sind noch nicht geladen (dann ist "nicht gefunden" eine Behauptung,
+        die niemand geprueft hat, Regel 1)."""
+        if int(me or 0) or int(te or 0):
+            return ""
+        if not getattr(self, "_bd_owned_bp_cache", None):
+            return ""
+        try:
+            if self._bd_lookup_owned_bp_for_item(tid, recipes=recipes):
+                return ""
+        except Exception:
+            return ""
+        return t("No T2 copy of your own found at your build structures, so "
+                 "the plan calculates with 0 % / 0 % to be safe. Enter the "
+                 "ME/TE of your copy (invented without a decryptor it has "
+                 "2 % / 4 %).")
+
+    def _bpc_bild_spalte(self, bp_id, art, knopf_text, name):
+        """Linke Spalte einer Blaupausen-Karte im Invention-Reiter (emm1461):
+        Bild, darunter der Knopf, der den Blaupausen-Namen kopiert. EINE
+        Stelle fuer alle drei Karten (T2, T1-Kopien, Own T2 BPC) - Nutzer
+        16.12.2026: "ich moechte das beide KArten identisch angeordnet sind
+        und beide KArten ein Bild Tragen". -> (Spalte, Knopf oder None)"""
+        sp = QWidget()
+        v = QVBoxLayout(sp)
+        v.setContentsMargins(0, 0, 0, 0); v.setSpacing(6)
+        # Das Kopien-Bild ("bpc") liegt nicht fuer jede Blaupause im
+        # Bild-Speicher - dann das normale Blaupausen-Bild statt einer Luecke.
+        if art == "bpc" and not self._item_pixmap(int(bp_id), size=64,
+                                                  kind="bpc", allow_fetch=False):
+            art = "bp"
+        bild = self._icon_label(int(bp_id), size=64, kind=art)
+        v.addWidget(bild, 0, Qt.AlignHCenter)
+        knopf = None
+        name = str(name or "").strip()
+        if name and not name.startswith("#"):
+            knopf = QPushButton(knopf_text)
+            knopf.setCursor(Qt.PointingHandCursor)
+            knopf.setMinimumHeight(24)
+            knopf.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            knopf.setToolTip(t("Click copies the blueprint name:") + f"\n{name}")
+            knopf.setStyleSheet(theme.kopier_knopf_stil())
+            knopf.clicked.connect(
+                lambda _c=False, _nm=name: self._copy_bp_name_value(_nm))
+            v.addWidget(knopf, 0, Qt.AlignHCenter)
+        v.addStretch()
+        return sp, knopf
+
+    @staticmethod
+    def _bpc_spalten_gleich(*spalten):
+        """Bild-Spalten gleich breit machen - erst damit stehen die Haken
+        "Own T2 BPC" und "Own T1 BPC" genau untereinander (emm1461)."""
+        breite = 64
+        for sp in spalten:
+            for k in sp.findChildren(QPushButton):
+                k.ensurePolished()
+            breite = max(breite, sp.sizeHint().width())
+        for sp in spalten:
+            sp.setFixedWidth(breite)
+        return breite
+
     def _science_block_auffrischen(self):
         """Science-Bloecke im offenen Runplaner neu zeichnen (emm425), damit
         sie der Invention-Karte folgen (Decryptor, Regler, Slots) - ohne den
@@ -12679,6 +13578,14 @@ class BauplanTabs:
                         tbl.takeTopLevelItem(_i)
                 self._science_block(tbl, getattr(self, "_bd_science_names", None)
                                     or {}, _klapp)
+                # (emm1461) OHNE INVENTION-BEDARF steigt `_science_block`
+                # frueh aus, VOR seiner Kopfzeile - dann blieben "Copying ≈ +
+                # Invention ≈" und die Bauzeit samt Wartezeit stehen
+                # (Nutzer-Bild 16.12.2026, Own T2 BPC: Stufen weg, Build time
+                # weiter 86 Tage). Nur HIER, nicht im fruehen Ausstieg: beim
+                # Aufbau ist der Bedarf kurz leer (emm1229).
+                if not getattr(self, "_bd_science_dauer", None):
+                    self._science_kopf_setzen()
             finally:
                 tbl.blockSignals(False)
         except RuntimeError:
@@ -12970,6 +13877,9 @@ class BauplanTabs:
                     continue
             return _mwh_nachlauf_runs(_br_n, _bm_n,
                                       _je_n, _erl_n, stock, _ofen_n,
+                                      # (emm1441) teils gekauft: die Luecke
+                                      # ist ein Einkauf, kein Nachlauf.
+                                      teil_kauf=(plan or {}).get("teil_kauf"),
                                       regel=(plan or {}).get("mengen_regel"))
         except Exception as _nl_e:
             self._log_exception("Nachlauf-Runs", str(_nl_e))
@@ -13347,10 +14257,365 @@ class BauplanTabs:
                 _tip += "\n" + _txt(
                     "Includes {w} waiting for copying + invention.").format(
                         w=self._fmt_dur(_w1090))
+            # (emm1375) DER ENGPASS im Mouseover, die Aufteilung per Klick.
+            _eng1375 = self._bd_bauzeit_engpass()
+            _st1375 = next((_x for _x in (_eng1375 or {}).get("stufen", [])
+                            if _x["stage"] == _eng1375.get("laengste")), None)
+            if s and _st1375 and _st1375.get("job"):
+                _tip += "\n" + t("Longest stage: {stufe} ({dauer}) \u2013 set by {name} on {char}.").format(
+                    stufe=self._bd_stufen_name(_st1375["stage"]),
+                    dauer=self._fmt_dur(_st1375["dauer"]),
+                    name=_st1375["job"]["name"], char=_st1375["job"]["char"])
+            if s and _eng1375:
+                _tip += "\n" + t("Click for the breakdown.")
             karte.setToolTip(_tip)
             karte.chip.setToolTip(_tip)
         except RuntimeError:
             self._bd_zeit_karte = None        # Fenster schon zu
+
+    def _bd_stufen_name(self, stage):
+        """Anzeigename einer Planer-Stufe (emm1375)."""
+        return {"fuel": t("Fuel"), "unrefined": t("Unrefined reactions"),
+                "reaction_1": t("Reactions 1"), "reaction_2": t("Reactions 2"),
+                "component": t("Components"), "end": t("End products")}.get(stage, str(stage))
+
+    def _bd_bauzeit_engpass(self):
+        """Die Aufteilung der Bauzeit aus dem letzten Planer-Lauf DIESES
+        Fensters (`_bd_sched_roh`) - oder None, wenn noch keiner lief."""
+        from .mw_helpers import bauzeit_engpass
+        roh = getattr(self, "_bd_sched_roh", None)
+        if not roh:
+            return None
+        return bauzeit_engpass(roh.get("assignments"), roh.get("stage_times"))
+
+    def _bd_bauzeit_fenster(self):
+        """Klick auf die Karte "Build time" (emm1375): je Stufe die Dauer,
+        ihr Anteil und der laengste Job - die laengste Stufe fett. Normale
+        Tabelle, nur Anzeige. -> QDialog (gezeigt) oder None."""
+        from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel,
+                                       QTableWidget, QTableWidgetItem,
+                                       QHeaderView, QDialogButtonBox)
+        from PySide6.QtGui import QFont, QColor
+        eng = self._bd_bauzeit_engpass()
+        if not eng or not eng.get("stufen"):
+            self._flash_tip(t("No build time calculated yet \u2013 open the Run planner once."))
+            return None
+        ges = float(getattr(self, "_bd_gesamtzeit_s", 0) or 0) or eng["gesamt"]
+        dlg = QDialog(self._tool_parent())
+        dlg.setWindowTitle(t("Build time"))
+        lay = QVBoxLayout(dlg)
+        kopf = QLabel(t("Where the {tot} come from: the stages run one after another, and each stage lasts as long as its busiest job slot.").format(tot=self._fmt_dur(ges)))
+        kopf.setWordWrap(True)
+        kopf.setObjectName("Muted")
+        lay.addWidget(kopf)
+        stufen = eng["stufen"]
+        tbl = QTableWidget(len(stufen), 7)
+        tbl.setHorizontalHeaderLabels([t("Stage"), t("Duration"), t("Share"), t("Longest job"),
+                                       t("Runs"), t("Character"), t("Job time")])
+        tbl.verticalHeader().setVisible(False)
+        tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        tbl.setSelectionMode(QTableWidget.NoSelection)
+        for r, st in enumerate(stufen):
+            job = st.get("job") or {}
+            zellen = [self._bd_stufen_name(st["stage"]),
+                      self._fmt_dur(st["dauer"]),
+                      "%d %%" % round(st["anteil"] * 100),
+                      job.get("name") or "\u2014",
+                      (f"{int(job['runs']):,}".replace(",", "'")
+                       if job else "\u2014"),
+                      job.get("char") or "\u2014",
+                      self._fmt_dur(job["dauer"]) if job else "\u2014"]
+            for c, text in enumerate(zellen):
+                it = QTableWidgetItem(str(text))
+                if c in (1, 2, 4, 6):
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if st["stage"] == eng.get("laengste"):
+                    _f = QFont(it.font())
+                    _f.setBold(True)
+                    it.setFont(_f)
+                    it.setForeground(QColor(theme.AMBER))
+                tbl.setItem(r, c, it)
+        # (emm1376) DIE TABELLE GEHT SICHTBAR AUF (Nutzer 12.12.2026 am
+        # Fenster: "geht das auf von der buildtime?" - nachgerechnet: Stufen
+        # 26 d + Warten 24 d 14 h = die Zahl der Karte, aber das Warten stand
+        # nur als Satz darunter). Unten zwei Zeilen: das Warten auf Copying +
+        # Invention (nur wenn es eines gibt) und die Summe = die Karte.
+        _zus1376 = []
+        _w1376 = float(getattr(self, "_bd_science_warte_s", 0) or 0)
+        if _w1376 > 0:
+            _zus1376.append((t("Waiting for copying + invention"),
+                             self._fmt_dur(_w1376), False))
+        _zus1376.append((t("Total"), self._fmt_dur(ges), True))
+        tbl.setRowCount(len(stufen) + len(_zus1376))
+        for _i1376, (_nm1376, _d1376, _fett1376) in enumerate(_zus1376):
+            for c, text in enumerate([_nm1376, _d1376, "", "", "", "", ""]):
+                it = QTableWidgetItem(text)
+                if c == 1:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if _fett1376:
+                    _f = QFont(it.font())
+                    _f.setBold(True)
+                    it.setFont(_f)
+                tbl.setItem(len(stufen) + _i1376, c, it)
+        tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        tbl.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        kopier_menue(tbl)            # Rechtsklick -> Copy, wie jede Tabelle (aa441)
+        lay.addWidget(tbl, 1)
+        _lang = next((x for x in stufen if x["stage"] == eng.get("laengste")), None)
+        texte = []
+        if _lang and _lang.get("job"):
+            texte.append(t("Longest stage: {stufe} with {dauer} ({pct} % of all stages). Its longest job is {name}: {runs} runs on {char}, {d}.").format(
+                stufe=self._bd_stufen_name(_lang["stage"]),
+                dauer=self._fmt_dur(_lang["dauer"]),
+                pct=round(_lang["anteil"] * 100),
+                name=_lang["job"]["name"],
+                runs=f"{int(_lang['job']['runs']):,}".replace(",", "'"),
+                char=_lang["job"]["char"],
+                d=self._fmt_dur(_lang["job"]["dauer"])))
+        _w = float(getattr(self, "_bd_science_warte_s", 0) or 0)
+        if _w > 0:
+            texte.append(t("On top: {w} waiting for copying + invention before the end products can start.").format(w=self._fmt_dur(_w)))
+        else:
+            # (emm1491, Nutzer 18.12.2026: "ja bauen = aber kurzer Satz")
+            # WAS WIRKLICH BREMST: sein Plan - Stufen davor 16 d 0 h 45 m,
+            # Copying + Invention 15 d 20 h 3 m -> mehr Blaupausen sparen
+            # hoechstens 4 h 42 m. Das stand nirgends.
+            from .mw_helpers import stufen_luft
+            _sd1491 = getattr(self, "_bd_science_dauer", None) or {}
+            _sci1491, _luft1491, _x1491 = stufen_luft(
+                sum(x["dauer"] for x in stufen if x["stage"] != "end"), 0,
+                _sd1491.get("copy"), _sd1491.get("inv"))
+            if _sci1491 > 0:
+                texte.append(t("Faster stages save at most {x}: copying + invention take {s} as set now, and the end products wait for them.").format(
+                    x=self._fmt_dur(_luft1491), s=self._fmt_dur(_sci1491)))
+        if texte:
+            unten = QLabel("\n".join(texte))
+            unten.setWordWrap(True)
+            lay.addWidget(unten)
+        # (emm1378) WAS BRAECHTE EINE BLAUPAUSE / FORMEL MEHR? Text und
+        # Tabelle bleiben leer und verborgen, bis die Rechnung im Hintergrund
+        # fertig ist (`_bd_bp_mehr_starten`).
+        dlg._mehr_lbl = QLabel("")
+        dlg._mehr_lbl.setWordWrap(True)
+        # (emm1486) "WORTH UP TO": bis zu wie vielen es sich lohnt.
+        dlg._mehr_tab = QTableWidget(0, 7)
+        dlg._mehr_tab.setHorizontalHeaderLabels([
+            t("Blueprint / formula"), t("Stage"), t("Counted now"),
+            t("One more saves"), t("Worth up to"), t("Saves then"),
+            t("Build time then")])
+        dlg._mehr_tab.horizontalHeaderItem(2).setToolTip(t(
+            "How many of this blueprint or formula the run planner counts with."))
+        dlg._mehr_tab.horizontalHeaderItem(4).setToolTip(t(
+            "Up to this many pay off. More than that saves less than 10 "
+            "minutes – then job slots are the limit. Calculated for "
+            "this kind alone."))
+        for _sp1486 in (5, 6):
+            dlg._mehr_tab.horizontalHeaderItem(_sp1486).setToolTip(t(
+                "With the number from „Worth up to“."))
+        dlg._mehr_tab.verticalHeader().setVisible(False)
+        dlg._mehr_tab.setEditTriggers(QTableWidget.NoEditTriggers)
+        dlg._mehr_tab.setSelectionMode(QTableWidget.NoSelection)
+        dlg._mehr_tab.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeToContents)
+        dlg._mehr_tab.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch)
+        kopier_menue(dlg._mehr_tab)
+        lay.addWidget(dlg._mehr_lbl)
+        lay.addWidget(dlg._mehr_tab)
+        dlg._mehr_lbl.hide()
+        dlg._mehr_tab.hide()
+        dlg._mehr_fertig = False
+        dlg._mehr_erg = None
+        bb = QDialogButtonBox()
+        bb.addButton(t("Close"), QDialogButtonBox.RejectRole)
+        bb.rejected.connect(lambda: dlg.close())
+        lay.addWidget(bb)
+        dlg.resize(860, 200 + 32 * tbl.rowCount())
+        dlg._tab = tbl
+        self._bd_bauzeit_dlg = dlg
+        dlg.show()
+        try:
+            self._bd_bp_mehr_starten(dlg)
+        except Exception as _e1378:
+            self._log_exception("Build time: more blueprints", str(_e1378))
+        return dlg
+
+    def _bd_bp_mehr_rechner(self):
+        """Eingaben fuer `blaupausen_mehr` aus dem letzten Lauf des Run
+        planners (emm1378) - auf KOPIEN, damit der Hintergrund-Faden nichts
+        anfasst, was das Fenster noch benutzt. -> (planen_mit, zeit_von,
+        cap, stufen_bp, schluessel) oder None (kein Planer-Lauf)."""
+        import copy as _copy
+        from .mw_helpers import planer_kette, planer_kette_zeit
+        e = getattr(self, "_bd_bp_mehr_eingabe", None)
+        if not isinstance(e, dict) or not e.get("jobs"):
+            return None
+        jobs = _copy.deepcopy(e["jobs"])
+        chars = _copy.deepcopy(e["chars"])
+        kw = _copy.deepcopy(e["kw"])
+        cap0 = {int(a): int(b) for a, b in (e.get("cap") or {}).items()}
+        fest = bool(e.get("fest"))
+        regler = ({} if fest else
+                  dict(self._runplan_ziel_jetzt().get("regler") or {}))
+        d = getattr(self, "_bd_science_dauer", None) or {}
+        copy_s, inv_s = float(d.get("copy") or 0), float(d.get("inv") or 0)
+
+        def planen_mit(cap):
+            return planer_kette(
+                lambda ziel: industry.schedule_build(
+                    jobs, chars, stage_ziel=ziel, per_item_cap=cap, **kw),
+                regler, fest)
+
+        def zeit_von(res):
+            return planer_kette_zeit(res, copy_s, inv_s)
+        stufen_bp = {"mfg": kw.get("mfg_bp"), "react": kw.get("react_bp"),
+                     "end": kw.get("end_bp")}
+        schluessel = (tuple(sorted(regler.items())), copy_s, inv_s)
+        return planen_mit, zeit_von, cap0, stufen_bp, schluessel
+
+    def _bd_bp_mehr_starten(self, dlg):
+        """Die Rechnung "eine Blaupause mehr" fuer das Bauzeit-Fenster
+        anstossen (emm1378): im Hintergrund, das Fenster steht sofort. Ein
+        Ergebnis zum selben Planer-Lauf wird wiederverwendet. -> Worker oder
+        None (nichts zu rechnen / schon da)."""
+        from .mw_helpers import blaupausen_mehr
+        import time as _zeit
+        r = self._bd_bp_mehr_rechner()
+        if r is None:
+            dlg._mehr_fertig = True
+            return None
+        planen_mit, zeit_von, cap0, stufen_bp, schluessel = r
+        e = self._bd_bp_mehr_eingabe
+        merk = getattr(self, "_bd_bp_mehr_cache", None)
+        if merk and merk[0] is e and merk[1] == schluessel:
+            self._bd_bp_mehr_zeigen(dlg, merk[2])
+            return None
+        dlg._mehr_lbl.setText(t(
+            "More blueprints: checking what one more of each kind would save …"))
+        dlg._mehr_lbl.show()
+        _t0 = _zeit.time()
+
+        def _fort(i, n):
+            try:
+                dlg._mehr_lbl.setText(t(
+                    "More blueprints: checking what one more of each kind "
+                    "would save … {i} of {n}").format(i=i, n=n))
+            except RuntimeError:
+                pass                     # Fenster schon zu
+
+        def _fertig(erg):
+            self._bd_bp_mehr_cache = (e, schluessel, erg)
+            self._log_step(
+                "more blueprints: %d kinds checked in %.1f s, %d would save time"
+                % (int(erg.get("geprueft") or 0), _zeit.time() - _t0,
+                   len(erg.get("zeilen") or [])))
+            self._bd_bp_mehr_zeigen(dlg, erg)
+
+        def _fehler(msg):
+            self._log_exception("Build time: more blueprints", str(msg))
+            try:
+                dlg._mehr_lbl.setText(t(
+                    "More blueprints: could not be calculated (see fehler.log)."))
+                dlg._mehr_fertig = True
+            except RuntimeError:
+                pass
+        w = Worker(blaupausen_mehr, planen_mit, zeit_von, cap0, stufen_bp,
+                   with_progress=True)
+        w.progress.connect(_fort)
+        w.done.connect(_fertig)
+        w.failed.connect(_fehler)
+        dlg._mehr_worker = w
+        w.start()
+        return w
+
+    def _bd_bp_mehr_zeigen(self, dlg, erg):
+        """Ergebnis von `blaupausen_mehr` ins Bauzeit-Fenster schreiben
+        (emm1378): normale Tabelle, groesste Ersparnis oben. Nur Anzeige."""
+        from PySide6.QtWidgets import QTableWidgetItem
+        from .mw_helpers import BP_MEHR_SCHWELLE_S
+        try:
+            lbl, tbl = dlg._mehr_lbl, dlg._mehr_tab
+            tbl.rowCount()               # wirft, wenn das Fenster schon zu ist
+        except (RuntimeError, AttributeError):
+            return
+        zeilen = list(erg.get("zeilen") or [])
+        basis = float(erg.get("basis") or 0)
+        unb = float(erg.get("unbegrenzt") or 0)
+        texte = []
+        if zeilen:
+            texte.append(t(
+                "More blueprints – what one more of each kind would save, "
+                "and up to how many pay off (calculated by the run planner "
+                "itself, with your characters and stage sliders):"))
+        else:
+            texte.append(t(
+                "More blueprints: one more blueprint or formula of any kind "
+                "would save less than 10 minutes."))
+        # WER BEGRENZT DEN REST? (emm1491) Bisher hiess es immer "job
+        # slots" - an seinem Plan falsch: dort warten die Endprodukte auf
+        # Copying + Invention (`stufen_luft`).
+        from .mw_helpers import stufen_luft
+        _sd1491 = getattr(self, "_bd_science_dauer", None) or {}
+        _end1491 = ((getattr(self, "_bd_sched_roh", None) or {})
+                    .get("stage_times") or {}).get("end")
+        _sci_grenze1491 = stufen_luft(
+            0, _end1491, _sd1491.get("copy"), _sd1491.get("inv"),
+            gesamt_s=unb)[2]
+        if basis - unb >= BP_MEHR_SCHWELLE_S:
+            texte.append((t(
+                "With unlimited blueprints of every kind the plan would take "
+                "about {tot} ({d} less) – then copying + invention, as set "
+                "now, are the limit.") if _sci_grenze1491 else t(
+                "With unlimited blueprints of every kind the plan would take "
+                "about {tot} ({d} less) – the rest is limited by job "
+                "slots.")).format(tot=self._fmt_dur(unb),
+                                  d=self._fmt_dur(basis - unb)))
+        elif _sci_grenze1491:
+            texte.append(t(
+                "Even unlimited blueprints would not make this plan faster "
+                "– copying + invention, as set now, are the limit."))
+        else:
+            texte.append(t(
+                "Even unlimited blueprints would not make this plan faster "
+                "– job slots are the limit."))
+        # SELBSTPRUEFUNG (Regel 10): die Messung muss fuer den Plan, wie er
+        # ist, dieselbe Zeit ergeben wie die Karte - sonst sagt sie es.
+        karte = float(getattr(self, "_bd_gesamtzeit_s", 0) or 0)
+        if karte > 0 and abs(basis - karte) > 60.0:
+            texte.append(t(
+                "Note: this check calculates {a} for the plan as it is, the "
+                "card shows {b} – treat the savings as rough.").format(
+                a=self._fmt_dur(basis), b=self._fmt_dur(karte)))
+        tbl.setRowCount(len(zeilen))
+        for r, z in enumerate(zeilen):
+            _reakt = (str(z["stage"]).startswith("reaction")
+                      or z["stage"] == "unrefined")
+            zellen = [self._bp_name_fuer(
+                          z["name"], industry.REACTION if _reakt
+                          else industry.MANUFACTURING),
+                      self._bd_stufen_name(z["stage"]),
+                      f"{int(z['stueck']):,}".replace(",", "'"),
+                      self._fmt_dur(z["spart"]),
+                      # (emm1486) Stueckzahl, bis zu der es sich lohnt
+                      "{n} (+{m})".format(
+                          n=f"{int(z.get('bis', z['stueck'] + 1)):,}".replace(",", "'"),
+                          m=int(z.get("bis", z["stueck"] + 1)) - int(z["stueck"])),
+                      self._fmt_dur(z.get("spart_bis", z["spart"])),
+                      self._fmt_dur(z.get("neu_bis", z["neu"]))]
+            for c, text in enumerate(zellen):
+                it = QTableWidgetItem(str(text))
+                if c >= 2:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                tbl.setItem(r, c, it)
+        lbl.setText("\n".join(texte))
+        lbl.show()
+        tbl.setVisible(bool(zeilen))
+        if zeilen:
+            _h = 34 + 32 * min(len(zeilen), 8)
+            tbl.setMinimumHeight(_h)
+            dlg.resize(dlg.width(), dlg.height() + _h)
+        dlg._mehr_erg = erg
+        dlg._mehr_fertig = True
 
     def _fill_bauplan_schedule(self, plan, names, type_id, qty, hdr, sub, tbl, bp_tbl=None,
                                bp_warn_lbl=None):
@@ -13361,6 +14626,8 @@ class BauplanTabs:
         # Zeit), unten mit der Gesamtzeit fuellen.
         self._bd_bauzeit_s = None
         self._bd_gesamtzeit_s = None                 # emm1082
+        self._bd_sched_roh = None                    # emm1375
+        self._bd_bp_mehr_eingabe = None              # emm1378
         # (emm1099) unbekannt, bis `_science_block` gelaufen ist - nie
         # die Forschungs-Jobs eines FRUEHEREN Fensters speichern.
         self._bd_forschung_eingabe = None
@@ -13889,6 +15156,17 @@ class BauplanTabs:
                 _rcap_item[int(_zt)] = int(_zz["runs"])
         except Exception as _e1123:
             self._log_exception("Run planner: extra copies", str(_e1123))
+        # (emm1378) "WAS BRAECHTE EINE BLAUPAUSE MEHR?" - das Bauzeit-Fenster
+        # rechnet mit GENAU den Eingaben dieses Laufs noch einmal, nur die
+        # Stueckzahl einer Sorte wechselt (s. `blaupausen_mehr`).
+        self._bd_bp_mehr_eingabe = {
+            "jobs": jobs, "chars": sched_chars, "cap": dict(_cap_item or {}),
+            "kw": {"te_factor": te, "mfg_bp": _cap("component"),
+                   "react_bp": _cap("reaction"), "end_bp": _cap("end"),
+                   "fuel_ids": {j["tid"] for j in jobs if j.get("is_fuel")},
+                   "per_item_chars": _erl1068,
+                   "per_item_runs_cap": _rcap_item},
+            "fest": bool(self._bd_planer_fest_aktiv)}
         res = industry.schedule_build(
             jobs, sched_chars, te_factor=te,
             mfg_bp=_cap("component"), react_bp=_cap("reaction"), end_bp=_cap("end"),
@@ -14143,6 +15421,10 @@ class BauplanTabs:
             # etwas.
         stt = res["stage_times"]; tot = res["total_seconds"]
         self._bd_last_sched_seconds = tot        # für den Bau-Kalender merken
+        # (emm1375) das rohe Planer-Ergebnis fuer "woraus besteht die
+        # Bauzeit" (Karte "Build time") - nur gelesen, nie neu gerechnet.
+        self._bd_sched_roh = {"assignments": list(res.get("assignments") or []),
+                              "stage_times": dict(stt or {})}
         # (emm1193) WANN KOENNEN DIE ENDPRODUKTE STARTEN? Alles vor der
         # End-Stufe - die Frist fuer "Auto-distribute invention jobs".
         try:

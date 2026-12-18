@@ -538,8 +538,6 @@ DEFAULT_SETTINGS = {
     # es sei denn man schliesst das Dropdown"). Ersetzt `bau_multi_offen`
     # (Standard zu, 20.09.2026); der alte Schlüssel wird nicht mehr gelesen.
     "bau_multi_zu": [],
-    # Checkliste im Bauplan (emm1044): an, bis man sie einmal ausschaltet
-    "bau_checkliste_an": True,
     # emm991: selbst gezogene Zeilenzahl der Endprodukte-Karte (0 = Vorgabe).
     "bau_multi_enden_zeilen": 0,
     # emm998: Verkaufs-Hub fuer My Blueprints / Build from stock / Bau-Scanner.
@@ -558,6 +556,8 @@ DEFAULT_SETTINGS = {
     # Zugeklappte Karten im Invention-Reiter (Blaupausen-IDs), Standard
     # offen (Nutzer 26.09.2026: "kompakter, verbraucht zu viel Platz").
     "bau_inv_zu": [],
+    # (emm1487) seit mehrere Karten ZU starten: die selbst AUFgeklappten.
+    "bau_inv_auf": [],
     # GILT SEINE REIHENFOLGE? (Nutzer, 15.09.2026: "die Reihenfolge bleibt,
     # aber dann fuehren wir einen Knopf ein 'Nach Fortschritt sortieren'").
     # BEWUSST GETRENNT von `bau_plan_manuell`: der sagt nur, ob man gerade
@@ -843,7 +843,8 @@ BAU_PROFIL_OHNE = frozenset({
     "bau_char_skills", "bau_char_slots", "bau_char_free", "bau_char_free_ts",
     "bau_char_roles", "bau_char_implant", "bau_char_reproc_implant",
     "bau_char_reproc_implant_hand", "bau_structures", "bau_struct_scan_ts",
-    "bau_online_windows", "bau_calendar", "bau_inv_zu", "bau_rollen_vorbelegt",
+    "bau_online_windows", "bau_calendar", "bau_inv_zu", "bau_inv_auf",
+    "bau_rollen_vorbelegt",
 })
 
 
@@ -869,11 +870,24 @@ def bauplan_archiv_path() -> str:
     return os.path.join(app_data_dir(), "bauplan_archiv.json")
 
 
+_ARCHIV_ANZAHL = {"sig": None, "n": 0}
+
+
 def bauplan_archiv_anzahl() -> int:
-    """Wie viele Plaene liegen im Archiv? 0 bei fehlender/unlesbarer Datei."""
+    """Wie viele Plaene liegen im Archiv? 0 bei fehlender/unlesbarer Datei.
+
+    GEMERKT (emm1470): die Seite "My build plans" fragt dreimal, und beim
+    Nutzer sind es 20 MB. Gezaehlt wird neu, sobald sich die Datei aendert
+    (Pfad, Groesse, Aenderungszeit)."""
     try:
-        with open(bauplan_archiv_path(), encoding="utf-8") as f:
-            return len(json.load(f) or [])
+        pfad = bauplan_archiv_path()
+        st = os.stat(pfad)
+        sig = (pfad, st.st_size, st.st_mtime_ns)
+        if _ARCHIV_ANZAHL["sig"] != sig:
+            with open(pfad, encoding="utf-8") as f:
+                n = len(json.load(f) or [])
+            _ARCHIV_ANZAHL.update({"sig": sig, "n": n})
+        return _ARCHIV_ANZAHL["n"]
     except Exception:
         return 0
 
@@ -976,6 +990,29 @@ def bauplan_archiv_lesen():
         return [p for p in alt if isinstance(p, dict)] if isinstance(alt, list) else None
     except Exception:
         return None
+
+
+_ARCHIV_KURZ = {"sig": None, "zeilen": []}
+
+
+def bauplan_archiv_kurz():
+    """Je archiviertem Plan nur, was die Gewinn-Uebersicht braucht: id,
+    quellen, gewinn_fest (emm1470) - gemerkt wie `bauplan_archiv_anzahl`,
+    bis sich die Datei aendert. NUR LESEN."""
+    try:
+        pfad = bauplan_archiv_path()
+        st = os.stat(pfad)
+        sig = (pfad, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return []
+    if _ARCHIV_KURZ["sig"] != sig:
+        alt = bauplan_archiv_lesen()
+        if alt is None:
+            return []
+        _ARCHIV_KURZ.update({"sig": sig, "zeilen": [
+            {k: p.get(k) for k in ("id", "quellen", "gewinn_fest")}
+            for p in alt]})
+    return _ARCHIV_KURZ["zeilen"]
 
 
 def plaene_ins_archiv(data, ids, jetzt=None) -> int:

@@ -134,6 +134,14 @@ def _einrichtung_still(self, *_a, **_k):
 
 
 MainWindow._erste_einrichtung_pruefen = _einrichtung_still
+# DER TAGESLAUF DER ITEM-NAMEN STARTET IM TESTLAUF NICHT (15.12.2026,
+# emm1450). Er ist ein Hintergrund-Job mit 22 ESI-Abrufen, 20 Sekunden nach
+# JEDEM Fenster-Aufbau (emm1448) - im Testlauf ohne Netz scheitern sie alle
+# ("ESI not answering ... pausing requests"), und ein b-Lauf von vieren
+# stuerzte danach mit "access violation" ab. Die Rechnung dahinter prueft
+# aa1448 (`esi.namen_auffrischen`), die Verdrahtung ebenfalls.
+MainWindow._namen_taeglich_auffrischen = (
+    lambda self, erzwingen=False: False)
 
 # DIE DREI ERSTSTART-FRAGEN EBENSO (Sitzung 17, Nutzer-Screenshot Windows).
 # Rezeptfrage (400 ms), "kein Charakter" (250 ms), Verlaufsfrage (4000 ms)
@@ -153,6 +161,10 @@ MainWindow._erststart_ohne_charakter = _einrichtung_still
 # Sitzung 17: die Tutorial-Erstfrage ebenso - sonst bliebe sie im Test als
 # modales Fenster stehen und b59 wuerde zu Recht rot.
 MainWindow._tutorial_erstfrage = _einrichtung_still
+# (emm1429) die Frage "Buy at this hub?" vor 'Copy multibuy' ist modal -
+# im Testlauf beantwortet sie sich mit Ja; b1429 prueft sie selbst.
+_hub_fragen_echt1429 = MainWindow._hub_kauf_fragen
+MainWindow._hub_kauf_fragen = lambda self, hub, art="buy": True
 MainWindow._frage_verlauf_laden = _einrichtung_still
 # emm355: die ESI-Rechte-Pruefung beim Start ebenso (4 s nach dem Bau, mit
 # Hintergrund-Job und modalem Fenster) - geprueft wird sie in b160 direkt.
@@ -394,6 +406,11 @@ try:
     _weg0 = [_k for _k in ("ui_filter", "bau_runplan_ziel",
                            "bau_runplan_ziel_std", "ui_spalten",
                            "ui_spalten_n") if _k in _s0]
+    # (16.12.2026) GESPEICHERTE TEST-PLAENE AUCH WEG: stuerzt ein Lauf mitten
+    # in b149 ab, bleiben dessen reservierte Plaene liegen und beanspruchen
+    # im naechsten Lauf die Jobs von b41/b1307/b1317 (vier falsche Rote).
+    if _s0.get("bau_saved_plans"):
+        _weg0.append("bau_saved_plans")
     # ZIELZEITEN DER STUFEN AUCH WEG (24.09.2026): b102 prueft die VORGABE
     # der beiden Felder. Ein Wert, den ein frueherer Lauf in .smoke_home
     # geschrieben hat, machte die Pruefung beim zweiten Durchgang rot -
@@ -670,9 +687,15 @@ try:
     # sechs statt vier - Endprodukte gehen jetzt aus dem Bauplan in die
     # Sell list. Der Pruefname bleibt (Rotprobe-Anker).
     # datiert 04.12.2026 (emm1253): dazu fest die Shopping list.
+    # datiert 14.12.2026 (emm1435, Nutzer: "Zeige alles in der
+    # linkensidebar auch wenn wir im Industry Tab sind") - SICHTBAR
+    # UMGEDREHT: alle zehn Werkzeuge stehen dort, nichts wird mehr
+    # ausgeblendet. Der Pruefname bleibt (Rotprobe-Anker).
     eq("b93 im Industrie-Reiter bleiben genau drei Werkzeuge",
-       _links93, ["characters", "market", "mstats", "orders", "sell",
-                  "settings", "shopping"])
+       _links93, ["characters", "market", "mstats", "orders", "portfolio",
+                  "profit", "sell", "settings", "shopping", "transactions"])
+    eq("b1435 im Industry-Reiter steht JEDES Werkzeug der linken Leiste",
+       _links93, sorted(getattr(win, "_common_keys", None) or []))
     # (b1005) DOCTRINES HAT DIESELBE LEISTE WIE INDUSTRY.
     # datiert 26.11.2026 (emm1048): Doctrines ist eine Seite IM
     # Industrie-Reiter (rechte Leiste), kein eigener Reiter mehr.
@@ -1185,10 +1208,13 @@ try:
     # Ort ist standardmaessig sichtbar.
     # datiert 10.12.2026 (emm1332): + Spalte 13 "Source" (gebaut?, zum
     # Sortieren) - dreizehn abwaehlbare Spalten, auch sie sichtbar.
-    _STD2o = {1, 2, 6, 7, 8, 12, 13}
+    # datiert 17.12.2026 (emm1474): + 14 "Build" und 15 "Sell price" (Nutzer:
+    # "fuege eine neue Column hinzu und nenne Build" / "ausserdem will ich
+    # auch den verkaufspreis sehen") - fuenfzehn, beide sichtbar.
+    _STD2o = {1, 2, 6, 7, 8, 12, 13, 14, 15}
     _acts2o = getattr(win, "_pf_col_acts", None)
     check("b2o die Spalten-Auswahl kennt alle 11 abwaehlbaren Spalten",
-          _acts2o is not None and len(_acts2o) == 13 and 0 not in _acts2o)
+          _acts2o is not None and len(_acts2o) == 15 and 0 not in _acts2o)
     check("b2o Standard angehakt: Menge, \u00d8-Kauf, Marge, Status, Orders",
           {c for c, a in _acts2o.items() if a.isChecked()} == _STD2o)
     check("b2o und genau die sind sichtbar, der Rest ist versteckt",
@@ -4206,6 +4232,258 @@ except Exception as _e64:                                # pragma: no cover
     _fail.append(f"b64 Bauplan-Seitenleiste: {type(_e64).__name__}: {_e64}")
 
 
+# -------------------------------------------------------------- (b1459)
+# "OWN T2 BPC" = NICHTS ZU ERFINDEN, AUCH IM RUN PLANNER (emm1459, Nutzer
+# 15.12.2026: "copy und invention bleibt immer im Runplaner obwohl nicht
+# noetig"). Am offenen T2-Einzelplan: der Haken leert den Invention-Bedarf
+# (er blieb vorher stehen - nachgestellt), und die Stufen Copying/Invention
+# verschwinden aus dem Run planner. Haken weg: alles wieder da.
+try:
+    from PySide6.QtTest import QTest as _QT1459
+    from PySide6.QtWidgets import QCheckBox as _QCB1459
+
+    def _stufen1459():
+        _t = getattr(win, "_sched_tree_ref", None)
+        _aus = []
+        try:
+            for _i in range(_t.topLevelItemCount() if _t is not None else 0):
+                _k = str(_t.topLevelItem(_i).data(0, Qt.UserRole + 6) or "")
+                if _k in ("stufe|copying", "stufe|invention"):
+                    _aus.append(_k)
+        except RuntimeError:
+            pass
+        return sorted(_aus)
+
+    def _bed1459():
+        return {int(_b): int((_i or {}).get("attempts") or 0)
+                for _b, _i in (getattr(win, "_bd_invention_needs", None)
+                               or {}).items()}
+
+    _alt1459 = {_k: win.__dict__.get(_k, "<weg>") for _k in
+                ("_bd_own_bpc", "_bd_own_bpc_auto", "_bd_me", "_bd_te")}
+    _cb1459 = next((_c for _c in win._bd_dialog.findChildren(_QCB1459)
+                    if "Own T2 BPC" in _c.text()
+                    or "Eigene T2-BPC" in _c.text()), None)
+    _vor1459 = _mit1459 = _nach1459 = None
+    try:
+        win._science_block_auffrischen(); _app.processEvents()
+        _vor1459 = (_bed1459(), _stufen1459())
+        if _cb1459 is not None:
+            _cb1459.setChecked(True)
+            _QT1459.qWait(600); _app.processEvents()
+            _mit1459 = (_bed1459(), _stufen1459())
+            _cb1459 = next((_c for _c in win._bd_dialog.findChildren(_QCB1459)
+                            if "Own T2 BPC" in _c.text()
+                            or "Eigene T2-BPC" in _c.text()), None)
+            if _cb1459 is not None:
+                _cb1459.setChecked(False)
+                _QT1459.qWait(600); _app.processEvents()
+                _nach1459 = (_bed1459(), _stufen1459())
+    finally:
+        for _k, _v in _alt1459.items():
+            if _v == "<weg>":
+                win.__dict__.pop(_k, None)
+            else:
+                setattr(win, _k, _v)
+    check(f"b1459 Own T2 BPC am Einzelplan: vorher Invention-Bedarf und die "
+          f"Stufe im Run planner ({_vor1459}); mit Haken KEIN Bedarf und "
+          f"keine Science-Stufe mehr ({_mit1459}); Haken weg: wieder da "
+          f"({_nach1459})",
+          bool(_vor1459) and bool(_vor1459[0])
+          and "stufe|invention" in _vor1459[1]
+          and _mit1459 == ({}, [])
+          and bool(_nach1459) and _nach1459[0] == _vor1459[0]
+          and "stufe|invention" in _nach1459[1])
+
+    # ------------------------------------------------------------ (b1461)
+    # ZWEI GLEICHE KARTEN MIT BILD + DIE BAUZEIT FOLGT (Nutzer 16.12.2026:
+    # "ich moechte das beide KArten identisch angeordnet sind und beide
+    # KArten ein Bild Tragen"; sein Bild: Own T2 BPC an, Stufen weg, Build
+    # time weiter 86 Tage). Am offenen T2-Einzelplan.
+    from PySide6.QtCore import QPoint as _QP1461
+    from PySide6.QtWidgets import QLabel as _QL1461
+    from eve_trader import industry as _I1461
+    _d1461 = win._bd_dialog
+
+    def _cb1461(*_w):
+        return next((_c for _c in _d1461.findChildren(_QCB1459)
+                     if any(_x in _c.text() for _x in _w)
+                     and not _c.isHidden()), None)
+
+    def _bilder1461(_sp):
+        return [(_l.width(), _l.height()) for _l in _sp.findChildren(_QL1461)]
+    win._bd_full_rebuild(); _QT1459.qWait(300); _app.processEvents()
+    _tw1461 = [(_t, _t.currentIndex()) for _t in _d1461.findChildren(QTabWidget)]
+    for _t, _i in _tw1461:
+        for _j in range(_t.count()):
+            if "Invention" in _t.tabText(_j):
+                _t.setCurrentIndex(_j)
+    _app.processEvents()
+    _bi1461 = (getattr(win, "_bd_inv_bilder", None) or {}).get(900)
+    _c2 = _cb1461("Own T2 BPC", "Eigene T2-BPC")
+    _c1 = _cb1461("Own T1 BPC", "Eigene T1-BPC")
+    _x1461 = [_c.mapTo(_d1461, _QP1461(0, 0)).x() if _c is not None else None
+              for _c in (_c2, _c1)]
+    check(f"b1461 T2- und T1-Karte: gleich breite Bild-Spalte mit je einem "
+          f"Bild, die Haken stehen genau untereinander (x {_x1461}, "
+          f"{[_bilder1461(_s) for _s in (_bi1461 or ())]})",
+          _bi1461 is not None and _x1461[0] is not None
+          and _x1461[0] == _x1461[1]
+          and _bi1461[0].width() == _bi1461[1].width()
+          and all(_bilder1461(_s) == [(64, 64)] for _s in _bi1461))
+    check("b1461 die Summenzeile bricht um (sie zog den Reiter breiter als "
+          "das Fenster)", win._bd_inv_total_box.wordWrap() is True)
+    # (b1483) T2-BLAUPAUSE UND T1-KOPIEN IN EINEM RAHMEN (emm1483, Nutzer
+    # 18.12.2026: "damit man erkennt, die gehoeren zusammen"), und die
+    # Karten der einzelnen Blaupausen stehen weiter auseinander.
+    from PySide6.QtWidgets import QFrame as _QF1483
+
+    def _rahmen1483(_w):
+        """Der naechste umrahmte Kasten ("Card") ueber einem Widget."""
+        _p = _w.parentWidget() if _w is not None else None
+        while _p is not None and not (isinstance(_p, _QF1483)
+                                      and _p.objectName() == "Card"):
+            _p = _p.parentWidget()
+        return _p
+    _pa1483 = (getattr(win, "_bd_inv_paar", None) or {}).get(900)
+    _ra1483 = [_rahmen1483(_s) for _s in (_bi1461 or (None, None))]
+    check("b1483 Invention: das Bild der T2-Blaupause und das der T1-Kopien "
+          "sitzen im SELBEN Rahmen, und der liegt in der Karte der Blaupause",
+          _pa1483 is not None and _ra1483[0] is _pa1483
+          and _ra1483[1] is _pa1483
+          and _rahmen1483(_pa1483) is not None
+          and _rahmen1483(_pa1483) is not _pa1483)
+    # (b1485) REIHENFOLGE WIE IM SPIEL (emm1485, Nutzer 18.12.2026: "Ja,
+    # umdrehen"): erst die T1-Kopien, darunter die T2-Blaupause. Gemessen am
+    # Platz im gemeinsamen Rahmen, nicht an Bildschirm-Koordinaten.
+
+    def _platz1485(_w):
+        """Platz des Teils im gemeinsamen Rahmen, in dem `_w` sitzt."""
+        while _w is not None and _w.parentWidget() is not _pa1483:
+            _w = _w.parentWidget()
+        return _pa1483.layout().indexOf(_w) if _w is not None else -1
+    _pl1485 = ([_platz1485(_s) for _s in _bi1461]
+               if _pa1483 is not None and _bi1461 else [-1, -1])
+    check(f"b1485 Invention: die T1-Kopien stehen UEBER der T2-Blaupause "
+          f"(Platz T2 {_pl1485[0]}, T1 {_pl1485[1]})",
+          0 <= _pl1485[1] < _pl1485[0])
+    _ab1483 = win._bd_inv_cards_v.spacing()
+    _in1483 = _rahmen1483(_pa1483).layout().spacing() if _pa1483 else None
+    check(f"b1483 ... und zwischen zwei Blaupausen ist klar mehr Abstand "
+          f"({_ab1483} px) als zwischen den Zeilen in einer Karte "
+          f"({_in1483} px)",
+          _in1483 is not None and _ab1483 >= 16 and _ab1483 >= 2 * _in1483)
+
+    _alt1461 = {_k: win.__dict__.get(_k, "<weg>") for _k in
+                ("_bd_own_bpc", "_bd_own_bpc_auto", "_bd_me", "_bd_te",
+                 "_bd_sched_hdr", "_bd_sched_hdr_basis", "_bd_sched_teile",
+                 "_bd_science_dauer", "_bd_bauzeit_s", "_bd_bauzeit_merk",
+                 "_bd_gesamtzeit_s", "_bd_science_warte_s",
+                 "_bd_me_manuell")}
+    _altopt1461 = {_k: (win._bd_opts or {}).get(_k) for _k in
+                   ("me", "me_map", "rig_me_map", "ec_me_map")}
+    try:
+        # wie ein Plan, der beim Oeffnen mit ME 2 + Rig 2 % + Rolle 1 % rechnete
+        win._bd_opts.update({"me_map": {100: _I1461.me_invented_pct(2, 2, 1)},
+                             "rig_me_map": {100: 2}, "ec_me_map": {100: 1}})
+        win._bd_sched_hdr = _QL1461("")
+        win._bd_sched_hdr_basis = "x"
+        win._bd_sched_teile = {"pre": 600000, "end": 900000, "react": 0, "comp": 0}
+        win._bd_science_dauer = {"copy": 2400000, "inv": 4000000}
+        win._science_kopf_setzen()
+        _zeit1461 = [int(win._bd_bauzeit_s or 0)]
+        _c2.setChecked(True)
+        _QT1459.qWait(700); _app.processEvents()
+        # der entprellte Nachzug, hier ausdruecklich: alter Stand hinein,
+        # neu zeichnen, ablesen (in dieser Testumgebung plant niemand, der
+        # Run-planner-Lauf selbst leert Bauzeit und Stufen also wieder).
+        win._bd_sched_teile = {"pre": 600000, "end": 900000, "react": 0, "comp": 0}
+        win._bd_science_dauer = {"copy": 2400000, "inv": 4000000}
+        win._science_kopf_setzen()
+        win._science_block_auffrischen()
+        _zeit1461.append(int(win._bd_bauzeit_s or 0))
+        _kopf1461 = win._bd_sched_hdr.text()
+        _fb1461 = getattr(win, "_bd_inv_fb_bild", None)
+        _feld1461 = [_f.value() for _f in win._bd_kopf_felder[:2]]
+        _mm1461 = (win._bd_opts.get("me_map") or {}).get(100)
+        _falsch1461 = [_l.text()[:40] for _l in _d1461.findChildren(_QL1461)
+                       if not _l.isHidden()
+                       and ("No item in this build plan needs" in _l.text()
+                            or "Kein Item in diesem Bauplan" in _l.text())]
+        check(f"b1461 Own T2 BPC an: die Bauzeit faellt auf Bau allein "
+              f"({_zeit1461}), die Kopfzeile nennt kein Copying/Invention "
+              f"mehr ({_kopf1461[-60:]!r})",
+              _zeit1461[0] > 5000000 and _zeit1461[1] == 1500000
+              and "Copying" not in _kopf1461 and "Invention" not in _kopf1461)
+        check(f"b1461 ... die Karte behaelt das Bild, und der falsche Satz "
+              f"'kein Item braucht Invention' ist weg ({_falsch1461})",
+              _fb1461 is not None and _bilder1461(_fb1461) == [(64, 64)]
+              and not _falsch1461)
+        check(f"b1461 ... angezeigte ME = gerechnete ME (Feld {_feld1461}, "
+              f"intern {win._bd_me}/{win._bd_te}, me_map {_mm1461}) samt Rig "
+              f"und Rolle",
+              _feld1461 == [int(win._bd_me), int(win._bd_te)] == [0, 0]
+              and abs(float(_mm1461) - _I1461.me_invented_pct(0, 2, 1)) < 1e-9)
+        # (b1462) GETIPPTE ME: sofort samt Rig und Rollenbonus - derselbe
+        # Wert, den ein neu geoeffneter Plan bekaeme (Nutzer "Ja, so bauen").
+        _fs1462 = win._bd_kopf_felder[0]
+        _fs1462.setValue(5); _app.processEvents()
+        win._bd_mete_uebernehmen(); _app.processEvents()
+        _mt1462 = float((win._bd_opts.get("me_map") or {}).get(100) or 0)
+        # ESI-WERTE DER EIGENEN KOPIE (emm709): dieselbe Regel.
+        _luk1462 = win.__dict__.get("_bd_own_bpc_me_te", "<weg>")
+        _man1462 = getattr(win, "_bd_me_manuell", False)
+        _pp1462 = _I1461.production_plan
+        _ruf1462 = []
+
+        def _spion1462(_t, _q, _pf, _re, _op, *a, **k):
+            _ruf1462.append((_op.get("me_map") or {}).get(100))
+            return _pp1462(_t, _q, _pf, _re, _op, *a, **k)
+        try:
+            _I1461.production_plan = _spion1462
+            win._bd_own_bpc_me_te = lambda *a, **k: (3, 2)
+            win._bd_me_manuell = False
+            win._bd_full_rebuild()
+            _QT1459.qWait(400); _app.processEvents()
+            _me1462 = (_fs1462.value(),
+                       float((win._bd_opts.get("me_map") or {}).get(100) or 0))
+        finally:
+            _I1461.production_plan = _pp1462
+            win._bd_me_manuell = _man1462
+            if _luk1462 == "<weg>":
+                win.__dict__.pop("_bd_own_bpc_me_te", None)
+            else:
+                win._bd_own_bpc_me_te = _luk1462
+        check(f"b1462 getippte ME 5 rechnet mit Rig 2 % und Rolle 1 % "
+              f"({_mt1462:.3f}, nur Blaupause waere 5); die ESI-Werte der "
+              f"eigenen Kopie ebenso ({_me1462}), und der Plan ist damit "
+              f"wirklich neu gerechnet ({_ruf1462[-1:]})",
+              abs(_mt1462 - _I1461.me_invented_pct(5, 2, 1)) < 1e-9
+              and _me1462[0] == 3
+              and abs(_me1462[1] - _I1461.me_invented_pct(3, 2, 1)) < 1e-9
+              and bool(_ruf1462) and _ruf1462[-1] == _me1462[1])
+    finally:
+        _c2 = _cb1461("Own T2 BPC", "Eigene T2-BPC")
+        if _c2 is not None and _c2.isChecked():
+            _c2.setChecked(False)
+            _QT1459.qWait(600); _app.processEvents()
+        for _k, _v in _alt1461.items():
+            if _v == "<weg>":
+                win.__dict__.pop(_k, None)
+            else:
+                setattr(win, _k, _v)
+        for _k, _v in _altopt1461.items():
+            if _v is None:
+                (win._bd_opts or {}).pop(_k, None)
+            else:
+                win._bd_opts[_k] = _v
+        for _t, _i in _tw1461:
+            _t.setCurrentIndex(_i)
+except Exception as _e1459:                              # pragma: no cover
+    import traceback
+    traceback.print_exc()
+    _fail.append(f"b1459 Own T2 BPC: {type(_e1459).__name__}: {_e1459}")
+
 # ---------------------------------------------------------------- (b10)
 # EIN RUN IST UNTEILBAR (Nutzer-Hinweis). Reaktionen liefern z.B. 200 Stueck
 # pro Run - "Menge 1" gibt es im Spiel nicht, und die Rechnung wuerde den
@@ -6405,11 +6683,13 @@ try:
     _app.processEvents()
     _dlg26 = getattr(win, "_bd_dialog", None)
     _timers26 = [_t for _t in _dlg26.findChildren(_QT26)
-                 if _t.interval() == 300_000] if _dlg26 else []
+                 # datiert 12.12.2026 (emm1379): 10 statt 5 Minuten
+                 if _t.interval() == 600_000] if _dlg26 else []
     check("b26 mit ESI entsteht ein Nachlauf-Timer", bool(_timers26))
     if _timers26:
-        check("b26 der Nachlauf laeuft mit 5-Minuten-Takt",
-              _timers26[0].isActive() and _timers26[0].interval() == 300_000)
+        check("b26 der Nachlauf laeuft mit 10-Minuten-Takt (emm1379, "
+              "vorher 5)",
+              _timers26[0].isActive() and _timers26[0].interval() == 600_000)
         _dlg26.close()
         _app.processEvents()
         # DER EIGENTLICHE FUND: `destroyed` reicht nicht - der Dialog wird
@@ -6947,6 +7227,88 @@ try:
                (_a1123, _b1123, sorted(_c1123[0]), _c1123[0][10]["k"],
                 _c1123[1], _c1123[2]),
                ((False, {}), True, [10], 4, 1, False))
+            # ---- b1466: GROSSE PLAENE SUCHEN IM HINTERGRUND ----
+            # (Nutzer 16.12.2026: "Ja, beheben" - die Suche hielt sein
+            # Fenster bis zu 56 s an.)
+            import threading as _th1466
+            from PySide6.QtTest import QTest as _QT1466
+            from PySide6.QtWidgets import QLabel as _QL1466
+            _ab1466 = _H1123.ZUSATZ_HINTERGRUND_AB
+            _ruhe1468 = _H1123.ZUSATZ_RUHE_MS
+            _alt1466 = {k: win.__dict__.get(k) for k in (
+                "_bd_dialog", "_bd_zusatz_lbl", "_bd_zusatz_sucht")}
+            _tor1466, _faden1466, _ein1466 = _th1466.Event(), [], []
+
+            def _such1466(pe, fe, kd):
+                _faden1466.append(_th1466.current_thread() is _th1466.main_thread())
+                _ein1466.append(pe["jobs"][0]["runs"])
+                _tor1466.wait(5)
+                return {10: {"k": pe["jobs"][0]["runs"], "runs": 1, "t1": 77,
+                             "cps": 1.0, "vorher": 9000.0, "nachher": 4000.0}}
+            try:
+                _H1123.ZUSATZ_HINTERGRUND_AB = 1
+                _H1123.ZUSATZ_RUHE_MS = 50
+                _H1123.zusatzkopien_vorschlag = _such1466
+                _H1123._ZUSATZ_MERKER["schluessel"] = None
+                win.settings["bau_t1_zusatzkopien"] = True
+                class _Dlg1468:
+                    _lade_offen = {"bestand"}
+                win._bd_dialog = _Dlg1468()
+                win._bd_zusatz_lbl = _QL1466("")
+                win._bd_zusatz, win._bd_zusatz_laeufe = {}, 0
+                win._bd_zusatz_laeuft = None
+                del _rb1123[:]
+                win._bd_full_rebuild = lambda: _rb1123.append(1)
+                _t1466 = __import__("time").perf_counter()
+                _r1466 = win._zusatz_pruefen()
+                _d1466 = __import__("time").perf_counter() - _t1466
+                _lt1466 = win._bd_zusatz_lbl.text()
+                _vor1466 = dict(win._bd_zusatz)
+                # (b1468) SOLANGE ES LAEDT, STARTET KEINE SUCHE - und viele
+                # Anfragen kurz hintereinander ergeben genau EINE.
+                _QT1466.qWait(300)
+                _lade1468 = list(_ein1466)
+                win._bd_dialog._lade_offen = set()
+                for _ in range(4):
+                    win._zusatz_pruefen()
+                _QT1466.qWait(300)
+                _eine1468 = list(_ein1466)
+                # waehrenddessen aendert sich der Plan: das alte Ergebnis
+                # gilt nicht mehr, gesucht wird fuer den neuen Stand.
+                win._bd_planer_eingabe = {"jobs": [
+                    {"tid": 10, "runs": 42}, {"tid": 11, "runs": 5}]}
+                win._zusatz_pruefen()
+                _tor1466.set()
+                for _ in range(60):
+                    _QT1466.qWait(50)
+                    if win._bd_zusatz:
+                        break
+                _QT1466.qWait(100)
+                _e1466 = (dict(win._bd_zusatz).get(10) or {}).get("k")
+            finally:
+                _tor1466.set()
+                _H1123.ZUSATZ_HINTERGRUND_AB = _ab1466
+                _H1123.ZUSATZ_RUHE_MS = _ruhe1468
+                _H1123.zusatzkopien_vorschlag = _vz1123
+                for _k, _v in _alt1466.items():
+                    win.__dict__[_k] = _v
+            eq("b1468 waehrend der Bauplan laedt, startet keine Suche; "
+               "danach ergeben vier Anfragen genau eine",
+               (_lade1468, _eine1468), ([], [100]))
+            check(f"b1466 die Suche laeuft im Hintergrund: das Fenster bekommt "
+                  f"sofort die Kontrolle zurueck ({_d1466:.2f} s, {_r1466}), "
+                  f"sagt 'suche' ({_lt1466!r}), und es gilt nur das Ergebnis "
+                  f"fuer den JETZIGEN Plan ({_ein1466} -> {_e1466}, "
+                  f"{len(_rb1123)} Neuaufbau)",
+                  _d1466 < 1.0 and _r1466 is False and _vor1466 == {}
+                  and ("Searching" in _lt1466 or "Suche" in _lt1466)
+                  and _faden1466 and not any(_faden1466)
+                  and _ein1466 == [100, 42] and _e1466 == 42
+                  and len(_rb1123) == 1)
+            win._bd_planer_eingabe = {"jobs": [
+                {"tid": 10, "runs": 100}, {"tid": 11, "runs": 5},
+                {"tid": 10, "runs": 1, "is_end": True}]}
+            win._bd_zusatz, win._bd_zusatz_laeufe = {}, 0
             # ---- b1124: Auto build plan darf den Haken setzen ----
             _lz1124 = []
             def _rb1124():
@@ -7185,7 +7547,6 @@ try:
     # (b1044) CHECKLISTE AM ECHTEN FENSTER (emm1044).
     _k1044 = getattr(win, "_bd_cl_karte", None)
     _alt1044 = {k: win.__dict__.get(k) for k in ("_bd_cl", "_bd_open_plan_id")}
-    _an1044 = win.settings.get("bau_checkliste_an", True)
     try:
         win._bd_open_plan_id = None          # nichts in gespeicherte Plaene schreiben
         win._bd_cl = set()
@@ -7290,21 +7651,27 @@ try:
         if _r1044 is not None:
             _r1044.deleteLater()
         win._bd_cl_rahmen = None
-        # AN / AUS, gemerkt fuer alle Plaene.
-        win._cl_schalten(False)
-        eq("b1044 aus: Karte versteckt, Einstellung gemerkt, Menue-Haken weg",
-           (_k1044.isHidden(), win.settings.get("bau_checkliste_an"),
-            win._bd_cl_act.isChecked()), (True, False, False))
-        win._cl_schalten(True)
-        eq("b1044 an: Karte wieder da, Einstellung und Menue-Haken auch",
-           (_k1044.isHidden(), win.settings.get("bau_checkliste_an"),
-            win._bd_cl_act.isChecked()), (False, True, True))
+        # datiert 18.12.2026 (emm1482) - SICHTBAR UMGEDREHT: An/Aus gibt es
+        # nicht mehr (Nutzer: "wir lassen die Checklist immer anzeigen"). Die
+        # Karte steht da, auch mit der alten Einstellung "aus"; Tools hat
+        # keinen Eintrag "Checklist", die Karte kein Kreuz.
+        _mn1482 = ([_a.text() for _a in win._bd_tools_menu.actions()]
+                   if getattr(win, "_bd_tools_menu", None) is not None else None)
+        from PySide6.QtWidgets import QPushButton as _QPB1482
+        check("b1482 die Checkliste ist immer sichtbar: kein Eintrag unter "
+              f"Tools ({_mn1482 is not None and len(_mn1482)} Eintraege), kein "
+              "Kreuz an der Karte",
+              not _k1044.isHidden()
+              and _mn1482 is not None and len(_mn1482) > 5
+              and not any(_x in ("Checklist", "Checkliste") for _x in _mn1482)
+              and not hasattr(win, "_bd_cl_act")
+              and not [_b for _b in _k1044.findChildren(_QPB1482)
+                       if not _b.text() and _b.width() <= 24])
     except Exception as _e1044:                          # pragma: no cover
         import traceback as _tb1044
         _fail.append(f"b1044 Checkliste: {type(_e1044).__name__}: {_e1044} | "
                      + _tb1044.format_exc().splitlines()[-3].strip())
     finally:
-        win.settings["bau_checkliste_an"] = _an1044
         for _kk1044, _vv1044 in _alt1044.items():
             if _vv1044 is None:
                 win.__dict__.pop(_kk1044, None)
@@ -9719,12 +10086,1211 @@ try:
     check("b72 ein Fehler gibt die Sperre wieder frei",
           "self._ord_laeuft = False" in _src72
           and "fail_cb=_ord_fehler" in _src72)
+    # datiert 13.12.2026 (emm1399): der Knopf geht ueber `_ord_pruefen_klick`
+    # (auf dem dritten Reiter prueft er die auslaufenden Orders); fuer die
+    # beiden Order-Listen ruft der weiter `_load_order_mods`.
     check("b72 der Refresh-Knopf bleibt fuer 'jetzt sofort'",
-          "load.clicked.connect(self._load_order_mods)" in _src_mw)
+          "load.clicked.connect(lambda _c=False: self._ord_pruefen_klick())" in _src_mw
+          and "return self._load_order_mods()" in _insp72.getsource(
+              type(win)._ord_pruefen_klick))
 except Exception as _e72:                                # pragma: no cover
     _fail.append(f"b72 Order-Update automatisch: {type(_e72).__name__}: {_e72}")
 
 
+# ---------------------------------------------------------------- (b1400)
+# SHOPPING LIST: "SHOPPING FOR" (emm1400) - seit emm1406 (13.12.2026, Nutzer:
+# "sie soll genau das zigen was der Bauplan hat eingestellt und macht") sind
+# die Plan-Zeilen die EIGENE, abgelegte Einkaufsliste jedes gewaehlten
+# Bauplans, fortgeschrieben mit Wallet-Kaeufen und -Verkaeufen. Der Block ist
+# dafuer neu geschrieben; die Zusagen zur Auswahl, zum Sofortkauf-Merker und
+# zur Spalte "For" sind geblieben.
+try:
+    import time as _zeit1400
+    import datetime as _dt1400b
+    from PySide6.QtWidgets import QApplication as _QA1400
+    from eve_trader import store as _st1400
+    _keys1400 = ("bau_saved_plans", "sh_listen", "sh_plan_art", "sh_plan_kaufart",
+                 "sh_plan_gekauft", "bau_buy_surplus", "sh_tx_bis")
+    _alt1400 = {_k: win.settings.get(_k, "<weg>") for _k in _keys1400}
+    _altst1400 = (_st1400.list_shopping, _st1400.get_transactions,
+                  _st1400.kauf_orders_seit)
+    _altbd1400 = {_k: win.__dict__.get(_k, "<weg>")
+                  for _k in ("_bd_open_plan_id", "_bd_frozen", "_bd_mat_rows",
+                             "_bd_plan_builds", "_bd_esi_stock_ts",
+                             "_bd_plan_ref")}
+    _altmin1409 = _st1400.tx_synced_min
+    _altord1411 = (_st1400.kauf_orders_fuer_liste, _st1400.max_kauf_order_id)
+    _T1, _T2, _T3 = 914101, 914102, 914103
+    _jz1400 = _zeit1400.time()
+
+    def _iso1400b(_ts):
+        return _dt1400b.datetime.fromtimestamp(
+            _ts, _dt1400b.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _tx1400, _ord1400, _auf1400 = [], [], []
+    try:
+        _snap1400 = {"plan_snapshot": {"x": 1}, "ts": 1.0}
+        win.settings["bau_saved_plans"] = [
+            {"id": 914001, "label": "b1400 A", "type_id": 1, "qty": 1,
+             "frozen": dict(_snap1400),
+             "einkauf_stand": {"ts": _jz1400 - 100, "zeilen": {
+                 str(_T1): ["b1400 Tritanium", 70, 0],
+                 str(_T3): ["b1400 Isogen", 0, 5]}}},
+            {"id": 914002, "label": "b1400 B", "type_id": 2, "qty": 1,
+             "frozen": dict(_snap1400),
+             "einkauf_stand": {"ts": _jz1400 - 100, "zeilen": {
+                 str(_T1): ["b1400 Tritanium", 20, 0],
+                 str(_T2): ["b1400 Morphite", 7, 0]}}},
+            {"id": 914003, "label": "b1400 C", "type_id": 3, "qty": 1,
+             "frozen": dict(_snap1400)},
+            {"id": 914004, "label": "b1400 offen", "type_id": 4, "qty": 1}]
+        win.settings["bau_buy_surplus"] = 0
+        win.settings["sh_plan_gekauft"] = {}
+        win.settings["sh_plan_kaufart"] = {}
+        win.settings["sh_plan_art"] = "daytrade"
+        win.settings["sh_tx_bis"] = 0
+        _sync1407 = []
+        win.sync_transactions_now = lambda silent=False: _sync1407.append(silent)
+        win._offener_bauplan = lambda: win
+        win.shopping_load_prices = lambda: None
+        win._open_saved_plan = lambda pid: _auf1400.append(pid)
+        # (emm1409) Was der offene Bauplan liefert, kommt hier vorgegeben:
+        # die Posten seines Einkaufsfensters, der gezaehlte Bestand, seine
+        # Orte. (Der echte Weg durch `_einkauf_jetzt` hat seine eigenen
+        # Pruefungen - b206/b556/aa275.)
+        _ej1409 = {"posten": [], "gez": {}, "rest": True}
+        win._einkauf_jetzt = lambda immer_rest=False: {
+            "rest_modus": _ej1409["rest"], "rest_da": _ej1409["rest"],
+            "posten": list(_ej1409["posten"]), "immer_rest": immer_rest}
+        win._einkauf_inv_aus = lambda: set()
+        win._bd_echter_bestand = lambda: dict(_ej1409["gez"])
+        win._restbedarf_jetzt = lambda: {}
+        win._bd_bestand_orte = lambda: [914900]
+        win._bd_esi_stock_ts = None
+        _st1400.tx_synced_min = lambda *a, **k: None
+        _st1400.list_shopping = lambda: [
+            {"id": 5, "type_id": 914199, "name": "b1400 Munition", "qty": 3,
+             "buy_price": 0, "sell_price": 0, "done": 0, "source": "",
+             "sugg_qty": 0}]
+        _st1400.get_transactions = lambda *a, **k: list(_tx1400)
+        _st1400.kauf_orders_seit = lambda iso: list(_ord1400)
+        # datiert emm1411: die Liste liest alle offenen Kauf-Orders
+        _st1400.kauf_orders_fuer_liste = lambda iso: list(_ord1400)
+        _st1400.max_kauf_order_id = lambda: 0
+        # (emm1410) der Abruf beim Oeffnen der Seite ist hier aus (er hat
+        # seine eigene Pruefung, b1410) - der Takt holt weiter.
+        _alt_geholt1410 = win.__dict__.get("_sh_wallet_geholt", "<weg>")
+        win._sh_wallet_geholt = _jz1400 + 10 ** 6
+
+        def _zeilen1400():
+            return sorted((_r["type_id"], _r["qty"], bool(_r.get("plan")))
+                          for _r in win._sh_rows())
+        win._sh_listen_setzen(True, [])
+        _nur_tr1400 = _zeilen1400()
+        win._sh_listen_setzen(False, ["914001"])
+        _nur_a1400 = _zeilen1400()
+        win._sh_listen_setzen(False, ["914001", "914002"])
+        _beide1400 = _zeilen1400()
+        win._sh_listen_setzen(True, ["914002"])
+        _tr_b1400 = _zeilen1400()
+        eq("b1400 'Shopping for': ohne Plan die Standard trading list; ein Plan "
+           "= genau seine abgelegte Einkaufsliste; zwei Plaene = ihre Listen "
+           "addiert; Trading list und Plan zusammen",
+           (_nur_tr1400, _nur_a1400, _beide1400, _tr_b1400),
+           ([(914199, 3, False)], [(_T1, 70, True)],
+            [(_T1, 90, True), (_T2, 7, True)],
+            [(_T1, 20, True), (_T2, 7, True), (914199, 3, False)]))
+        # (b1401) SPALTE "FOR" UND ZWEI SUMMEN: Stand = Trading list + Plan B.
+        win._render_shopping(); _app.processEvents()
+        _fuer1401 = {}
+        for _r1401 in range(win.sh_table.rowCount()):
+            _fuer1401[win.sh_table.item(_r1401, 0).data(Qt.UserRole + 1)] = \
+                win.sh_table.item(_r1401, 11).text()
+        _hh1401 = win.sh_table.horizontalHeader()
+        eq("b1401 Spalte 'For': Plan-Zeilen nennen ihren Bauplan, Handelszeilen "
+           "einen Strich; sie steht sichtbar gleich hinter den Knoepfen und ist "
+           "nur mit gewaehltem Plan zu sehen",
+           (_fuer1401, _hh1401.visualIndex(11), win.sh_table.isColumnHidden(11),
+            win.sh_table.columnCount()),
+           # datiert emm1408: 13 Spalten (dazu "Bought").
+           ({_T1: "b1400 B", _T2: "b1400 B", 914199: "\u2014"}, 2, False, 13))
+        check("b1402 Stock locations: die Plan-Auswahl traegt den ambernen "
+              "Rahmen und fette Schrift (nur das Feld selbst)",
+              _th2i.AMBER in win._lager_plan_cb.styleSheet()
+              and "font-weight:700" in win._lager_plan_cb.styleSheet()
+              and win._lager_plan_cb.styleSheet().strip().startswith("QComboBox{"))
+        # (b1406/b1407) DIE WALLET SCHREIBT DIE LISTE FORT: ein Kauf geht
+        # einmal ab und bleibt abgezogen, auch wenn der Plan neu rechnet und
+        # das Material noch NICHT zaehlt (Jita, "only build structures");
+        # ein Verkauf ueber den freien Bestand hinaus steht wieder zum Kauf.
+        win._sh_listen_setzen(False, ["914001", "914002"])
+        _tx1400[:] = [
+            {"transaction_id": 12, "type_id": _T3, "date": _iso1400b(_jz1400 - 10),
+             "quantity": 8, "is_buy": 0},
+            {"transaction_id": 11, "type_id": _T1, "date": _iso1400b(_jz1400 - 10),
+             "quantity": 30, "is_buy": 1}]
+        win._sh_plan_neu_rechnen()
+        _wallet1406 = _zeilen1400()
+        win._sh_plan_neu_rechnen()               # zweimal: nichts doppelt
+        _zweimal1407 = _zeilen1400()
+        # (b1408) Spalte "Bought": gekauft / Bedarf je Plan-Zeile.
+        win._render_shopping(); _app.processEvents()
+        _bought1408 = {
+            win.sh_table.item(_r, 0).data(Qt.UserRole + 1):
+            win.sh_table.item(_r, 12).text()
+            for _r in range(win.sh_table.rowCount())}
+        # datiert 13.12.2026 (emm1421): die Spalte ist AUSGEBLENDET - Nutzer:
+        # "lass die Bought spalte einfach komplett weg, zu verwirrend". Die
+        # Daten darin bleiben (wie bei den Spalten 4/6/7/8).
+        eq("b1408 Spalte 'Bought' (nur noch Daten): 30 von 90 Tritanium gekauft, "
+           "Morphite noch nichts; SICHTBAR ist sie nie mehr, auch mit "
+           "gewaehltem Plan nicht (emm1421)",
+           (_bought1408.get(_T1), _bought1408.get(_T2),
+            win.sh_table.isColumnHidden(12), win.sh_table.isColumnHidden(11)),
+           # datiert 13.12.2026 (emm1427): nichts wird mehr als gekauft
+           # gefuehrt - die (unsichtbare) Spalte traegt 0 / Bedarf.
+           ("0 / 90", "0 / 7", True, False))
+        _pa1407 = next(_p for _p in win.settings["bau_saved_plans"]
+                       if _p["id"] == 914001)
+        _alt_bd1407 = (win.__dict__.get("_bd_open_plan_id", "<weg>"),
+                       win.__dict__.get("_bd_frozen", "<weg>"))
+        win._bd_open_plan_id, win._bd_frozen = 914001, {"ts": 1.0}
+        win._bd_plan_builds = set()
+        win._bd_mat_rows = [
+            {"tid": _T1, "name": "b1400 Tritanium", "total": 100, "owned": 30,
+             "missing": 70},
+            {"tid": _T3, "name": "b1400 Isogen", "total": 50, "owned": 55,
+             "missing": 0}]
+
+        def _unterwegs1409():
+            return {_k: _v["u"] for _k, _v in
+                    (_pa1407["einkauf_stand"].get("konto") or {}).items()}
+        # datiert emm1409: das Konto heisst "konto" (je Material u/uc/an),
+        # nicht mehr "unterwegs"; die Posten kommen aus dem Einkaufsfenster.
+        _ej1409["posten"] = [(_T1, "b1400 Tritanium", 70)]
+        _ej1409["gez"] = {_T1: 30, _T3: 55}
+        win._bd_einkauf_merken()                 # Plan rechnet: Kauf NICHT gezaehlt
+        _jita1407 = (_zeilen1400(), _unterwegs1409())
+        _ej1409["posten"] = [(_T1, "b1400 Tritanium", 40)]
+        _ej1409["gez"] = {_T1: 60, _T3: 55}
+        win._bd_einkauf_merken()                 # angekommen: fehlt 40
+        _da1407 = (_zeilen1400(), _unterwegs1409())
+        # datiert 13.12.2026 (emm1427) - SICHTBAR UMGEDREHT: die Shopping list
+        # trackt nichts mehr (Nutzer: "das soll nix mehr tracken nichts mehr
+        # blockeren einfach Items die ich kaufen kann"). Ein Kauf oder Verkauf
+        # in der Wallet aendert die Liste NICHT; sie zeigt, was der Plan
+        # gerade als fehlend ablegt (vorher emm1406/1407: 90 -> 60, Isogen 3).
+        eq("b1406 die Wallet aendert die Liste nicht: 30 gekaufte Tritanium und "
+           "8 verkaufte Isogen - es bleibt bei 90 und 7, auch beim zweiten "
+           "Ableiten",
+           (_wallet1406, _zweimal1407),
+           ([(_T1, 90, True), (_T2, 7, True)], [(_T1, 90, True), (_T2, 7, True)]))
+        eq("b1407 die Liste folgt dem Plan: legt er 70 als fehlend ab, zeigt "
+           "sie 70 + 20; legt er 40 ab, zeigt sie 40 + 20",
+           (_jita1407[0], _da1407[0]),
+           ([(_T1, 90, True), (_T2, 7, True)], [(_T1, 60, True), (_T2, 7, True)]))
+        # zurueck auf den Ausgangsstand fuer die folgenden Pruefungen
+        # (emm1413: der Plan ist nicht mehr "offen" - sonst holte die Liste
+        # sich seine Zeilen gleich wieder von ihm)
+        win._bd_open_plan_id = None
+        _tx1400[:] = []
+        _pa1407["einkauf_stand"] = {"ts": _jz1400 - 100, "zeilen": {
+            str(_T1): ["b1400 Tritanium", 70, 0],
+            str(_T3): ["b1400 Isogen", 0, 5]}}
+        win._sh_plan_neu_rechnen()
+        # LISTE ZUM ANHAKEN
+        # LISTE ZUM ANHAKEN
+        win._sh_listen_setzen(True, ["914002"])
+        _box1400 = win._sh_listen_liste_bauen()
+        _lw1400 = _box1400._lw
+        _eintr1400 = [(_lw1400.item(_i).data(Qt.UserRole),
+                       bool(_lw1400.item(_i).flags() & Qt.ItemIsUserCheckable),
+                       _lw1400.item(_i).checkState() == Qt.Checked)
+                      for _i in range(_lw1400.count())]
+        _pr1405 = []
+        win.shopping_load_prices = lambda: _pr1405.append(1)
+        win._sh_listen_haken(_lw1400, ["914001"])
+        _nur1400 = (win._sh_listen_wahl(), len(_pr1405))
+        _fertig1405 = (win._sh_listen_fertig(), len(_pr1405))
+        win.shopping_load_prices = lambda: None
+        win._sh_listen_haken(_lw1400, [])
+        _leer1400 = (win._sh_listen_wahl(),
+                     _lw1400.item(0).checkState() == Qt.Checked)
+        win._sh_listen_haken(_lw1400, None)
+        _alle1400 = win._sh_listen_wahl()
+        eq("b1400 Liste zum Anhaken: Trading list und die eingefrorenen Plaene "
+           "waehlbar, der nicht eingefrorene gesperrt; 'Only this build plan' "
+           "(ohne Preisabruf beim Haken, EIN Abruf beim Schliessen); nichts "
+           "angehakt = Standard trading list; 'All'",
+           (_eintr1400, _nur1400, _fertig1405, _leer1400, _alle1400),
+           ([("trading", True, True), ("914001", True, False),
+             ("914002", True, True), ("914003", True, False),
+             ("914004", False, False)],
+            ((False, ["914001"]), 0), (True, 1), ((True, []), True),
+            (True, ["914001", "914002", "914003"])))
+        # (b1480) DRITTER KNOPF "Only build plans" (Nutzer 18.12.2026: "in
+        # sell List gibts die moeglichkeit 'only builded' nicht im dropdown"
+        # / "in ShoppingList auch nicht").
+        _kn1480 = _box1400._knoepfe
+        _kn1480[2].click(); _app.processEvents()
+        eq("b1480 Shopping list: 'Only build plans' waehlt alle eingefrorenen "
+           "Plaene und nimmt die Trading list heraus",
+           (len(_kn1480), win._sh_listen_wahl()),
+           (3, (False, ["914001", "914002", "914003"])))
+        win._sh_listen_haken(_lw1400, None)
+        _box1400.deleteLater()
+        # EIN PLAN OHNE ABGELEGTE LISTE wird genannt; der Knopf oeffnet ihn.
+        win._sh_listen_setzen(False, ["914003"])
+        _ohne1406 = (win._sh_rows(), "b1400 C" in win.sh_plan_hinweis.text(),
+                     not win.sh_plan_neu.isHidden(), win._sh_plan_bestand_neu(),
+                     list(_auf1400))
+        win._sh_listen_setzen(False, ["914001", "914002"])
+        eq("b1406 ein Plan, der seine Liste noch nie abgelegt hat, wird "
+           "genannt; 'Open build plan' steht bei genau einem gewaehlten Plan "
+           "und oeffnet ihn",
+           (_ohne1406, win.sh_plan_neu.isHidden(), win._sh_plan_bestand_neu(),
+            "min" in win.sh_plan_stand.text()),
+           (([], True, True, True, [914003]), True, False, True))
+        # (b1415) ALLES AUF "Buy order" - 'Copy multibuy' geht trotzdem
+        # (emm1415, Nutzer 13.12.2026: "falls man sich anders entscheidet").
+        # Gegenfall: gibt es eine Sofortkauf-Zeile, bleibt es bei der.
+        # datiert 13.12.2026 (emm1427): NICHTS WIRD MEHR GEMERKT. Entfallen
+        # sind damit b1418 (Meldung "alle gemerkt"), b1419 (angeklickte Zeilen
+        # freigeben) und b1421 ("copied - waiting") - es gibt keine gemerkten
+        # Zeilen mehr. Nutzer: "das soll nix mehr tracken nichts mehr
+        # blockeren einfach Items die ich kaufen kann".
+        _zl1427 = lambda: sorted((_r["type_id"], _r["qty"], _r.get("erledigt"))
+                                 for _r in win._sh_rows())
+        win.sh_plan_art.setCurrentIndex(0); _app.processEvents()
+        win.settings["sh_plan_kaufart"] = {}
+        win._sh_plan_neu_rechnen(); win._render_shopping()
+        _art1415 = sorted({_r["source"] for _r in win._sh_rows()})
+        _an1415 = win._sh_copy_btn.isEnabled()
+        _QA1400.clipboard().setText("b1415 leer")
+        win.shopping_copy(); _app.processEvents()
+        _clip1415 = _QA1400.clipboard().text()
+        _nach1415 = _zl1427()
+        # ... und GLEICH NOCH EINMAL: derselbe Inhalt (b1427).
+        _QA1400.clipboard().setText("b1427 leer")
+        win.shopping_copy(); _app.processEvents()
+        _clip1427 = _QA1400.clipboard().text()
+        _marken1427 = dict(win.settings.get("sh_plan_gekauft") or {})
+        win._shopping_kaufart([-_T1], "")
+        _QA1400.clipboard().setText("b1415 leer")
+        win.shopping_copy(); _app.processEvents()
+        _clip1415b = _QA1400.clipboard().text()
+        check("b1415 stehen alle Plan-Zeilen auf 'Buy order', ist 'Copy multibuy' "
+              "trotzdem bedienbar und kopiert sie fuer den Sofortkauf; gibt es "
+              "eine Sofortkauf-Zeile, kopiert er nur die "
+              f"({_art1415}, {_an1415}, {_clip1415!r}, {_clip1415b!r})",
+              _art1415 == ["daytrade"] and _an1415
+              and "b1400 Tritanium 90" in _clip1415
+              and "b1400 Morphite 7" in _clip1415
+              and "b1400 Tritanium 90" in _clip1415b
+              and "Morphite" not in _clip1415b)
+        check("b1427 'Copy multibuy' merkt und sperrt nichts: nach dem Kopieren "
+              "stehen alle Zeilen unveraendert da, ein zweiter Klick kopiert "
+              "dasselbe noch einmal, und es entsteht kein Merker "
+              f"({_nach1415}, {_clip1427!r}, {_marken1427})",
+              _nach1415 == [(_T1, 90, None), (_T2, 7, None)]
+              and _clip1427 == _clip1415 and _marken1427 == {}
+              and not hasattr(win, "sh_plan_undo"))
+        # (b1416) "Buy order" kopiert den Preis; die ZEILE bleibt, wie sie
+        # ist. Still gemerkt wird nur, dass fuer diesen Plan eine Order
+        # kommen kann - daran erkennt Order update sie (emm1411).
+        _zr1416 = next(_r for _r in win._sh_rows() if _r["type_id"] == _T1)
+        _cbp1416 = win.__dict__.get("_copy_buy_price", "<weg>")
+        win._copy_buy_price = lambda pr, nm: None
+        try:
+            win._sh_buy_klick(5.0, "b1400 Tritanium", _zr1416)
+        finally:
+            if _cbp1416 == "<weg>":
+                win.__dict__.pop("_copy_buy_price", None)
+            else:
+                win._copy_buy_price = _cbp1416
+        _best1416 = _zl1427()
+        _klick1416 = [(_k, [(_c.get("art"), dict(_c.get("plans") or {}))
+                            for _c in _v])
+                      for _k, _v in sorted((win.settings.get("sh_plan_gekauft")
+                                            or {}).items())]
+        win.settings["sh_plan_gekauft"] = {}
+        win.settings["sh_plan_kaufart"] = {}
+        win._sh_plan_neu_rechnen(); win._render_shopping()
+        # datiert 13.12.2026 (emm1427): vorher galt die Zeile danach als
+        # "bestellt" (erledigt) - jetzt bleibt sie offen stehen.
+        eq("b1416 der Knopf 'Buy order' laesst die Zeile stehen (nichts ist "
+           "erledigt); fuer Order update ist still gemerkt, fuer welchen Plan "
+           "eine Order kommen kann (70 fuer A, 20 fuer B)",
+           (_best1416, _klick1416),
+           ([(_T1, 90, None), (_T2, 7, None)],
+            [(str(_T1), [("order", {"914001": 70, "914002": 20})])]))
+        # (b1427) LOESCHEN UND LEEREN WIE IN JEDER EINKAUFSLISTE: das Kreuz
+        # nimmt eine Plan-Zeile heraus; eine neue Auswahl bringt sie zurueck;
+        # "Clear list" leert ALLES (auch die Plan-Zeilen: die Plaene gehen
+        # aus "Shopping for").
+        from PySide6.QtWidgets import QMessageBox as _QMB1427
+        _alt1427 = (_QMB1427.question, _st1400.clear_shopping)
+        _geleert1427 = []
+        try:
+            win._remove_shopping(-_T1)
+            _weg1427 = _zl1427()
+            win._sh_listen_setzen(False, ["914001", "914002"])
+            _wieder1427 = _zl1427()
+            _QMB1427.question = staticmethod(lambda *a, **k: _QMB1427.Yes)
+            _st1400.clear_shopping = lambda: _geleert1427.append(1)
+            win.shopping_clear(); _app.processEvents()
+            # (die Handelsliste selbst ist hier ersetzt - gezaehlt wird,
+            # dass sie geleert WURDE, und dass keine Plan-Zeile bleibt)
+            _leer1427 = ([_r for _r in win._sh_rows() if _r.get("plan")],
+                         win._sh_listen_wahl())
+        finally:
+            _QMB1427.question, _st1400.clear_shopping = _alt1427
+        win._sh_listen_setzen(False, ["914001", "914002"])
+        eq("b1427 das Kreuz nimmt eine Plan-Zeile aus der Liste, eine neue "
+           "Auswahl bringt sie zurueck; 'Clear list' leert die Handelsliste "
+           "UND nimmt die Bauplaene aus der Auswahl - die Liste ist leer",
+           (_weg1427, _wieder1427, _leer1427, _geleert1427, _zl1427()),
+           ([(_T2, 7, None)], [(_T1, 90, None), (_T2, 7, None)],
+            ([], (True, [])), [1], [(_T1, 90, None), (_T2, 7, None)]))
+        # KAUF-ORDER-WEG, Plan-Zeile loeschen / umstellen, Takt
+        win.sh_plan_art.setCurrentIndex(0); _app.processEvents()
+        _zr1400 = next(_r for _r in win._sh_rows() if _r["type_id"] == _T2)
+        win._copy_buy_price = lambda pr, nm: None
+        win._sh_buy_klick(5.0, "b1400 Morphite", _zr1400)
+        _best1400 = sorted((_r["type_id"], _r.get("erledigt"))
+                           for _r in win._sh_rows())
+        win._shopping_kaufart([-_T1], "")
+        _einzel1400 = {_r["type_id"]: _r["source"] for _r in win._sh_rows()}
+        _tip1400 = next(_r.get("plan_bedarf") for _r in win._sh_rows()
+                        if _r["type_id"] == _T1)
+        _tab1405 = win.tabs.currentWidget()
+        win._go_tab("portfolio")
+        _fern1405 = win._sh_plan_takt_tick()
+        win._go_tab("shopping")
+        _da1405 = win._sh_plan_takt_tick()
+        win.tabs.setCurrentWidget(_tab1405)
+        eq("b1400 durchgespielt: 'Buy order' laesst die Zeile offen stehen; die "
+           "Kaufart einer einzelnen Zeile laesst sich umstellen; die Zeile "
+           "weiss, welcher Plan wie viel braucht; der Takt leitet nur auf der "
+           "sichtbaren Seite neu ab und holt KEINE Wallet mehr",
+           (_best1400, _einzel1400, _tip1400, _fern1405, _da1405,
+            win._sh_plan_takt.interval(), win._sh_plan_takt.isActive(),
+            _sync1407),
+           # datiert emm1407: der Takt ist 10 Minuten.
+           # datiert 13.12.2026 (emm1427): nichts wird als bestellt gefuehrt
+           # (vorher (_T2, "order")), und die Wallet wird fuer die Liste
+           # nicht mehr geholt (vorher [True]).
+           ([(_T1, None), (_T2, None)], {_T1: "", _T2: "daytrade"},
+            [("b1400 A", 70), ("b1400 B", 20)], False, True, 600000, True,
+            []))
+        win._sh_listen_setzen(True, [])
+        eq("b1401 ohne Plan sind Spalte 'For', 'Open build plan' und der Stand "
+           "der Plan-Liste weg",
+           (win.sh_table.isColumnHidden(11), win.sh_plan_neu.isHidden(),
+            win.sh_plan_stand.text()), (True, True, ""))
+        # (b1413) DIE LISTE HOLT SIE SICH VOM OFFENEN PLAN: Plan C hat noch
+        # nie eine Liste abgelegt, ist aber gerade offen und eingefroren -
+        # die Shopping list zeigt sie sofort (Nutzer-Bild: "die Liste bleibt
+        # leer"), und ein schon abgelegter Stand behaelt dabei seine Zeit.
+        win.settings["bau_buy_surplus"] = 0
+        win._bd_open_plan_id = 914003
+        win._bd_frozen = {"ts": 1.0}
+        win._bd_plan_builds = set()
+        win._bd_plan_ref = {"plan": {"build_runs": {1: 1},
+                                     "build_mats": {1: [(2, 1)]}}}
+        win._bd_mat_rows = [{"tid": _T2, "name": "b1400 Morphite", "total": 9,
+                             "owned": 0, "missing": 9}]
+        _ej1409["posten"] = [(_T2, "b1400 Morphite", 9)]
+        _ej1409["gez"] = {}
+        _ej1409["rest"] = True
+        win._sh_listen_setzen(False, ["914003"])
+        _geholt1413 = (_zeilen1400(), win.sh_plan_hinweis.text())
+        _pc1413 = next(_p for _p in win.settings["bau_saved_plans"]
+                       if _p["id"] == 914003)
+        _pc1413["einkauf_stand"]["ts"] = 12345.0
+        win._sh_plan_neu_rechnen()
+        _zeit_bleibt1413 = _pc1413["einkauf_stand"]["ts"]
+        win._bd_einkauf_merken()                 # nach einem ESI-Abruf: neue Zeit
+        _zeit_neu1413 = _pc1413["einkauf_stand"]["ts"]
+        _pc1413.pop("einkauf_stand", None)
+        win._bd_open_plan_id = None
+        win._sh_listen_setzen(False, ["914003"])
+        eq("b1413 die Shopping list holt die Liste vom OFFENEN Plan sofort "
+           "(ohne auf den naechsten ESI-Abruf zu warten); dabei bleibt die "
+           "Zeit eines schon abgelegten Standes stehen, nur ein echter Abruf "
+           "setzt sie neu; ist der Plan nicht offen, bleibt es beim Hinweis",
+           (_geholt1413[0], "b1400 C" in _geholt1413[1], _zeit_bleibt1413,
+            _zeit_neu1413 > 1e9, win._sh_rows(),
+            "b1400 C" in win.sh_plan_hinweis.text()),
+           ([(_T2, 9, True)], False, 12345.0, True, [], True))
+        win._sh_listen_setzen(True, [])
+        # (b1406) DER BAUPLAN LEGT SEINE LISTE AB - nur gespeichert UND
+        # eingefroren; mit Puffer; mit freiem Bestand.
+        win.settings["bau_buy_surplus"] = 10
+        win._bd_open_plan_id = 914003
+        win._bd_frozen = None
+        win._bd_plan_builds = {914150}
+        win._bd_mat_rows = [
+            {"tid": _T1, "name": "b1400 Tritanium", "total": 100, "owned": 30,
+             "missing": 70},
+            {"tid": _T3, "name": "b1400 Isogen", "total": 50, "owned": 80,
+             "missing": 0},
+            {"tid": 914150, "name": "b1400 baut er", "total": 4, "owned": 0,
+             "missing": 4}]
+        _ej1409["posten"] = [(_T1, "b1400 Tritanium", 70)]
+        _ej1409["gez"] = {_T1: 30, _T3: 80, 914150: 0}
+        _nicht1406 = win._bd_einkauf_merken()
+        win._bd_frozen = {"ts": 1.0}
+        # der Plan BAUT, aber die Rest-Rechnung scheitert: nichts ablegen
+        win._bd_plan_ref = {"plan": {"build_runs": {1: 1},
+                                     "build_mats": {1: [(2, 1)]}}}
+        _ej1409["rest"] = False
+        _ohne_rest1409 = win._bd_einkauf_merken()
+        _ej1409["rest"] = True
+        win._bd_esi_stock_ts = _zeit1400.time() - 900
+        _ja1406 = win._bd_einkauf_merken()
+        _st1406 = next(_p for _p in win.settings["bau_saved_plans"]
+                       if _p["id"] == 914003).get("einkauf_stand") or {}
+        eq("b1406 der offene Bauplan legt seine Einkaufsliste ab - nur "
+           "eingefroren und (baut der Plan) nur mit laufender Rest-Rechnung; genau die Posten "
+           "seines Einkaufsfensters mit Puffer (70 -> 77), freier Bestand je "
+           "Material, ohne was er selbst baut; dazu seine Orte, das Alter der "
+           "Hangar-Daten und seit wann er eine Liste fuehrt",
+           (_nicht1406, _ohne_rest1409, _ja1406, _st1406.get("zeilen"),
+            abs(float(_st1406.get("ts") or 0) - _zeit1400.time()) < 30,
+            _st1406.get("orte"),
+            abs(float(_st1406.get("bts") or 0) - (_zeit1400.time() - 900)) < 30,
+            _st1406.get("seit") == _st1406.get("ts")),
+           (False, False, True, {str(_T1): ["b1400 Tritanium", 77, 0],
+                                 str(_T3): ["b1400 Isogen", 0, 30]}, True,
+            [914900], True, True))
+    finally:
+        (_st1400.list_shopping, _st1400.get_transactions,
+         _st1400.kauf_orders_seit) = _altst1400
+        _st1400.tx_synced_min = _altmin1409
+        (_st1400.kauf_orders_fuer_liste, _st1400.max_kauf_order_id) = _altord1411
+        if _alt_geholt1410 == "<weg>":
+            win.__dict__.pop("_sh_wallet_geholt", None)
+        else:
+            win._sh_wallet_geholt = _alt_geholt1410
+        for _n1400 in ("shopping_load_prices", "_copy_buy_price",
+                       "_open_saved_plan", "_offener_bauplan",
+                       "sync_transactions_now", "_einkauf_jetzt",
+                       "_einkauf_inv_aus", "_bd_echter_bestand",
+                       "_restbedarf_jetzt", "_bd_bestand_orte"):
+            win.__dict__.pop(_n1400, None)
+        for _k1400, _w1400 in _altbd1400.items():
+            if _w1400 == "<weg>":
+                win.__dict__.pop(_k1400, None)
+            else:
+                setattr(win, _k1400, _w1400)
+        win.sh_plan_art.blockSignals(True)
+        win.sh_plan_art.setCurrentIndex(0)
+        win.sh_plan_art.blockSignals(False)
+        for _k1400, _w1400 in _alt1400.items():
+            if _w1400 == "<weg>":
+                win.settings.pop(_k1400, None)
+            else:
+                win.settings[_k1400] = _w1400
+        win._sh_plan_neu_rechnen()
+        win._render_shopping()
+except Exception as _e1400:                              # pragma: no cover
+    import traceback as _tb1400
+    _fail.append(f"b1400 Shopping for: {type(_e1400).__name__}: {_e1400} | "
+                 + _tb1400.format_exc().splitlines()[-3].strip())
+# ---- (b1477) PROFITS: "PROFIT FROM" am echten Fenster
+try:
+    from eve_trader import store as _st1477
+    _T1477a, _T1477b = 991477001, 991477002
+    _alt1477 = (_st1477.get_transactions, _st1477.cached_names)
+    _altw1477 = {_k: win.__dict__.get(_k, "<weg>") for _k in (
+        "_bau_eintraege_fuer_handel", "_gewinn_hubs", "_gewinn_fracht",
+        "_pr_wahl")}
+    _alts1477 = {_k: win.settings.get(_k, "<weg>")
+                 for _k in ("sales_tax_pct", "broker_fee_pct")}
+    _ix1477 = (win.pr_char.currentIndex(), win.pr_window.currentIndex())
+    try:
+        win.settings.update(sales_tax_pct=4.0, broker_fee_pct=1.0)
+        for _cb in (win.pr_char, win.pr_window):
+            _cb.blockSignals(True)
+        win.pr_char.setCurrentIndex(0)
+        win.pr_window.setCurrentIndex(max(0, win.pr_window.findData(0)))
+        for _cb in (win.pr_char, win.pr_window):
+            _cb.blockSignals(False)
+
+        def _tx1477(i, tid, kauf, q, p, tag):
+            return {"transaction_id": i, "character_id": 5, "type_id": tid,
+                    "is_buy": kauf, "date": f"2026-12-{tag:02d}T10:00:00Z",
+                    "quantity": q, "unit_price": p, "location_id": 1, "eigen": 0}
+        _st1477.get_transactions = lambda *a, **k: [
+            _tx1477(1, _T1477a, 1, 2, 100.0, 1), _tx1477(2, _T1477a, 0, 5, 200.0, 2),
+            _tx1477(3, _T1477b, 1, 1, 10.0, 1), _tx1477(4, _T1477b, 0, 1, 20.0, 2)]
+        _st1477.cached_names = lambda ids: {_T1477a: "b1477 A", _T1477b: "b1477 B"}
+        win._gewinn_hubs = lambda: set()
+        win._gewinn_fracht = lambda txs: (0, {}, ())
+        win._bau_eintraege_fuer_handel = lambda: [
+            {"type_id": _T1477a, "plan_id": "1477", "los": "1477#1", "qty": 9,
+             "plan_name": "b1477 Plan", "cost_unit": 50.0, "ts": 1.0,
+             "frozen": True},
+            {"type_id": 991477003, "plan_id": "1478", "qty": 9,
+             "plan_name": "b1477 Unverkauft", "cost_unit": 50.0, "ts": 2.0,
+             "frozen": True}]
+
+        def _seite1477():
+            return ({win.pr_table.item(_r, 0).text():
+                     (win.pr_table.item(_r, 1).text().strip(),
+                      win.pr_table.item(_r, 3).text().strip())
+                     for _r in range(win.pr_table.rowCount())},
+                    win.pk_net.text(), win.pk_trades.text(),
+                    win.pr_listen_btn.text())
+        win._pr_wahl = {"all": True}
+        win._render_profit(); _app.processEvents()
+        _ganz1477 = _seite1477()
+        _hv1479 = win.pr_table.horizontalHeader()
+        _sp1479 = ({win.pr_table.item(_r, 0).text(): tuple(
+                        win.pr_table.item(_r, _c).text() for _c in (5, 6, 7))
+                    for _r in range(win.pr_table.rowCount())},
+                   [win.pr_table.isColumnHidden(_c) for _c in (5, 6, 7)],
+                   [_hv1479.visualIndex(_c) for _c in (1, 5, 6, 7, 2)])
+        _box1477 = win._pr_listen_box()
+        _lab1477 = [_box1477._lw.item(_i).text()
+                    for _i in range(_box1477._lw.count())]
+        check("b1477 das Aufklapp-Menue ist so breit wie der laengste Eintrag, "
+              "ohne Querleiste",
+              _box1477._lw.minimumWidth() >= min(
+                  640, _box1477._lw.sizeHintForColumn(0) + 30)
+              and _box1477._lw.horizontalScrollBarPolicy()
+              == Qt.ScrollBarAlwaysOff)
+        win._listen_haken(_box1477._lw, ["trading"]); _app.processEvents()
+        _hand1477 = _seite1477()
+        win._listen_haken(_box1477._lw, ["1477"]); _app.processEvents()
+        _plan1477 = _seite1477()
+        win._listen_haken(_box1477._lw, None); _app.processEvents()
+        _wieder1477 = _seite1477()
+        _box1477.deleteLater()
+        from eve_trader.ui.main_window import isk as _isk1477
+
+        def _n1477(x):
+            return _isk1477(x, suffix=False)
+        check("b1477 Profits, 'Profit from': alles / nur Handel / nur ein "
+              "Bauplan. A: 5 verkauft zu 200, 2 gekauft zu 100, 3 gebaut zu "
+              "50; B nur Handel. Zeilen UND Kennzahlen folgen, zusammen "
+              "ergeben beide Teile das Ganze; 'All sales' bringt den alten "
+              f"Stand zurueck ({_ganz1477}, {_hand1477}, {_plan1477})",
+              _ganz1477[0] == {"b1477 A": ("5", _n1477(600.0)),
+                               "b1477 B": ("1", _n1477(9.0))}
+              and _hand1477[:3] == (
+                  {"b1477 A": ("2", _n1477(180.0)), "b1477 B": ("1", _n1477(9.0))},
+                  _isk1477(189.0), "2")
+              and _plan1477[:3] == ({"b1477 A": ("3", _n1477(420.0))},
+                                    _isk1477(420.0), "1")
+              and _ganz1477[1] == _isk1477(609.0)
+              and _wieder1477 == _ganz1477
+              and _hand1477[3].startswith(_t4("Only trades"))
+              and _plan1477[3].startswith("b1477 Plan"))
+        check("b1479 Profits zeigt je Stueck Einkauf, Baukosten und den "
+              "erzielten Verkaufspreis, gleich hinter 'Sold': A 100 / 50 / "
+              "200, B 10 / - / 20; mit 'nur Bauplan' ist die leere "
+              f"Einkaufs-Spalte weg ({_sp1479}, {_plan1477[0]})",
+              _sp1479[0] == {"b1477 A": (_n1477(100.0), _n1477(50.0), _n1477(200.0)),
+                             "b1477 B": (_n1477(10.0), "\u2014", _n1477(20.0))}
+              and _sp1479[1] == [False, False, False]
+              and _sp1479[2] == [1, 2, 3, 4, 5])
+        win._pr_wahl = {"trading": False, "plaene": ["1477"]}
+        win._render_profit(); _app.processEvents()
+        _nurplan1479 = [win.pr_table.isColumnHidden(_c) for _c in (5, 6, 7)]
+        win._pr_wahl = {"all": True}
+        win._render_profit(); _app.processEvents()
+        eq("b1479 ... ohne einen gekauften Verkauf ist 'Ø buy' ausgeblendet",
+           _nurplan1479, [True, False, False])
+        eq("b1477 das Menue nennt jeden Bauplan mit den verkauften Stueck, "
+           "den zuletzt fertigen zuerst - auch einen, von dem noch nichts "
+           "verkauft ist", _lab1477,
+           [_t4("Trades"),
+            _t4("{name} ({n} sold)").format(name="b1477 Unverkauft", n=0),
+            _t4("{name} ({n} sold)").format(name="b1477 Plan", n=3)])
+    finally:
+        _st1477.get_transactions, _st1477.cached_names = _alt1477
+        for _k, _v in _altw1477.items():
+            if _v == "<weg>":
+                win.__dict__.pop(_k, None)
+            else:
+                win.__dict__[_k] = _v
+        for _k, _v in _alts1477.items():
+            if _v == "<weg>":
+                win.settings.pop(_k, None)
+            else:
+                win.settings[_k] = _v
+        for _cb, _i in ((win.pr_char, _ix1477[0]), (win.pr_window, _ix1477[1])):
+            _cb.blockSignals(True)
+            _cb.setCurrentIndex(max(0, _i))
+            _cb.blockSignals(False)
+        win._render_profit(); _app.processEvents()
+except Exception as _e1477x:                             # pragma: no cover
+    import traceback as _tb1477
+    _fail.append(f"b1477 Profits: {type(_e1477x).__name__}: {_e1477x} "
+                 + _tb1477.format_exc()[-700:])
+
+
+# ---- (b1475) SELL LIST FUER BAUPLAENE + DIE GEMEINSAME AUSWAHL-ZEILE
+# Nutzer 17.12.2026: "In der Sell List will ich auch ein Bauplan Dropdown ...
+# Ich will sehen was der einzelbaupreis ist/war und zu welchem Preis ich es
+# verkaufen wuerde, wuerde ich untercutten und wieviel % Margin ich bekomme
+# Plus was die empfohlene verkaufspreis waere".
+try:
+    from PySide6.QtWidgets import QApplication as _QA1475
+    from eve_trader import store as _st1475
+    _T1475a, _T1475b, _T1475c, _T1475d = 991475001, 991475002, 991475003, 991475004
+    _keys1475 = ("bau_saved_plans", "sell_listen", "target_margin",
+                 "sales_tax_pct", "broker_fee_pct", "client_id", "fracht_isk_m3")
+    _alt1475 = {_k: win.settings.get(_k, "<weg>") for _k in _keys1475}
+    _attr1475 = ("_filtered_holdings", "_bestand_am_hub", "_sell_ready",
+                 "_plan_kosten_fest", "_bau_durchgang_gemerkt", "_sell_bau_zeilen",
+                 "_prices", "_sell_live", "_sell_live_hub", "_sell_live_da",
+                 "_sell_gebuehren", "_sell_target_mode", "_sell_kosten_cache",
+                 "_hub_kauf_bestaetigt", "_run", "_structure_books", "_sell_sort")
+    _altw1475 = {_k: win.__dict__.get(_k, "<weg>") for _k in _attr1475}
+    _stalt1475 = (_st1475.cached_names, _st1475.get_scan_label)
+    _bestand1475 = {_T1475a: 12, _T1475c: 3, _T1475d: 1}
+    try:
+        win.settings.update(target_margin=12.0, client_id="", fracht_isk_m3=0)
+        win.settings["bau_saved_plans"] = [
+            {"id": 14751, "label": "b1475 Offen", "type_id": _T1475a, "qty": 10,
+             "frozen": {"plan_snapshot": {"x": 1}, "ts": 1.0}},
+            {"id": 14752, "label": "b1475 Fertig", "type_id": _T1475b, "qty": 4,
+             "done_manual": True,
+             "frozen": {"plan_snapshot": {"x": 1}, "ts": 2.0}},
+            {"id": 14753, "label": "b1475 Nicht eingefroren",
+             "type_id": _T1475b, "qty": 4}]
+        win.settings.pop("sell_listen", None)
+        _kosten1475 = {14751: [(_T1475a, 10, 100.0), (_T1475b, 6, 200.0)],
+                       14752: [(_T1475b, 4, 100.0)]}
+        win._plan_kosten_fest = lambda p: _kosten1475.get(p.get("id"))
+        win._bau_durchgang_gemerkt = lambda: [
+            {"plan_id": "14759", "runde": 1.0, "type_id": _T1475c, "qty": 9,
+             "cost_unit": 999.0, "ts": 1.0, "plan_name": "b1475 Archiv"},
+            {"plan_id": "14759", "runde": 2.0, "type_id": _T1475c, "qty": 2,
+             "cost_unit": 50.0, "ts": 5.0, "plan_name": "b1475 Archiv"},
+            {"plan_id": "14758", "runde": 1.0, "type_id": 991475099, "qty": 2,
+             "cost_unit": 50.0, "ts": 6.0, "plan_name": "b1475 Verkauft"}]
+        win._bestand_am_hub = lambda: dict(_bestand1475)
+        win._filtered_holdings = lambda: []
+        win._sell_ready = lambda h, *_a: True
+        win._sell_bau_zeilen = lambda: ({}, {})
+        win._sell_gebuehren = lambda: (0.04, 0.01, None)
+        win._hub_kauf_bestaetigt = lambda *_a: None
+        win._sell_target_mode = False
+        win._sell_sort = (None, True)
+        win._sell_kosten_cache = None
+        _st1475.cached_names = lambda ids: {
+            _T1475a: "b1475 A", _T1475b: "b1475 B", _T1475c: "b1475 C",
+            _T1475d: "b1475 D"}
+        _st1475.get_scan_label = lambda *_a: "ganz woanders"
+        # der letzte Scan stammt von einem ANDEREN Hub - sein Preis gilt nicht
+        win._prices = {_T1475a: {"sell_min": 9999.0}, _T1475b: {"sell_min": 9999.0}}
+        win._sell_live, win._sell_live_hub, win._sell_live_da = {}, None, set()
+        _ein1475 = [(_e["key"], _e["waehlbar"], _e["archiv"])
+                    for _e in win._sell_listen_eintraege()]
+        win._render_sell_list(); _app.processEvents()
+        _leer1475 = (win.sell_table.rowCount(), win._sell_listen_wahl())
+
+        def _z1475():
+            _tb = win.sell_table
+            return {_tb.item(_r, 1).text(): tuple(
+                        _tb.item(_r, _c).text() for _c in (3, 4, 5, 9, 10, 11, 12, 8))
+                    for _r in range(_tb.rowCount())}
+        win._sell_listen_setzen(False, ["14751"], preise=False)
+        _app.processEvents()
+        _ohnepreis1475 = _z1475()
+        # ... jetzt sind die Preise DIESES Hubs da; fuer B gibt es hier kein
+        # Angebot.
+        win._sell_live = {_T1475a: 120.0, _T1475c: 40.0}
+        win._sell_live_hub = win.g_hub.currentData()
+        win._sell_live_da = {_T1475a, _T1475b, _T1475c}
+        win._render_sell_list(); _app.processEvents()
+        _mit1475 = _z1475()
+        _hin1475 = win.sl_listen_hinweis.text()
+        _kn1475 = win.sl_listen_btn.text()
+        _ra1475 = next(_r for _r in range(win.sell_table.rowCount())
+                       if win.sell_table.item(_r, 1).text() == "b1475 A")
+        _QA1475.clipboard().setText("")
+        win._sell_cell_clicked(_ra1475, 12); _app.processEvents()
+        _clip1475 = _QA1475.clipboard().text()
+        # zwei Plaene mit demselben Endprodukt B, dazu der archivierte C
+        win._sell_listen_setzen(False, ["14751", "14752", "14759"], preise=False)
+        _app.processEvents()
+        _zwei1475 = _z1475()
+        _info1475 = {_k: _v["plaene"] for _k, _v in win._sell_bau_info.items()}
+        # Handelsware dazu: "Standard trading list" angehakt
+        from eve_trader import market as _m1475
+        win._filtered_holdings = lambda: [_m1475.Holding(
+            type_id=_T1475d, name="b1475 D", quantity=1, avg_buy=10.0,
+            jita_sell_min=20.0, net_unit=19.0, margin_pct=90.0)]
+        win._sell_listen_setzen(True, ["14752"], preise=False)
+        _app.processEvents()
+        _beide1475 = _z1475()
+        # Preise laden fragt NUR, was die Auswahl zeigt
+        _ids1475 = []
+
+        class _Halt1475(Exception):
+            pass
+
+        def _run1475(worker, *_a, **_k):
+            _ids1475.append(worker)
+            raise _Halt1475
+        win._sell_listen_setzen(False, ["14759"], preise=False)
+        _ahub1475 = win._active_hub
+        win._active_hub = lambda: (1, None, {"structure_id": 5})
+        win._structure_books = lambda st, ids: (
+            _ids1475.append(sorted(ids)) or {})
+        win._run = _run1475
+        try:
+            try:
+                win._sell_load_prices()
+            except _Halt1475:
+                pass
+            _fn1475 = getattr(_ids1475[0], "fn", None) or getattr(
+                _ids1475[0], "_fn", None)
+            if _fn1475:
+                _fn1475()
+        finally:
+            win._active_hub = _ahub1475
+        # (b1480) 'Only build plans' auch hier
+        _bx1480 = win._sell_listen_box()
+        _bx1480._knoepfe[2].click(); _app.processEvents()
+        _nurbau1480 = (len(_bx1480._knoepfe), win._sell_listen_wahl())
+        _bx1480.deleteLater()
+        eq("b1480 Sell list: 'Only build plans' waehlt alle waehlbaren Plaene, "
+           "ohne die Trading list", _nurbau1480,
+           (3, (False, ["14751", "14752", "14759"])))
+        # Leeren nimmt die Bauplaene aus der Auswahl
+        win._sell_clear()
+        _nachleer1475 = (win._sell_listen_wahl(), win.sell_table.rowCount())
+        _std1475 = _t4("Standard trading list")
+        check("b1475 Auswahl 'Selling for': Trading list, offener und FERTIGER "
+              "eingefrorener Plan, ein archivierter nur, solange etwas davon am "
+              "Hub liegt; der nicht eingefrorene ist grau; ohne Auswahl gilt die "
+              f"Trading list ({_ein1475}, {_leer1475})",
+              _ein1475 == [("trading", True, False), ("14751", True, False),
+                           ("14752", True, False), ("14759", True, True),
+                           ("14753", False, False)]
+              and _leer1475 == (0, (True, [])))
+        check("b1475 vor dem Laden kein Preis eines fremden Hubs: Current sell "
+              "ist leer, es gilt der Ziel-Preis "
+              f"({_ohnepreis1475})",
+              {_k: _v[1] for _k, _v in _ohnepreis1475.items()}
+              == {"b1475 A": "\u2014", "b1475 B": "\u2014"})
+        from eve_trader.ui.main_window import isk as _isk1475
+        _uc1475 = win._undercut_price(120.0)
+        check("b1475 A: 10 Stueck (12 liegen da, der Plan baut 10), Markt 120, "
+              "ein Tick darunter, Baukosten 100, Marge nach 5 % Gebuehren, "
+              "empfohlen 100 x 1,12 / 0,95; B liegt nicht hier und hat hier "
+              f"kein Angebot ({_mit1475}, {_hin1475!r})",
+              _mit1475.get("b1475 A") == (
+                  "10", _isk1475(120.0, suffix=False),
+                  _isk1475(_uc1475, suffix=False), "\u2014",
+                  _isk1475(100.0, suffix=False),
+                  f"{_uc1475 * 0.95 - 100.0:+.1f} %",
+                  _isk1475(100.0 * 1.12 / 0.95, suffix=False), "b1475 Offen (+2)")
+              and (_mit1475.get("b1475 B") or ("", "", ""))[:2] == ("0", "\u2014")
+              and _hin1475 == _t4("{n} of {m} end products do not lie at this "
+                                  "hub.").format(n=1, m=2)
+              and _kn1475.startswith("b1475 Offen"))
+        check("b1475 ein Klick auf den empfohlenen Preis kopiert ihn "
+              f"({_clip1475!r})",
+              _clip1475 != "" and abs(float(_clip1475) - 112.0 / 0.95) < 1e-3)
+        check("b1475 dasselbe Endprodukt in zwei Plaenen: Baukosten im Schnitt "
+              "nach Menge (6 x 200 + 4 x 100) / 10 = 160, beide Plaene genannt; "
+              "der archivierte Plan zaehlt mit seinem letzten Durchgang (2 zu "
+              f"50) ({_zwei1475}, {_info1475})",
+              (_zwei1475.get("b1475 B") or [""] * 8)[4]
+              == _isk1475(160.0, suffix=False)
+              and _info1475.get(_T1475b) == ["b1475 Offen", "b1475 Fertig"]
+              and (_zwei1475.get("b1475 C") or [""] * 8)[0] == "2"
+              and (_zwei1475.get("b1475 C") or [""] * 8)[4]
+              == _isk1475(50.0, suffix=False))
+        check("b1475 mit Handelsliste: Gekauftes traegt seinen Preis unter "
+              "'Ø buy', Gebautes unter 'Build' "
+              f"({_beide1475})",
+              set(_beide1475) == {"b1475 B", "b1475 D"}
+              and _beide1475["b1475 D"][3:5] == (_isk1475(10.0, suffix=False),
+                                                 "\u2014")
+              and _beide1475["b1475 B"][3:5] == ("\u2014",
+                                                 _isk1475(100.0, suffix=False)))
+        check("b1475 'Load prices' fragt nur nach dem, was die Auswahl zeigt "
+              f"({_ids1475[1:]}); 'Clear list' nimmt die Bauplaene aus der "
+              f"Auswahl ({_nachleer1475})",
+              _ids1475[1:] == [[_T1475c]]
+              and _nachleer1475 == ((True, []), 0))
+        # DER KNOPF "SELL LIST" DER PLAN-KARTE waehlt den Plan oben aus; ein
+        # nicht eingefrorener steht nicht zur Wahl - dann die Trading list.
+        _pe1475 = win.__dict__.get("_plan_enden_fuer_liste", "<weg>")
+        _fr1475 = win.__dict__.get("_sell_liste_fragen", "<weg>")
+        win._plan_enden_fuer_liste = lambda pid: [
+            (_T1475b, "b1475 B", 4, 100.0, 0.0)]
+        win._sell_liste_fragen = lambda *_a, **_k: False
+        try:
+            win._plan_in_sell_liste(14752)
+            _karte1475 = [win._sell_listen_wahl()]
+            win._plan_in_sell_liste(14753)
+            _karte1475.append(win._sell_listen_wahl())
+        finally:
+            for _pid in (14752, 14753):
+                _st1475.bau_kostenbasis_loeschen(plan_id=_pid)
+            for _nm, _wt in (("_plan_enden_fuer_liste", _pe1475),
+                             ("_sell_liste_fragen", _fr1475)):
+                if _wt == "<weg>":
+                    win.__dict__.pop(_nm, None)
+                else:
+                    win.__dict__[_nm] = _wt
+        eq("b1475 'Sell list' auf der Plan-Karte waehlt den Plan oben aus; ein "
+           "nicht eingefrorener steht weiter in der Trading list",
+           _karte1475, [(False, ["14752"]), (True, ["14752"])])
+        # DAS ITEM BLEIBT LESBAR, auch wenn alle Spalten da sind
+        win._sell_listen_setzen(True, ["14751", "14752"], preise=False)
+        _br1475 = []
+        for _w in (700, 1900):
+            win.sell_table.resize(_w, 300); _app.processEvents()
+            win._render_sell_list(); _app.processEvents()
+            _br1475.append(win.sell_table.columnWidth(1))
+        check(f"b1475 die Item-Spalte wird nie schmaler als 220 px ({_br1475})",
+              all(_x >= 220 for _x in _br1475))
+        # DIE DREI SEITEN: dieselbe Zeile, derselbe Platz, dieselbe Gestalt
+        _lage1476 = []
+        _vis1476 = win.isVisible()
+        _akt1476 = win.tabs.currentWidget()
+        _tabf1476 = win.__dict__.get("_on_tab_changed", "<weg>")
+        win.tabs.blockSignals(True)
+        try:
+            if not _vis1476:
+                win.show()
+            for _w1476, _b1476, _h1476 in (
+                    (win._shopping_w, win.sh_listen_btn, win.sh_hilfe_btn),
+                    (win._sell_w, win.sl_listen_btn, win.sl_hilfe_btn),
+                    (win._orders_w, win.ord_listen_btn, win.ord_hilfe_btn),
+                    # (emm1477) Portfolio und Profits (ohne "?")
+                    (win._tab_widget["portfolio"], win.pf_listen_btn,
+                     win.pf_hilfe_btn),
+                    (win._tab_widget["profit"], win.pr_listen_btn,
+                     win.pr_hilfe_btn)):
+                win.tabs.setCurrentWidget(_w1476); _app.processEvents()
+                _p1476 = _b1476.mapTo(_w1476, _b1476.rect().topLeft())
+                _lage1476.append((_p1476.x(), _p1476.y(), _b1476.height(),
+                                  _b1476.styleSheet(), not _b1476.icon().isNull(),
+                                  _lage1476[0][5] if _h1476 is None else
+                                  _h1476.mapTo(_w1476, _h1476.rect().topLeft()).y()))
+        finally:
+            win.tabs.setCurrentWidget(_akt1476)
+            win.tabs.blockSignals(False)
+            if not _vis1476:
+                win.hide()
+        check("b1476 'Shopping for' / 'Selling for' / 'Orders for' / 'Items "
+              "from' / 'Profit from' stehen auf allen FUENF Seiten an genau "
+              "derselben Stelle und sehen gleich aus "
+              f"({[_x[:3] + _x[4:] for _x in _lage1476]})",
+              len(_lage1476) == 5 and len(set(_lage1476)) == 1
+              and _lage1476[0][0] > 50 and _lage1476[0][1] < 30)
+    finally:
+        _st1475.cached_names, _st1475.get_scan_label = _stalt1475
+        for _k1475, _v1475 in _altw1475.items():
+            if _v1475 == "<weg>":
+                win.__dict__.pop(_k1475, None)
+            else:
+                win.__dict__[_k1475] = _v1475
+        for _k1475, _v1475 in _alt1475.items():
+            if _v1475 == "<weg>":
+                win.settings.pop(_k1475, None)
+            else:
+                win.settings[_k1475] = _v1475
+        win._render_sell_list(); _app.processEvents()
+except Exception as _e1475:                              # pragma: no cover
+    import traceback as _tb1475
+    _fail.append(f"b1475: {type(_e1475).__name__}: {_e1475} "
+                 + _tb1475.format_exc()[-900:])
+
+
+# ---- (b1411) ORDER-VERMERK: WELCHE KAUF-ORDER GEHOERT ZU WELCHEM BAUPLAN
+# (emm1411) - dazu (b1410) Wallet beim Oeffnen der Seite und "unterwegs seit".
+try:
+    import time as _zeit1411
+    import datetime as _dt1411
+    from eve_trader import store as _st1411
+    _keys1411 = ("bau_saved_plans", "sh_listen", "sh_plan_art", "sh_plan_kaufart",
+                 "sh_plan_gekauft", "bau_buy_surplus", "sh_tx_bis")
+    _alt1411 = {_k: win.settings.get(_k, "<weg>") for _k in _keys1411}
+    _altst1411 = (_st1411.list_shopping, _st1411.get_transactions,
+                  _st1411.kauf_orders_fuer_liste, _st1411.max_kauf_order_id,
+                  _st1411.tx_synced_min)
+    _altw1411 = {_k: win.__dict__.get(_k, "<weg>")
+                 for _k in ("_ordmod_buy", "_ordmod_sell", "_ord_wahl", "_ord_sort",
+                            "_sh_wallet_geholt", "_ordmod_buy_ts")}
+    _T1, _T2, _T9 = 915101, 915102, 915109
+    _jz1411 = _zeit1411.time()
+
+    def _iso1411(_ts):
+        return _dt1411.datetime.fromtimestamp(
+            _ts, _dt1411.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _or1411(oid, tid, total, rest, preis, ts=None, zustand="open"):
+        return {"order_id": oid, "character_id": 1, "type_id": tid,
+                "location_id": 1, "price": preis,
+                "issued": _iso1411(_jz1411 if ts is None else ts),
+                "volume_total": total, "volume_remain": rest, "state": zustand}
+
+    def _zeile1411(oid, tid, name, rest, loss=False):
+        return {"order_id": oid, "tid": tid, "name": name, "flag": True,
+                "newp": 5.01, "mine": 5.0, "best": 5.01, "best_sell": 6.0,
+                "loss": loss, "fee_wiped_out": False, "char_id": 1,
+                "mod_count": 0, "cum_fee": 0.0, "marge_neu": 10.0, "ziel": 12.0,
+                "fee_min": 0.0, "vol_remain": rest, "vol_total": rest,
+                "issued": "b1411"}
+    _ord1411, _sync1411 = [], []
+    try:
+        win.settings["bau_saved_plans"] = [
+            {"id": 915001, "label": "b1411 A", "type_id": 1, "qty": 1,
+             "frozen": {"plan_snapshot": {"x": 1}, "ts": 1.0},
+             "einkauf_stand": {"ts": _jz1411 - 100, "seit": _jz1411 - 9000,
+                               "zeilen": {
+                                   str(_T1): ["b1411 Tritanium", 70, 0],
+                                   str(_T2): ["b1411 Morphite", 7, 0]}}}]
+        win.settings["bau_buy_surplus"] = 0
+        win.settings["sh_plan_gekauft"] = {}
+        win.settings["sh_plan_kaufart"] = {}
+        win.settings["sh_plan_art"] = "daytrade"
+        win.settings["sh_tx_bis"] = {}
+        win.sync_transactions_now = lambda silent=False: _sync1411.append(silent)
+        win.shopping_load_prices = lambda: None
+        win._copy_buy_price = lambda pr, nm: None
+        _st1411.list_shopping = lambda: []
+        _st1411.get_transactions = lambda *a, **k: []
+        _st1411.kauf_orders_fuer_liste = lambda iso: list(_ord1411)
+        _st1411.max_kauf_order_id = lambda: 100
+        _st1411.tx_synced_min = lambda *a, **k: None
+        win._sh_wallet_geholt = _jz1411 + 10 ** 6
+        # datiert 17.12.2026 (emm1476): der Filter ist jetzt die Auswahl
+        # "Orders for"; ihr Standard zeigt nur Handels-Orders.
+        win._ord_wahl = {"all": True}
+        win._ordmod_sell = []
+        win._ord_sort = {}
+        win._sh_listen_setzen(False, ["915001"])
+        # "Buy" in der Liste: bestellt - die Order ist noch nicht im Spiel
+        _zr1411 = next(_r for _r in win._sh_rows() if _r["type_id"] == _T1)
+        win._sh_buy_klick(5.0, "b1411 Tritanium", _zr1411)
+        _kl1411 = (win.settings["sh_plan_gekauft"][str(_T1)][0])
+        _vor1411 = (_kl1411.get("preis"), _kl1411.get("oid_vor"),
+                    _kl1411.get("menge"), "oid" in _kl1411)
+        # noch ist nur die alte Handels-Order da ...
+        win._ordmod_buy = [_zeile1411(90, _T9, "b1411 Handel", 500, loss=True)]
+        _ord1411[:] = [_or1411(90, _T9, 500, 500, 3.0, _jz1411 - 86400)]
+        win._rerender_order_tables(); _app.processEvents()
+        _tb1411 = win.buyord_table
+        # (b1413) der Plan steht im Filter, auch ohne eine einzige Order
+        _ohne_order1413 = [_e["label"] for _e in
+                           win._ord_listen_eintraege()[1:]]
+
+        def _fuer1411():
+            return {_tb1411.item(_r, 0).data(Qt.UserRole + 2):
+                    _tb1411.item(_r, 7).text()
+                    for _r in range(_tb1411.rowCount())}
+        _ohne1411 = _fuer1411()
+        # ... jetzt taucht die neue auf (Order update hat sie frisch von
+        # EVE, gespeichert ist sie noch nicht): neue Nummer, gleiche Menge
+        win._ordmod_buy = [_zeile1411(150, _T1, "b1411 Tritanium", 70, loss=True),
+                           _zeile1411(90, _T9, "b1411 Handel", 500, loss=True)]
+        _ord1411[:] = [_or1411(90, _T9, 500, 500, 3.0, _jz1411 - 86400),
+                       _or1411(152, _T2, 7, 7, 9.0, _jz1411 - 86400)]
+        # (b1413) eine ALTE Liste aus Order update zaehlt nicht dazu ...
+        win._ordmod_buy_ts = _zeit1411.time() - 3600
+        win._rerender_order_tables(); _app.processEvents()
+        _alt1413 = _fuer1411()
+        # ... eine frische schon; und die Shopping list sieht dieselbe Order
+        win._ordmod_buy_ts = _zeit1411.time()
+        win._rerender_order_tables(); _app.processEvents()
+        win._sh_plan_neu_rechnen()
+        _in_liste1413 = next(((_r.get("erledigt"), _r.get("plan_order_offen"),
+                               _r.get("plan_gekauft"))
+                              for _r in win._sh_rows() if _r["type_id"] == _T1), None)
+        # datiert 13.12.2026 (emm1427): die Shopping list fuehrt keinen
+        # Zustand mehr (vorher ("order", 70, 0)) - die Zeile bleibt einfach
+        # stehen; den Bauplan an der Order zeigt weiter Order update.
+        eq("b1413 Order update zeigt den Bauplan an einer Order, die es frisch "
+           "von EVE hat und die noch nicht gespeichert ist (nicht aus einer "
+           "alten Liste); die Shopping list fuehrt dazu keinen Zustand",
+           (_alt1413.get(150), _fuer1411().get(150), _in_liste1413),
+           ("—", "b1411 A", (None, 0, 0)))
+        _mit1411 = _fuer1411()
+        _verlust1411 = {_r["order_id"]: _r["loss"] for _r in win._ordmod_buy}
+        _hv1411 = _tb1411.horizontalHeader()
+        eq("b1411 der Klick auf 'Buy' merkt Preis, letzte Order-Nummer und "
+           "Menge; der Vermerk steht erst, wenn die Order im Spiel auftaucht - "
+           "dann nennt Spalte 'For' (sichtbar gleich nach 'Item') den Bauplan, "
+           "die Handels-Order bleibt ohne; fuer die Plan-Order ist die "
+           "Verlust-Warnung aus (Bau-Material ist kein Handel)",
+           (_vor1411, _ohne1411, _mit1411, _verlust1411,
+            _tb1411.columnCount(), _hv1411.visualIndex(7),
+            _hv1411.visualIndex(6)),
+           ((5.0, 100, 70, False), {90: "—"},
+            {150: "b1411 A", 90: "—"}, {150: False, 90: True}, 8, 1, 7))
+        # AUSWAHL "ORDERS FOR" - datiert 17.12.2026 (emm1476), SICHTBAR
+        # UMGEBAUT: aus dem Filter-Feld "Build plan:" (b1411-b1413) wurde
+        # dieselbe Liste zum Anhaken wie in der Shopping list. Die Zusagen
+        # bleiben: jeder aktive Plan steht da, auch mit 0 Orders; die Auswahl
+        # gilt fuer Tabelle UND "Next". b1412 (Feld breit genug) entfaellt -
+        # der Knopf ist so breit wie sein Text.
+        eq("b1413 die Auswahl nennt JEDEN aktiven, eingefrorenen Bauplan mit "
+           "der Zahl seiner Orders - auch mit 0",
+           (_ohne_order1413,
+            [_e["label"] for _e in win._ord_listen_eintraege()[1:]]),
+           (["b1411 A (0)"], ["b1411 A (1)"]))
+        win._ordmod_sell = [
+            dict(_zeile1411(301, _T9, "b1476 Handel", 5), cost=4.0,
+                 marge_new=1.0, bau_plaene=[], flag=False),
+            dict(_zeile1411(302, _T1, "b1476 Gebaut", 5), cost=4.0,
+                 marge_new=1.0, bau_plaene=["b1411 A"]),
+            dict(_zeile1411(303, _T2, "b1476 Archiv", 5), cost=4.0,
+                 marge_new=1.0, bau_plaene=["b1476 alter Plan"])]
+
+        def _sell1476():
+            _tb = win.sellord_table
+            return sorted(_tb.item(_r, 0).data(Qt.UserRole + 2)
+                          for _r in range(_tb.rowCount()))
+
+        def _stand1476():
+            return (sorted(_fuer1411()), _sell1476(),
+                    [_r["order_id"] for _r in
+                     win._ord_zeilen_sortiert(win._ordmod_buy, True)],
+                    win._orders_inner.tabText(1).count("(2 ")
+                    + win._orders_inner.tabText(1).count("(1 ") * 10)
+        win._ord_wahl = None                       # so startet MoMa
+        win._rerender_order_tables(); _app.processEvents()
+        _std1476 = (_stand1476(), win.ord_listen_btn.text(),
+                    win.ord_listen_hinweis.text())
+        _box1476 = win._ord_listen_box()
+        _lw1476 = _box1476._lw
+        _keys1476 = [_lw1476.item(_i).data(Qt.UserRole)
+                     for _i in range(_lw1476.count())]
+        win._listen_haken(_lw1476, ["915001"]); _app.processEvents()
+        _nur1476 = _stand1476()
+        win._listen_haken(_lw1476, _keys1476[1:]); _app.processEvents()
+        _plan1476 = (_stand1476(), win.ord_listen_btn.text())
+        win._listen_haken(_lw1476, None); _app.processEvents()
+        _alle1476 = (_stand1476(), win.ord_listen_btn.text(),
+                     win.ord_listen_hinweis.text())
+        win._listen_haken(_lw1476, []); _app.processEvents()
+        _leer1476 = (win._ord_listen_gilt(win._ord_listen_eintraege()),
+                     _lw1476.item(0).checkState() == Qt.Checked)
+        _box1476.deleteLater()
+        check("b1476 Order update startet mit 'Only trade orders' - Kauf- UND "
+              "Verkaufs-Orders der Bauplaene sind weg, auch bei 'Next' und in "
+              "der Zahl am Reiter; daneben steht, wie viele versteckt und "
+              f"anzupassen sind ({_std1476})",
+              _std1476[0] == ([90], [301], [90], 0)
+              and _std1476[1].startswith(_t4("Only trade orders"))
+              and _std1476[2] == _t4(
+                  "{n} more order(s) hidden, {k} of them to adjust \u2013 choose "
+                  "\u201eAll orders\u201c to see them.").format(n=3, k=3))
+        check("b1476 ein Plan, alle Plaene (auch der nicht mehr gespeicherte), "
+              "alle Orders, und nichts angehakt = wieder nur Handel "
+              f"({_keys1476}, {_nur1476}, {_plan1476}, {_alle1476}, {_leer1476})",
+              _keys1476 == ["trading", "915001", "n:b1476 alter Plan"]
+              and _nur1476 == ([150], [302], [150], 10)
+              and _plan1476[0] == ([150], [302, 303], [150], 1)
+              and _plan1476[1].startswith(_t4("Only build plan orders"))
+              and _alle1476[0][:2] == ([90, 150], [301, 302, 303])
+              and _alle1476[1].startswith(_t4("All orders"))
+              and _alle1476[2] == ""
+              and _leer1476 == (["trading"], True))
+        win._ord_wahl = {"all": True}
+        win._ordmod_sell = []
+        win._rerender_order_tables(); _app.processEvents()
+        # von Hand zuordnen und wieder loesen
+        win._ord_plan_zeile_zuordnen(90, "915001"); _app.processEvents()
+        _hand1411 = (_fuer1411(), {_r["order_id"]: _r["loss"]
+                                   for _r in win._ordmod_buy})
+        win._ord_plan_zeile_zuordnen(90, None); _app.processEvents()
+        eq("b1411 Rechtsklick 'Belongs to build plan': die Order traegt den "
+           "Plan (Verlust-Warnung aus); 'No build plan' loest sie wieder "
+           "(Warnung wie vorher)",
+           (_hand1411, _fuer1411(),
+            {_r["order_id"]: _r["loss"] for _r in win._ordmod_buy}),
+           (({150: "b1411 A", 90: "b1411 A"}, {150: False, 90: False}),
+            {150: "b1411 A", 90: "—"}, {150: False, 90: True}))
+        # Vorschlag: die alte Morphite-Order (vor dem Upgrade bestellt)
+        _vs1411 = win._ord_plan_vorschlaege()[0]
+        _btn1411 = (not win.ord_plan_vorschlag.isHidden(),
+                    win.ord_plan_vorschlag.text())
+        _hin1411 = win.sh_plan_hinweis.text()
+        win._sh_plan_neu_rechnen()
+        _hin1411 = win.sh_plan_hinweis.text()
+        _vor_z1411 = {_r["type_id"]: (_r["qty"], _r.get("erledigt"))
+                      for _r in win._sh_rows()}
+        _n_z1411 = win._ord_plan_vorschlaege_zeigen(fragen=False)
+        _app.processEvents()
+        _nach_z1411 = {_r["type_id"]: (_r["qty"], _r.get("erledigt"))
+                       for _r in win._sh_rows()}
+        # datiert 13.12.2026 (emm1427): die Shopping list weist nicht mehr
+        # darauf hin und aendert nach der Bestaetigung nichts (vorher: Hinweis
+        # "Order update" und Morphite "order") - Order update allein zeigt es.
+        check("b1411 schon offene Order (vor dem Upgrade bestellt): Order "
+              "update schlaegt sie vor (Knopf mit Anzahl) und ordnet sie nach "
+              "der Bestaetigung zu; die Shopping list bleibt davon unberuehrt "
+              f"({_vs1411}, {_btn1411}, {_hin1411!r}, {_vor_z1411}, "
+              f"{_n_z1411}, {_nach_z1411})",
+              [(_v["order_id"], _v["pid"], _v["rest"]) for _v in _vs1411]
+              == [(152, "915001", 7)]
+              and _btn1411[0] and "(1)" in _btn1411[1]
+              and "Order update" not in _hin1411
+              and _vor_z1411.get(_T2) == (7, None)
+              and _n_z1411 == 1
+              and _nach_z1411.get(_T2) == (7, None)
+              and win.ord_plan_vorschlag.isHidden())
+        # datiert 13.12.2026 (emm1427) - SICHTBAR UMGEDREHT: die Seite holt
+        # fuer die Liste KEINE Wallet mehr (vorher b1410: beim Oeffnen, alle
+        # 10 Minuten), und "unterwegs seit" / "Not bought after all" gibt es
+        # nicht mehr - die Liste trackt nichts.
+        win._sh_wallet_geholt = 0
+        _sync1411[:] = []
+        win._sh_plan_seite_gezeigt()
+        win._sh_plan_seite_gezeigt()
+        win.settings["sh_plan_gekauft"] = {}
+        _ord1411[:] = []
+        win.settings["bau_saved_plans"][0]["einkauf_stand"]["konto"] = {
+            str(_T1): {"u": 30, "uc": 0, "an": [],
+                       "ut": _zeit1411.time() - 3 * 86400 - 600}}
+        win._sh_plan_neu_rechnen(); win._render_shopping(); _app.processEvents()
+        eq("b1427 die Seite holt fuer die Liste keine Wallet; was der Plan als "
+           "'unterwegs' gebucht hat, aendert die Liste nicht (70 bleiben 70) "
+           "und loest keinen Hinweis aus",
+           (list(_sync1411),
+            {_r["type_id"]: _r["qty"] for _r in win._sh_rows()}.get(_T1),
+            win.sh_plan_hinweis.text()), ([], 70, ""))
+    finally:
+        (_st1411.list_shopping, _st1411.get_transactions,
+         _st1411.kauf_orders_fuer_liste, _st1411.max_kauf_order_id,
+         _st1411.tx_synced_min) = _altst1411
+        for _n1411 in ("shopping_load_prices", "_copy_buy_price",
+                       "sync_transactions_now"):
+            win.__dict__.pop(_n1411, None)
+        for _k1411, _w1411 in _altw1411.items():
+            if _w1411 == "<weg>":
+                win.__dict__.pop(_k1411, None)
+            else:
+                setattr(win, _k1411, _w1411)
+        for _k1411, _w1411 in _alt1411.items():
+            if _w1411 == "<weg>":
+                win.settings.pop(_k1411, None)
+            else:
+                win.settings[_k1411] = _w1411
+        win._sh_plan_neu_rechnen()
+        win._render_shopping()
+        win._rerender_order_tables()
+except Exception as _e1411:                              # pragma: no cover
+    import traceback as _tb_e1411
+    _fail.append(f"b1411: {type(_e1411).__name__}: {_e1411} "
+                 f"{_tb_e1411.format_exc()[-600:]}")
+
+
+
+# ---------------------------------------------------------------- (b73)
 # ---------------------------------------------------------------- (b73)
 # HINWEIS AUF ORDERS AN ANDEREN ORTEN (Sitzung 17, Discord-Meldung: die
 # Orders lagen in einem Keepstar, der Hub stand auf Jita - die Liste blieb
@@ -10132,10 +11698,64 @@ try:
           not _bp77.isHidden())
     # OHNE KNOPF: die Transaktionen-Listen nennen den Weg als Satz
     _tx77 = _fund77.get("tx_table")
+    # datiert 18.12.2026 (emm1492): der Satz ist nicht mehr fest "Link a
+    # character" - er nennt den Grund (s. b1492). Geprueft wird hier nur
+    # noch: ein Satz, kein Knopf.
     check("b77 ohne passenden Knopf steht ein Satz statt eines Knopfes",
           not _tx77.findChildren(QPushButton)
-          and any(_t4("Link a character under \u201eCharacters\u201c.") == l.text()
-                  for l in _tx77.findChildren(_QL77)))
+          and len([l for l in _tx77.findChildren(_QL77) if l.text()]) == 2)
+    # (b1492) PROFITS / TRANSACTIONS SAGEN, WARUM SIE LEER SIND (emm1492,
+    # Nutzer 18.12.2026 am Bild: oben laedt es noch, in der Tabelle steht
+    # "Link a character" - "es ist ja ein charakter gewaehlt" -> "loading
+    # soll stehen"). Drei Gruende am echten Fenster durchgespielt.
+    from eve_trader import store as _st1492
+    _alt1492 = (_st1492.list_characters, win.__dict__.get("_portfolio_laedt"))
+    _erg1492 = {}
+    _voll1492 = [_n for _n in ("pr_table", "tx_table")
+                 if getattr(win, _n).rowCount()]
+    try:
+        for _fall1492, _laedt1492, _chars1492 in (
+                ("laedt", True, [{"character_id": 1}]),
+                ("leer", False, [{"character_id": 1}]),
+                ("kein", False, [])):
+            win._portfolio_laedt = _laedt1492
+            _st1492.list_characters = lambda *_a, _c=_chars1492, **_k: list(_c)
+            _erg1492[_fall1492] = []
+            for _n1492 in ("pr_table", "tx_table"):
+                _tb1492 = getattr(win, _n1492)
+                if _tb1492.rowCount():
+                    _tb1492.setRowCount(0)
+                _tb1492._leerhinweis_stellen()
+                _erg1492[_fall1492].append(
+                    [l.text() for l in _fund77[_n1492].findChildren(_QL77)])
+    finally:
+        _st1492.list_characters = _alt1492[0]
+        if _alt1492[1] is None:
+            win.__dict__.pop("_portfolio_laedt", None)
+        else:
+            win._portfolio_laedt = _alt1492[1]
+        if _voll1492:                 # geleerte Tabellen wieder fuellen
+            win._recompute()
+        win._leerhinweise_aktualisieren()
+    eq("b1492 leere Seite Profits / Transactions: beim Laden 'Loading', mit "
+       "Charakter aber ohne Treffer 'Nothing to show', ohne Charakter 'Link "
+       "a character' - auf beiden Seiten gleich",
+       _erg1492,
+       {"laedt": [[_t4("Loading \u2026"),
+                   _t4("Wallet, transactions and prices are being fetched "
+                       "from ESI.")]] * 2,
+        "leer": [[_t4("Nothing to show"),
+                  _t4("Nothing matches the character, period and selection "
+                      "chosen at the top.")]] * 2,
+        "kein": [[_t4("No transactions yet"),
+                  _t4("Link a character under \u201eCharacters\u201c.")]] * 2})
+    # (b1492) PORTFOLIO: das Menue "Columns" nennt jede Spalte wie der Kopf.
+    _mk1492 = {_ci: _a.text() for _ci, _a in win._pf_col_acts.items()}
+    eq("b1492 Portfolio: jeder Eintrag im Menue 'Columns' heisst genau wie "
+       "seine Spalte im Tabellenkopf",
+       _mk1492,
+       {_ci: win.pf_table.horizontalHeaderItem(_ci).text()
+        for _ci in range(1, win.pf_table.columnCount())})
 except Exception as _e77:                                # pragma: no cover
     _fail.append(f"b77 Leer-Hinweise: {type(_e77).__name__}: {_e77}")
 
@@ -10178,7 +11798,11 @@ try:
     # RAHMEN LIEGT UEBER dem Element, NICHT in seinem Stylesheet (Nutzer-Fund
     # Sitzung 17: ein border im Stil einer TABELLE vererbt sich auf jede
     # Zelle - die Sell list stand komplett gelb umrandet da).
-    _tut78.i = 1
+    # datiert 18.12.2026 (emm1491): der Hub-Schritt steht nicht mehr fest an
+    # zweiter Stelle (Tour neu geordnet) - er wird am Namen gefunden.
+    _ihub1491 = next(_i for _i, _st in enumerate(_S78("trading"))
+                     if _st[0] == "g_hub")
+    _tut78.i = _ihub1491
     _tut78.zeigen()
     _app.processEvents()
     check("b78 der aktuelle Schritt hebt sein Element hervor",
@@ -10590,7 +12214,7 @@ try:
               and "font-size:15px" in _tq78.text.styleSheet())
         check("b78 sie fuehrt sich selbst nach (Zeitgeber laeuft)",
               _tq78._folgen.isActive())
-        _tq78.i = 1
+        _tq78.i = _ihub1491             # der Hub-Schritt (emm1491)
         _tq78.zeigen()
         _app.processEvents()
         # Der Rahmen gehoert zum FENSTER seines Elements, nicht immer zum
@@ -12703,6 +14327,973 @@ finally:
     except Exception:
         pass
 
+# ---------------------------------------------------------------- (b1432)
+# DIE MARKTTIEFE STECKT IM PLAN SELBST (emm1432, Nutzer 14.12.2026: "nicht
+# mal der Bauplan zeigt die richtigen Material kosten an ... weil wir uns
+# sehr tief in die Orderbuecher kaufen. Merkt denn Moma das nicht ?").
+# Dieselbe Lage wie b7v (60 Testmat zu kaufen, Fracht 267 im Preis), aber
+# das Buch ist DUENN: 45 Stueck zu 100, der Rest zu 300 -> 45 x 100 +
+# 15 x 300 = 9'000 statt flach 6'000. Der Zuschlag (3'000) muss im PLAN
+# stehen - und nach dem Einfrieren im Schnappschuss.
+_alt_set1432 = {k: win.settings.get(k) for k in
+                ("bau_transport_rate", "bau_freight_in_decision",
+                 "bau_reprocess_on", "bau_buy_surplus")}
+_alt_vol1432 = win._item_volumes_with_esi_fix
+_alt_save1432 = config.save_settings
+_alt_fz1432 = win.__dict__.get("_bd_frozen", "<weg>")
+config.save_settings = lambda s: None
+_dlg1432 = None
+try:
+    win.settings["bau_transport_rate"] = 445.0
+    win.settings["bau_freight_in_decision"] = True
+    win.settings["bau_reprocess_on"] = False
+    win._item_volumes_with_esi_fix = lambda ids: ({200: 0.01, 100: 1.0}, [])
+    win._bd_pricemap = dict(PRICES)
+    win._bd_recipes = _Recipes()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {200: 40}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    win._bd_frozen = None
+    _plan1432 = I.production_plan(100, 10, PRICES.get, _Recipes(),
+                                  dict(win._bd_opts))
+    _tree1432 = I.build_tree(100, PRICES.get, _Recipes(), dict(win._bd_opts))
+    _res1432 = {"tree": _tree1432, "names": {100: "Testship", 200: "Testmat"},
+                "sell": 6000.0, "sell_is_contract": False, "plan": _plan1432}
+    win._bd_ladder_result = {"qty": 10,
+                             "_orderbooks": {200: [(100.0, 45), (300.0, 1000)]},
+                             "mat_cost_ladder": 9000.0, "short_materials": []}
+    _sbd_frisch(100, "Testship", _res1432)
+    _dlg1432 = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+    from eve_trader.ui.mw_basis import isk as _isk1432
+    _lb1432 = getattr(win, "_bd_detail_val_lbls", None) or {}
+    _roh1432 = (getattr(win, "_bd_plan_cache", None) or (None, None))[1] or {}
+    _mit1432 = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+    _jc1432 = float(_mit1432.get("job_cost") or 0.0)
+    _sc1432 = float(_mit1432.get("stock_cost") or 0.0)
+    _iv1432 = float(_mit1432.get("inv_cost") or 0.0)
+    eq("b1432 der Plan traegt die Markttiefe: Zuschlag 3'000 auf Testmat, "
+       "Material und Gesamtkosten des Plans um 3'000 hoeher als ohne Tiefe; "
+       "der gemerkte Plan (Cache) bleibt ohne",
+       (round(float((_mit1432.get("tiefe") or {}).get("mehr") or 0), 2),
+        round(float(_mit1432.get("mat_cost") or 0)
+              - float(_roh1432.get("mat_cost") or 0), 2),
+        round(float(_mit1432.get("total_cost") or 0)
+              - float(_roh1432.get("total_cost") or 0), 2),
+        round(float((_mit1432.get("buy_cost_items") or {}).get(200) or 0)
+              - float((_roh1432.get("buy_cost_items") or {}).get(200) or 0), 2),
+        _roh1432.get("tiefe")),
+       (3000.0, 3000.0, 3000.0, 3000.0, None))
+    _offen1432 = (_lb1432["Material"].text(), _lb1432["Frachtdienst"].text(),
+                  _lb1432["= Baukosten gesamt"].text())
+    eq("b1432 die Kopfzahlen zeigen dieselbe Rechnung: Material 9'000 (ohne "
+       "Fracht), Fracht 267, Gesamt = 9'000 + 267 + Job + Bestand + Invention",
+       _offen1432,
+       (_isk1432(9000.0, suffix=False), _isk1432(267.0, suffix=False),
+        _isk1432(9000.0 + 267.0 + _jc1432 + _sc1432 + _iv1432, suffix=False)))
+    # (b1434) DER MOUSEOVER SAGT, WOMIT GERECHNET WIRD (emm1434) - an der
+    # Zeile "Material" der Details (derselbe Text wie an der Baukosten-Zahl).
+    _tip1434 = _lb1432["Material"].toolTip()
+    # EINFRIEREN (derselbe Griff wie der Knopf: der gerade gezeigte Plan wird
+    # zum Schnappschuss) - die Tiefe bleibt, auch wenn die Buecher weg sind.
+    win._bd_frozen = {"ts": 1.0, "qty": 10, "plan_snapshot":
+                      win._plan_snapshot_pack(win._bd_plan_ref.get("plan"))}
+    win._bd_frozen_plan_cache = None
+    win._bd_ladder_result = None
+    win._bd_full_rebuild(); _app.processEvents()
+    _lb1432 = getattr(win, "_bd_detail_val_lbls", None) or {}
+    _fest1432 = (win._frozen_snapshot_plan() or {})
+    eq("b1432 eingefroren: der Schnappschuss traegt die Kosten MIT Tiefe, und "
+       "der eingefrorene Plan zeigt genau dieselben drei Zahlen wie vorher",
+       (round(float(_fest1432.get("mat_cost") or 0)
+              - float(_roh1432.get("mat_cost") or 0), 2),
+        (_lb1432["Material"].text(), _lb1432["Frachtdienst"].text(),
+         _lb1432["= Baukosten gesamt"].text())),
+       (3000.0, _offen1432))
+    _tipfest1434 = _lb1432["Material"].toolTip()
+    # GEGENFALL: nicht eingefroren und OHNE Buecher -> "ohne Markttiefe".
+    win._bd_frozen = None
+    win._bd_frozen_plan_cache = None
+    win._bd_ladder_result = None
+    win._bd_plan_cache = None
+    win._bd_full_rebuild(); _app.processEvents()
+    _tipohne1434 = (getattr(win, "_bd_detail_val_lbls", None) or {})[
+        "Material"].toolTip()
+    check("b1434 der Mouseover an 'Material' nennt den Stand: mit Buechern "
+          "'With market depth' + Hub; eingefroren mit Tiefe 'Frozen with "
+          "market depth' + Zuschlag; ohne Buecher 'WITHOUT market depth' "
+          f"({_tip1434[:60]!r} | {_tipfest1434[:60]!r} | {_tipohne1434[:60]!r})",
+          ("With market depth" in _tip1434 or "Mit Markttiefe" in _tip1434)
+          and ("Frozen with market depth" in _tipfest1434
+               or "Eingefroren mit Markttiefe" in _tipfest1434)
+          and "3" in _tipfest1434
+          and ("WITHOUT market depth" in _tipohne1434
+               or "OHNE Markttiefe" in _tipohne1434))
+    # (b1436) FEHLENDE BUECHER WERDEN NACHGELADEN (emm1436): es gibt Buecher
+    # (fuer ein fremdes Material), aber KEINES fuer Testmat - der Plan fragt
+    # genau einmal nach; kommt das Buch an, traegt er die Tiefe.
+    _alt_run1436 = win._run
+    _auf1436 = []
+
+    def _run1436(_w, _done, fail_cb=None, **_k):
+        if _k.get("label") in ("More order book prices \u2026",
+                               "Weitere Orderbuch-Preise \u2026"):
+            _auf1436.append(_done)
+            return None
+        return _alt_run1436(_w, _done, fail_cb=fail_cb, **_k)
+    win._run = _run1436
+    try:
+        win._bd_ladder_result = {"qty": 10, "_orderbooks": {999: [(1.0, 1)]},
+                                 "mat_cost_ladder": 6000.0,
+                                 "short_materials": []}
+        win._bd_plan_cache = None
+        win._bd_full_rebuild(); _app.processEvents()
+        # ZWEIMAL RECHNEN, BEVOR DIE ANTWORT DA IST: es bleibt bei EINEM
+        # Abruf (die Rotprobe fand, dass die Pruefung das sonst nicht sah).
+        win._bd_full_rebuild(); _app.processEvents()
+        _vor1436 = ((win._bd_plan_ref.get("plan") or {}).get("tiefe"),
+                    len(_auf1436))
+        if _auf1436:
+            _auf1436[0]({200: [(100.0, 45), (300.0, 1000)]})
+            _app.processEvents()
+        _nach1436 = (round(float(((win._bd_plan_ref.get("plan") or {})
+                                  .get("tiefe") or {}).get("mehr") or 0), 2),
+                     len(_auf1436))
+        win._bd_full_rebuild(); _app.processEvents()
+        eq("b1436 ein Kauf-Material ohne Orderbuch wird nachgeladen: vorher "
+           "keine Tiefe und genau EIN Abruf; kommt das Buch an, traegt der "
+           "Plan den Zuschlag (3'000); danach wird nicht noch einmal gefragt",
+           (_vor1436, _nach1436, len(_auf1436)),
+           ((None, 1), (3000.0, 1), 1))
+        # (b1447) EIN FEHLGESCHLAGENER ABRUF WIRD WIEDERHOLT, eine aeltere
+        # Antwort ueberschreibt keine neuere Leiter, und die Buecher gelten
+        # nur fuer ihren Hub (emm1447).
+        _l1447 = {"qty": 10, "_orderbooks": {999: [(1.0, 1)]},
+                  "mat_cost_ladder": 0.0, "short_materials": []}
+        win._bd_ladder_result = _l1447
+        win._bd_plan_cache = None
+        _n0_1447 = len(_auf1436)
+        win._bd_full_rebuild(); _app.processEvents()
+        _n1_1447 = len(_auf1436)
+        _auf1436[-1]({200: None})                # der Abruf scheiterte
+        _frei1447 = 200 not in (_l1447.get("_angefragt") or set())
+        win._bd_full_rebuild(); _app.processEvents()
+        _n2_1447 = len(_auf1436)
+        # jetzt ersetzt eine NEUERE Leiter die alte; die alte Antwort kommt
+        _neu1447 = {"qty": 10, "_orderbooks": {999: [(1.0, 1)]},
+                    "mat_cost_ladder": 0.0, "short_materials": []}
+        win._bd_ladder_result = _neu1447
+        # datiert 15.12.2026: die Gegenprobe "die Antwort auf eine ersetzte
+        # Leiter wird uebernommen" brach die Suite ab, statt DIESE Pruefung
+        # rot zu machen - die uebernommene Antwort stiess einen echten Abruf
+        # an. Waehrend die alte Antwort ankommt, startet deshalb nichts.
+        _lauf1447 = win._run
+        win._run = lambda _w, _d, fail_cb=None, **_k: None
+        try:
+            _auf1436[-1]({200: [(100.0, 45), (300.0, 1000)]})
+        finally:
+            win._run = _lauf1447
+        _alt_weg1447 = 200 not in _neu1447["_orderbooks"]
+        # Hub der Buecher: ein anderer als der oben gewaehlte -> gilt nicht
+        _hub_jetzt1447 = win._active_hub()
+        _neu1447["_hub"] = _hub_jetzt1447
+        _gleich1447 = win._bd_ladder_ctx(10) is not None
+        _neu1447["_hub"] = (int(_hub_jetzt1447[0] or 0) + 1, 1, None)
+        _anders1447 = win._bd_ladder_ctx(10)
+        eq("b1447 fehlgeschlagener Abruf: das Material ist wieder frei und "
+           "wird beim naechsten Rechnen noch einmal gefragt; die Antwort "
+           "auf eine inzwischen ERSETZTE Leiter wird verworfen; Buecher "
+           "eines anderen Hubs gelten nicht",
+           (_n1_1447 - _n0_1447, _frei1447, _n2_1447 - _n1_1447,
+            _alt_weg1447, _gleich1447, _anders1447),
+           (1, True, 1, True, True, None))
+    finally:
+        win._run = _alt_run1436
+except Exception as _e1432:                              # pragma: no cover
+    _fail.append(f"b1432 Markttiefe im Plan: {type(_e1432).__name__}: {_e1432}")
+finally:
+    win._item_volumes_with_esi_fix = _alt_vol1432
+    config.save_settings = _alt_save1432
+    win._bd_ladder_result = None
+    if _alt_fz1432 == "<weg>":
+        win.__dict__.pop("_bd_frozen", None)
+    else:
+        win._bd_frozen = _alt_fz1432
+    win._bd_frozen_plan_cache = None
+    for _k, _v in _alt_set1432.items():
+        if _v is None:
+            win.settings.pop(_k, None)
+        else:
+            win.settings[_k] = _v
+    try:
+        if _dlg1432 is not None:
+            _dlg1432.close()
+            _app.processEvents()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- (b1449)
+# FRACHT IM FENSTER (emm1449, Fracht-Durchsicht 15.12.2026, beide Faelle so
+# nachgestellt): (1) den Frachtsatz im OFFENEN Fenster aendern rechnet den
+# Plan neu; (2) liegen die Zutaten im Lager, wird das Teil daraus gebaut.
+# 10 Testship <- je 10 Teil; Teil in 10er-Runs aus 20 Testmat. Teil kaufen
+# 150 (1 m3), bauen 200 -> ab einem Satz ueber 50 ISK/m3 wird gebaut.
+class _Rez1449:
+    product_to_bp = {100: (900, I.MANUFACTURING, 1),
+                     300: (930, I.MANUFACTURING, 10)}
+    bp_materials = {(900, I.MANUFACTURING): [(300, 10)],
+                    (930, I.MANUFACTURING): [(200, 20)]}
+    activity_time = {(900, I.MANUFACTURING): 60, (930, I.MANUFACTURING): 60}
+    activity_max_runs = {(900, I.MANUFACTURING): 0, (930, I.MANUFACTURING): 0}
+    reaction_products = set()
+    invention_for_bpc = {}
+    bp_products = {}
+    item_cat = {}
+
+    def is_manufactured(self, t):
+        return t in self.product_to_bp
+
+
+_alt_set1449 = {k: win.settings.get(k) for k in
+                ("bau_transport_rate", "bau_freight_in_decision",
+                 "bau_transport_trip_cost", "bau_reprocess_on",
+                 "bau_buy_surplus")}
+_alt_save1449 = config.save_settings
+_alt_fz1449 = win.__dict__.get("_bd_frozen", "<weg>")
+_alt_rez1449 = win._bd_recipes
+_alt_pm1449 = win._bd_pricemap
+_alt_run1449 = win._run
+_alt_echt1449 = win.__dict__.get("_bd_echter_bestand", "<weg>")
+_alt_vol1449 = win.__dict__.get("_item_volumes_with_esi_fix", "<weg>")
+_alt_lad1449 = win.__dict__.get("_bd_ladder_result", "<weg>")
+config.save_settings = lambda s: None
+_dlg1449 = None
+try:
+    import time as _t1449
+    from PySide6.QtWidgets import QAbstractSpinBox as _SP1449
+    _PR1449 = {100: 50000.0, 200: 100.0, 300: 150.0}
+    _VOL1449 = {100: 5.0, 200: 0.0, 300: 1.0}
+    win._item_volumes_with_esi_fix = lambda ids: (
+        {_t: _VOL1449[_t] for _t in ids if _t in _VOL1449}, set())
+    win._bd_echter_bestand = lambda: {}
+    win._run = lambda _w, _d, fail_cb=None, **_k: None
+
+    def _auf1449(rate, stock=None):
+        win.settings["bau_transport_rate"] = float(rate)
+        win.settings["bau_freight_in_decision"] = True
+        win.settings["bau_transport_trip_cost"] = 0.0
+        win.settings["bau_reprocess_on"] = False
+        win.settings["bau_buy_surplus"] = 0
+        win._bd_pricemap = dict(_PR1449)
+        win._bd_recipes = _Rez1449()
+        win._bd_opts = {"me": 0, "te": 0, "job_pct": 0,
+                        "build_reactions": False, "tree_depth": 4,
+                        "stock": dict(stock or {})}
+        win._bd_type = 100
+        win._bd_qty = 10
+        win._bd_frozen = None
+        win._bd_teilkauf_cache = None
+        win._bd_plan_cache = None
+        win._bd_ladder_result = None
+        _pl = I.production_plan(100, 10, _PR1449.get, _Rez1449(),
+                                dict(win._bd_opts))
+        _tr = I.build_tree(100, _PR1449.get, _Rez1449(), dict(win._bd_opts))
+        _sbd_frisch(100, "Testship",
+                    {"tree": _tr, "sell": 50000.0, "sell_is_contract": False,
+                     "names": {100: "Testship", 200: "Testmat", 300: "Teil1449"},
+                     "plan": _pl})
+        _app.processEvents()
+        return getattr(win, "_bd_dialog", None)
+
+    def _lage1449():
+        _p = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+        return ((_p.get("decision") or {}).get(300),
+                round(float(_p.get("total_cost") or 0)))
+
+    def _satz1449(dlg, wert):
+        _sp = [_s for _s in dlg.findChildren(_SP1449)
+               if hasattr(_s, "suffix") and "ISK/m" in (_s.suffix() or "")]
+        _sp[0].setValue(wert)
+        _bis = _t1449.time() + 0.9          # der Entprell-Zeitgeber: 450 ms
+        while _t1449.time() < _bis:
+            _app.processEvents()
+            _t1449.sleep(0.02)
+
+    _dlg1449 = _auf1449(10)
+    _vor1449 = _lage1449()
+    _satz1449(_dlg1449, 100)
+    _hoch1449 = _lage1449()
+    _satz1449(_dlg1449, 10)
+    _runter1449 = _lage1449()
+    eq("b1449 Frachtsatz im offenen Fenster: mit 10 ISK/m3 wird das Teil "
+       "gekauft (16'000); auf 100 gestellt rechnet der Plan NEU und baut "
+       "(20'000); zurueck auf 10 kauft er wieder",
+       (_vor1449, _hoch1449, _runter1449),
+       (("buy", 16000), ("build", 20000), ("buy", 16000)))
+    # (2) ZUTATEN IM LAGER: jetzt ist auch Testmat sperrig (2 m3) - gekauft
+    # kostet der Bau 600 je Teil, das Teil gelandet 250 -> kaufen. Mit
+    # Testmat im Lager (ohne Fracht: 200 je Teil) wird gebaut.
+    _VOL1449[200] = 2.0
+    _dlg1449 = _auf1449(100)
+    _ohne1449 = _lage1449()
+    _dlg1449 = _auf1449(100, stock={200: 5000})
+    _mit1449 = _lage1449()
+    _kauf1449 = dict(((getattr(win, "_bd_plan_ref", None) or {})
+                      .get("plan") or {}).get("buy") or {})
+    eq("b1449 Zutaten im Lager: ohne Bestand kauft der Plan das Teil "
+       "(25'000), mit Testmat im Lager baut er es daraus (20'000) und kauft "
+       "nichts",
+       (_ohne1449, _mit1449, _kauf1449),
+       (("buy", 25000), ("build", 20000), {}))
+except Exception as _e1449:                              # pragma: no cover
+    _fail.append(f"b1449 Fracht im Fenster: {type(_e1449).__name__}: {_e1449}")
+finally:
+    try:
+        if _dlg1449 is not None:
+            _dlg1449.close()
+            _app.processEvents()
+    except Exception:
+        pass
+    config.save_settings = _alt_save1449
+    for _k1449, _v1449 in _alt_set1449.items():
+        if _v1449 is None:
+            win.settings.pop(_k1449, None)
+        else:
+            win.settings[_k1449] = _v1449
+    win._bd_recipes = _alt_rez1449
+    win._bd_pricemap = _alt_pm1449
+    win._run = _alt_run1449
+    for _n1449, _w1449 in (("_bd_frozen", _alt_fz1449),
+                           ("_bd_echter_bestand", _alt_echt1449),
+                           ("_item_volumes_with_esi_fix", _alt_vol1449),
+                           ("_bd_ladder_result", _alt_lad1449)):
+        if _w1449 == "<weg>":
+            win.__dict__.pop(_n1449, None)
+        else:
+            setattr(win, _n1449, _w1449)
+
+
+# ---------------------------------------------------------------- (b1450)
+# EIN GEBAUTES TEIL MIT GUENSTIGEREN ORDERS (emm1450, Nutzer 15.12.2026: "ich
+# will doch so guenstig wie moeglich bauen"): 10 Testship <- je 10 Teil; Teil
+# in 10er-Runs aus 20 Testmat. Teil kaufen 210, Testmat 100 + 20 Fracht.
+# 160 Testmat im Lager (reicht fuer 8 von 10 Runs) -> der Plan BAUT das Teil
+# (20'800 < 21'000). Fuer das gebaute Teil holt das Fenster das Orderbuch
+# nach; kommt es an (30 zu 210), kauft der Plan die 20 Stueck, die das Lager
+# nicht deckt: 20'200.
+_alt_set1450 = {k: win.settings.get(k) for k in
+                ("bau_transport_rate", "bau_freight_in_decision",
+                 "bau_transport_trip_cost", "bau_reprocess_on",
+                 "bau_buy_surplus")}
+_alt_save1450 = config.save_settings
+_alt_fz1450 = win.__dict__.get("_bd_frozen", "<weg>")
+_alt_rez1450 = win._bd_recipes
+_alt_pm1450 = win._bd_pricemap
+_alt_run1450 = win._run
+_alt_echt1450 = win.__dict__.get("_bd_echter_bestand", "<weg>")
+_alt_vol1450 = win.__dict__.get("_item_volumes_with_esi_fix", "<weg>")
+_alt_lad1450 = win.__dict__.get("_bd_ladder_result", "<weg>")
+config.save_settings = lambda s: None
+_dlg1450 = None
+try:
+    from PySide6.QtWidgets import (QTreeWidget as _QTW1450,
+                                   QTreeWidgetItemIterator as _IT1450)
+    _PR1450 = {100: 50000.0, 200: 100.0, 300: 210.0}
+    win._item_volumes_with_esi_fix = lambda ids: (
+        {_t: {100: 5.0, 200: 1.0, 300: 0.0}[_t] for _t in ids
+         if _t in (100, 200, 300)}, set())
+    win._bd_echter_bestand = lambda: {}
+    _auf1450 = []
+
+    def _run1450(_w, _done, fail_cb=None, **_k):
+        if _k.get("label") in ("More order book prices …",
+                               "Weitere Orderbuch-Preise …"):
+            _auf1450.append(_done)
+        return None
+    win._run = _run1450
+    win.settings["bau_transport_rate"] = 20.0
+    win.settings["bau_freight_in_decision"] = True
+    win.settings["bau_transport_trip_cost"] = 0.0
+    win.settings["bau_reprocess_on"] = False
+    win.settings["bau_buy_surplus"] = 0
+    win._bd_pricemap = dict(_PR1450)
+    win._bd_recipes = _Rez1449()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {200: 160}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    win._bd_frozen = None
+    win._bd_teilkauf_cache = None
+    win._bd_plan_cache = None
+    win._bd_gebaut_buch_memo = None
+    _l1450 = {"qty": 10, "_orderbooks": {200: [(100.0, 10 ** 7)]},
+              "mat_cost_ladder": 0.0, "short_materials": []}
+    win._bd_ladder_result = _l1450
+    _pl1450 = I.production_plan(100, 10, _PR1450.get, _Rez1449(),
+                                dict(win._bd_opts))
+    _tr1450 = I.build_tree(100, _PR1450.get, _Rez1449(), dict(win._bd_opts))
+    _sbd_frisch(100, "Testship",
+                {"tree": _tr1450, "sell": 50000.0, "sell_is_contract": False,
+                 "names": {100: "Testship", 200: "Testmat", 300: "Teil1450"},
+                 "plan": _pl1450})
+    _dlg1450 = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+
+    def _plan1450():
+        _p = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+        return ((_p.get("decision") or {}).get(300),
+                round(float(_p.get("total_cost") or 0)), _p.get("teil_kauf"))
+
+    def _baum1450():
+        _aus = []
+        for _tw in _dlg1450.findChildren(_QTW1450):
+            _it = _IT1450(_tw)
+            while _it.value():
+                _z = _it.value()
+                if _z.text(0) == "Teil1450" and _z.columnCount() == 5:
+                    _aus.append(_z.text(2))
+                _it += 1
+        return _aus
+
+    _vor1450 = _plan1450()
+    _bvor1450 = _baum1450()
+    _gefragt1450 = 300 in (_l1450.get("_angefragt") or set())
+    check(f"b1450 ohne Orderbuch des Teils: der Plan baut es aus dem Lager "
+          f"(20'800), der Rezept-Baum nennt die Runs ({_bvor1450}), und das "
+          f"Fenster fragt das Orderbuch des GEBAUTEN Teils nach "
+          f"({_vor1450}, {len(_auf1450)} Abruf)",
+          _vor1450 == ("build", 20800, None) and _gefragt1450
+          and len(_auf1450) == 1
+          and bool(_bvor1450) and all("10" in _a for _a in _bvor1450))
+    if _auf1450:
+        _auf1450[-1]({300: [(210.0, 30), (400.0, 1000)]})
+        _app.processEvents()
+    _nach1450 = _plan1450()
+    _bnach1450 = _baum1450()
+    check(f"b1450 mit dem Orderbuch: 20 Stueck werden gekauft (was das Lager "
+          f"nicht deckt), 8 Runs gebaut - 20'200; der Rezept-Baum nennt "
+          f"beides ({_nach1450}, {_bnach1450})",
+          _nach1450 == ("build", 20200, {300: 20.0})
+          and bool(_bnach1450)
+          and all("8" in _a and "20" in _a for _a in _bnach1450))
+except Exception as _e1450:                              # pragma: no cover
+    _fail.append(f"b1450 gebautes Teil: {type(_e1450).__name__}: {_e1450}")
+finally:
+    try:
+        if _dlg1450 is not None:
+            _dlg1450.close()
+            _app.processEvents()
+    except Exception:
+        pass
+    config.save_settings = _alt_save1450
+    for _k1450, _v1450 in _alt_set1450.items():
+        if _v1450 is None:
+            win.settings.pop(_k1450, None)
+        else:
+            win.settings[_k1450] = _v1450
+    win._bd_recipes = _alt_rez1450
+    win._bd_pricemap = _alt_pm1450
+    win._run = _alt_run1450
+    for _n1450, _w1450 in (("_bd_frozen", _alt_fz1450),
+                           ("_bd_echter_bestand", _alt_echt1450),
+                           ("_item_volumes_with_esi_fix", _alt_vol1450),
+                           ("_bd_ladder_result", _alt_lad1450)):
+        if _w1450 == "<weg>":
+            win.__dict__.pop(_n1450, None)
+        else:
+            setattr(win, _n1450, _w1450)
+
+
+# ---------------------------------------------------------------- (b1441)
+# BAUEN ODER KAUFEN MIT DER MARKTTIEFE - AUCH TEILS/TEILS (emm1441, Nutzer
+# 14.12.2026: "der Bauplan darf dann auch teils/ teils machen also einen
+# Teil kaufen einen teil selber bauen ab der stelle wo es sich lohnt").
+# 10 Testship <- je 10 Teil; Teil in 10er-Runs aus 20 Testmat (= 200 je
+# Teil). Teil kostet flach 150 -> am Flachpreis GEKAUFT. Das Buch ist
+# duenn: 30 zu 150, der Rest zu 400. Erwartet: 30 kaufen, 70 bauen (7 Runs).
+class _Rez1441:
+    product_to_bp = {100: (900, I.MANUFACTURING, 1),
+                     300: (930, I.MANUFACTURING, 10)}
+    bp_materials = {(900, I.MANUFACTURING): [(300, 10)],
+                    (930, I.MANUFACTURING): [(200, 20)]}
+    activity_time = {(900, I.MANUFACTURING): 60, (930, I.MANUFACTURING): 60}
+    activity_max_runs = {(900, I.MANUFACTURING): 0, (930, I.MANUFACTURING): 0}
+    reaction_products = set()
+    invention_for_bpc = {}
+    bp_products = {}
+    item_cat = {}
+
+    def is_manufactured(self, t):
+        return t in self.product_to_bp
+
+
+_alt_set1441 = {k: win.settings.get(k) for k in
+                ("bau_transport_rate", "bau_freight_in_decision",
+                 "bau_reprocess_on", "bau_buy_surplus")}
+_alt_save1441 = config.save_settings
+_alt_fz1441 = win.__dict__.get("_bd_frozen", "<weg>")
+_alt_rez1441 = win._bd_recipes
+_alt_pm1441 = win._bd_pricemap
+_alt_run1441 = win._run
+_alt_echt1441 = win.__dict__.get("_bd_echter_bestand", "<weg>")
+config.save_settings = lambda s: None
+_dlg1441 = None
+try:
+    _PR1441 = {100: 50000.0, 200: 100.0, 300: 150.0}
+    win.settings["bau_transport_rate"] = 0.0
+    win.settings["bau_freight_in_decision"] = False
+    win.settings["bau_reprocess_on"] = False
+    win._bd_pricemap = dict(_PR1441)
+    win._bd_recipes = _Rez1441()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    win._bd_frozen = None
+    win._bd_teilkauf_cache = None
+    win._bd_echter_bestand = lambda: {}
+    # kein Netz: ein Nachladen fehlender Buecher darf hier nichts starten
+    win._run = lambda _w, _d, fail_cb=None, **_k: None
+    _plan1441 = I.production_plan(100, 10, _PR1441.get, _Rez1441(),
+                                  dict(win._bd_opts))
+    _tree1441 = I.build_tree(100, _PR1441.get, _Rez1441(), dict(win._bd_opts))
+    _nm1441 = {100: "Testship", 200: "Testmat", 300: "Teil1441"}
+    _res1441 = {"tree": _tree1441, "names": _nm1441, "sell": 50000.0,
+                "sell_is_contract": False, "plan": _plan1441}
+    _OB1441 = {300: [(150.0, 30), (400.0, 1000)], 200: [(100.0, 10 ** 7)]}
+    win._bd_ladder_result = {"qty": 10, "_orderbooks": dict(_OB1441),
+                             "mat_cost_ladder": 0.0, "short_materials": []}
+    _sbd_frisch(100, "Testship", _res1441)
+    _dlg1441 = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+    _p1441 = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+    _roh1441 = (getattr(win, "_bd_plan_cache", None) or (None, None))[1] or {}
+    _jc1441 = float((_p1441.get("job_cost_items") or {}).get(300) or 0.0)
+    eq("b1441 Ausgangslage im Fenster: am Flachpreis kauft der Plan alle 100 "
+       "Teile (gemerkter Plan OHNE Tiefe)",
+       ((_roh1441.get("decision") or {}).get(300),
+        (_roh1441.get("buy") or {}).get(300), "teil_kauf" in _roh1441),
+       ("buy", 100.0, False))
+    eq("b1441 der gezeigte Plan teilt: 30 Teile gekauft (die Orders zu 150), "
+       "7 Runs gebaut (70 Stueck, 140 Testmat) - Material 30 x 150 + 140 x "
+       "100 = 18'500 statt 32'500 ueber die Tiefe; die Ersparnis ist die "
+       "Differenz minus Job-Kosten der 7 Runs",
+       ((_p1441.get("teil_kauf") or {}).get(300),
+        (_p1441.get("build_runs") or {}).get(300),
+        (_p1441.get("buy") or {}).get(300),
+        (_p1441.get("buy") or {}).get(200),
+        round(float(_p1441.get("mat_cost") or 0), 2),
+        round(float(_p1441.get("teil_kauf_spart") or 0) + _jc1441, 2),
+        getattr(win, "_bd_plan_teilkauf", None)),
+       (30.0, 7, 30.0, 140.0, 18500.0, 14000.0, {300: (30.0, 7)}))
+    # (b1448) DER REZEPT-BAUM NENNT DEN KAUF-TEIL (emm1448, Nutzer-Bild
+    # 14.12.2026: "Inferno XL Torpedo 135'150 BUILD" - die Einkaufsliste
+    # kaufte 9'350). Der Baum entscheidet am Flachpreis "kaufen" und hat
+    # deshalb KEINEN Unterbaum fuer das Teil - genau sein Fall.
+    from PySide6.QtWidgets import (QTreeWidget as _QTW1448,
+                                   QTreeWidgetItemIterator as _IT1448)
+    _akt1448 = []
+    for _tw1448 in _dlg1441.findChildren(_QTW1448):
+        _it1448 = _IT1448(_tw1448)
+        while _it1448.value():
+            _z1448 = _it1448.value()
+            if _z1448.text(0) == "Teil1441" and _z1448.columnCount() == 5:
+                _akt1448.append(_z1448.text(2))
+            _it1448 += 1
+    check(f"b1448 der Rezept-Baum zeigt beim teils gekauften Teil die Runs "
+          f"des Plans UND den Kauf-Teil ({_akt1448})",
+          bool(_akt1448) and all(("7" in _a and "30" in _a
+                                  and ("cheap orders" in _a
+                                       or "g\u00fcnstige Orders" in _a))
+                                 for _a in _akt1448))
+    # MATERIALIEN-REITER: eine Zeile, die BEIDES traegt.
+    if not any(int(_r.get("tid") or 0) == 300
+               for _r in (getattr(win, "_bd_mat_rows", None) or [])):
+        win._fill_material_tab(_p1441, _nm1441, win._bd_mat_tab_tbl)
+    _z1441 = {int(_r["tid"]): _r for _r in (win._bd_mat_rows or [])}
+    _zt1441 = _z1441.get(300) or {}
+    eq("b1441 Materialien-Reiter: Teil1441 = 100 gebraucht, 30 zu kaufen, 70 "
+       "gebaut; Testmat 140 zu kaufen; der Grund an der Zeile nennt das "
+       "Orderbuch",
+       (_zt1441.get("total"), _zt1441.get("missing"), _zt1441.get("built"),
+        (_z1441.get(200) or {}).get("missing"),
+        ("order book" in str(_zt1441.get("reason") or "")
+         or "Orderbuch" in str(_zt1441.get("reason") or ""))),
+       (100, 30.0, 70, 140.0, True))
+    _fb1441 = {int(_r[0]): int(_r[1]) for _r in (win._fehlbedarf_jetzt() or [])}
+    _nl1441, _nk1441 = win._nachlauf_fuer_plan(_p1441, {}, None)
+    eq("b1441 Einkaufsliste und Nachlauf am echten Fenster: der Fehlbedarf "
+       "der offenen Runs nennt 30 Teile und 140 Testmat; der Nachlauf "
+       "verlangt KEINE zusaetzlichen Runs fuer das Teil - die Luecke ist "
+       "der Einkauf",
+       (_fb1441.get(300), _fb1441.get(200), _nl1441.get(300),
+        _nk1441.get(300)),
+       (30, 140, None, 30))
+    # (b1442) DIE EINKAUFSLISTE TRAEGT DEN KAUF-TEIL (emm1442, Nutzer-Bild
+    # 14.12.2026: der Kauf-Teil stand ohne Haken da, "this plan builds it").
+    _ej1442 = win._einkauf_jetzt() or {}
+    _po1442 = {int(_x[0]): int(_x[2]) for _x in (_ej1442.get("posten") or [])}
+    eq("b1442 'Einkauf jetzt' (Shopping list, Volumen) nennt 30 Teile und "
+       "140 Testmat; das Teil steht NICHT in der Menge 'wird nicht "
+       "gekauft', aber weiter in der Menge aller gebauten (Rezept-Baum)",
+       (_po1442.get(300), _po1442.get(200),
+        300 in (getattr(win, "_bd_plan_builds", None) or set()),
+        300 in (getattr(win, "_bd_plan_baut_alle", None) or set())),
+       (30, 140, False, True))
+    eq("b1442 'nicht eingeplant - Kaufen billiger' nennt das teils "
+       "gekaufte Teil NICHT (es hat eine Bau-Zeile); im Plan ohne Teilung "
+       "steht es dort wie bisher",
+       (win._unscheduled_build_items(_p1441, {300}, lambda _t: _t == 300),
+        win._unscheduled_build_items(_roh1441, set(), lambda _t: _t == 300)),
+       ([], [(300, 100, "buy")]))
+    _tip1441 = (getattr(win, "_bd_detail_val_lbls", None) or {})[
+        "Material"].toolTip()
+    check("b1441 der Mouseover an 'Material' sagt, dass auch das Orderbuch "
+          f"entscheidet ({_tip1441[-150:]!r})",
+          "decided with the order book too" in _tip1441
+          or "entscheidet auch das Orderbuch" in _tip1441)
+    # EINFRIEREN: der Schnappschuss traegt den geteilten Plan unveraendert.
+    _vor_fz1441 = (round(float(_p1441.get("total_cost") or 0), 2),
+                   dict(_p1441.get("buy") or {}))
+    win._bd_frozen = {"ts": 1.0, "qty": 10, "plan_snapshot":
+                      win._plan_snapshot_pack(_p1441)}
+    win._bd_frozen_plan_cache = None
+    win._bd_ladder_result = None
+    win._bd_full_rebuild(); _app.processEvents()
+    _fz1441 = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+    eq("b1441 eingefroren (Buecher weg): derselbe geteilte Plan - Kosten, "
+       "Einkauf, Runs und der Merker mit Zahl-Schluessel",
+       ((round(float(_fz1441.get("total_cost") or 0), 2),
+         dict(_fz1441.get("buy") or {})),
+        (_fz1441.get("build_runs") or {}).get(300),
+        _fz1441.get("teil_kauf")),
+       (_vor_fz1441, 7, {300: 30.0}))
+    # GEGENFALL: dasselbe Fenster mit TIEFEM Buch -> gewoehnlicher Kauf.
+    win._bd_frozen = None
+    win._bd_frozen_plan_cache = None
+    win._bd_plan_cache = None
+    win._bd_teilkauf_cache = None
+    win._bd_ladder_result = {"qty": 10, "_orderbooks": {
+        300: [(150.0, 10 ** 6)], 200: [(100.0, 10 ** 7)]},
+        "mat_cost_ladder": 0.0, "short_materials": []}
+    win._bd_full_rebuild(); _app.processEvents()
+    _g1441 = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+    eq("b1441 Gegenfall: genug Tiefe am besten Preis -> alle 100 Teile "
+       "gekauft, nichts gebaut, kein Merker",
+       ((_g1441.get("buy") or {}).get(300),
+        (_g1441.get("build_runs") or {}).get(300), "teil_kauf" in _g1441,
+        getattr(win, "_bd_plan_teilkauf", None)),
+       (100.0, None, False, {}))
+except Exception as _e1441:                              # pragma: no cover
+    import traceback as _tb1441
+    _fail.append(f"b1441 Teil-Kauf: {type(_e1441).__name__}: {_e1441} "
+                 f"{_tb1441.format_exc()[-300:]}")
+finally:
+    config.save_settings = _alt_save1441
+    win._run = _alt_run1441
+    win._bd_ladder_result = None
+    win._bd_teilkauf_cache = None
+    win._bd_recipes = _alt_rez1441
+    win._bd_pricemap = _alt_pm1441
+    if _alt_echt1441 == "<weg>":
+        win.__dict__.pop("_bd_echter_bestand", None)
+    else:
+        win._bd_echter_bestand = _alt_echt1441
+    if _alt_fz1441 == "<weg>":
+        win.__dict__.pop("_bd_frozen", None)
+    else:
+        win._bd_frozen = _alt_fz1441
+    win._bd_frozen_plan_cache = None
+    for _k, _v in _alt_set1441.items():
+        if _v is None:
+            win.settings.pop(_k, None)
+        else:
+            win.settings[_k] = _v
+    try:
+        if _dlg1441 is not None:
+            _dlg1441.close()
+            _app.processEvents()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- (b1444)
+# DIE PILLE "Sell | Buy" SCHALTET DIE EINKAUFSART - DER GANZE PLAN RECHNET
+# DAFUER (emm1444, Nutzer 14.12.2026: "ich haette es gerne so dass man
+# switschen kann und die richtigen Preise und die richtige rechnung sieht
+# jeweils" / "Dann kann man ab dann wirklich entscheiden will ich direkt
+# kaufen oder selber order erstellen"). Rezept wie b1441; das Teil kostet
+# am Markt 250 (Bau 200 -> im Sofortkauf GEBAUT), per Buy-Order rund 150
+# (-> im Buy-Modus GEKAUFT).
+_alt_set1444 = {k: win.settings.get(k) for k in
+                ("bau_transport_rate", "bau_freight_in_decision",
+                 "bau_reprocess_on", "bau_buy_surplus")}
+_alt_save1444 = config.save_settings
+_alt_fz1444 = win.__dict__.get("_bd_frozen", "<weg>")
+_alt_rez1444 = win._bd_recipes
+_alt_pm1444 = win._bd_pricemap
+_alt_run1444 = win._run
+_alt_snap1444 = win.__dict__.get("_bau_plan_snapshot", "<weg>")
+config.save_settings = lambda s: None
+_dlg1444 = None
+try:
+    _PR1444 = {100: 50000.0, 200: 100.0, 300: 250.0}
+    win.settings["bau_transport_rate"] = 0.0
+    win.settings["bau_freight_in_decision"] = False
+    win.settings["bau_reprocess_on"] = False
+    win._bd_pricemap = dict(_PR1444)
+    win._bd_recipes = _Rez1441()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    win._bd_frozen = None
+    win._bd_teilkauf_cache = None
+    win._run = lambda _w, _d, fail_cb=None, **_k: None
+    win._bau_plan_snapshot = lambda hub=None: [
+        {"type_id": 300, "buy_max": 150.0, "sell_min": 250.0}]
+    _plan1444 = I.production_plan(100, 10, _PR1444.get, _Rez1441(),
+                                  dict(win._bd_opts))
+    _tree1444 = I.build_tree(100, _PR1444.get, _Rez1441(), dict(win._bd_opts))
+    _res1444 = {"tree": _tree1444, "names": {100: "Testship", 200: "Testmat",
+                                             300: "Teil1444"},
+                "sell": 50000.0, "sell_is_contract": False, "plan": _plan1444}
+    # DUENNES Buch fuer das Teil: im Buy-Modus darf es KEINEN Teil-Kauf
+    # ausloesen (eigene Buy-Orders haben keine Markttiefe).
+    win._bd_ladder_result = {"qty": 10, "_orderbooks": {
+        300: [(250.0, 10), (900.0, 1000)], 200: [(100.0, 10 ** 7)]},
+        "mat_cost_ladder": 0.0, "short_materials": []}
+    _sbd_frisch(100, "Testship", _res1444)
+    _dlg1444 = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+    _btn1444 = getattr(win, "_bd_buy_btns", None) or (None, None)
+
+    def _lage1444():
+        _p = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+        return ((_p.get("decision") or {}).get(300),
+                (_p.get("build_runs") or {}).get(300),
+                (_p.get("buy") or {}).get(300),
+                (_p.get("buy") or {}).get(200),
+                "teil_kauf" in _p)
+    _sell1444 = _lage1444()
+    # Nur zur Auskunft im Fehlertext: wie der Plan OHNE Tiefe entschied und
+    # was der Job kostet (im Testfenster traegt der Bau Job-Kosten; ob das
+    # Teil am Flachpreis oder erst ueber die Tiefe gebaut wird, ist hier
+    # nicht die Zusage).
+    _roh1444 = (getattr(win, "_bd_plan_cache", None) or (None, None))[1] or {}
+    _info1444 = ((_roh1444.get("decision") or {}).get(300),
+                 (_roh1444.get("job_cost_items") or {}).get(300),
+                 ((getattr(win, "_bd_plan_ref", None) or {}).get("plan")
+                  or {}).get("teil_kauf"))
+    check("b1444 Sofortkauf, in sich stimmig: der Plan traegt den Merker "
+          "'ueber die Tiefe entschieden' genau dann, wenn er OHNE Tiefe "
+          f"gekauft haette (ohne Tiefe: {_info1444}, Merker: {_sell1444[4]})",
+          _sell1444[4] == (_info1444[0] == "buy"))
+    _btn1444[1].click(); _app.processEvents()
+    _buy1444 = _lage1444()
+    _in1444 = dict(getattr(win, "_bd_bo_info", None) or {})
+    _brk1444 = float(win._fees_for_hub(win.settings,
+                                       win.settings.get("fees_char_id"),
+                                       getattr(win, "_bd_buy_hub_a", None)
+                                       or "jita")[1])
+    _bo1444 = float(win._overbid_price(150.0)) * (1 + _brk1444)
+    eq("b1444 Sell: das Teil wird gebaut (10 Runs, 200 Testmat, kein Kauf). "
+       "Buy gedrueckt: der Plan KAUFT die 100 Teile (per Buy-Order "
+       "guenstiger als der Bau), keine Runs, kein Testmat - und trotz "
+       f"duennem Sell-Buch kein Teil-Kauf (ohne Tiefe: {_info1444})",
+       (_sell1444[:4], _buy1444),
+       (("build", 10, None, 200.0), ("buy", None, 100.0, None, False)))
+    check(f"b1444 die Buy-Karten bewerten GENAU diese Liste mit derselben "
+          f"Regel: 100 x (Order + Tick) x (1 + Broker) = {100 * _bo1444:.2f} "
+          f"(ist {_in1444.get('mat')}); der PLAN bucht dieselbe Zahl "
+          f"(emm1445) und der Preisstand steht im Fingerabdruck",
+          abs(float(_in1444.get("mat") or 0) - 100 * _bo1444) < 0.01
+          and _in1444.get("mit_order") == [300]
+          and abs(float(((getattr(win, "_bd_plan_ref", None) or {})
+                         .get("plan") or {}).get("mat_cost") or 0)
+                  - 100 * _bo1444) < 0.01
+          and bool((getattr(win, "_bd_opts", None) or {}).get("_bo_fp"))
+          and ((getattr(win, "_bd_plan_ref", None) or {}).get("plan")
+               or {}).get("tiefe") is None)
+    # (b1446) DRITTE DURCHSICHT: neben rebuild() rechnet im Buy-Modus alles
+    # mit DERSELBEN Preisfunktion, und die Sell-Orderbuecher gelten nicht.
+    _kar1446 = getattr(win, "_bd_buy_karten", None) or ()
+    eq("b1446 Buy-Modus: die Roh-Preisfunktion der Einkaufsart liefert den "
+       "Buy-Order-Preis des Teils (fuer Decryptor-Rangliste, Datacores, "
+       "Gutschrift), `_bd_ladder_ctx` liefert trotz geladener Buecher "
+       "nichts, und die drei Karten heissen '... buy orders'",
+       (abs(float(win._bd_kauf_pfn()(300) or 0) - _bo1444) < 0.01,
+        win._bd_kauf_pfn()(200), win._bd_ladder_ctx(10),
+        all(("buy orders" in _k.cap_lbl.text()
+             or "Buy-Orders" in _k.cap_lbl.text()) for _k in _kar1446)),
+       (True, 100.0, None, True))
+    # (b1446, nachgeschaerft - die Rotprobe meldete BLIND) BUY-MODUS OHNE
+    # AUSKUNFT (der Plan kauft nichts / die Auskunft scheitert): die Karten
+    # heissen trotzdem "... buy orders" - der Titel haengt am MODUS.
+    _alt_bam1446 = win._bd_buy_ansicht_material
+    try:
+        win._bd_buy_ansicht_material = lambda _p: None
+        win._bd_full_rebuild(); _app.processEvents()
+        _ohne1446 = (getattr(win, "_bd_bo_info", "x"),
+                     getattr(win, "_bd_buy_ansicht", None),
+                     all(("buy orders" in _k.cap_lbl.text()
+                          or "Buy-Orders" in _k.cap_lbl.text())
+                         for _k in _kar1446))
+    finally:
+        win._bd_buy_ansicht_material = _alt_bam1446
+        win._bd_full_rebuild(); _app.processEvents()
+    eq("b1446 Buy-Modus ohne Auskunft: kein Auskunfts-Stand, aber die Pille "
+       "steht auf Buy und die Karten heissen '... buy orders'",
+       _ohne1446, (None, True, True))
+    # IM BUY-MODUS EINFRIEREN: die Buy-Zahlen gehoeren zum Schnappschuss.
+    _p_b1444 = (getattr(win, "_bd_plan_ref", None) or {}).get("plan") or {}
+    win._bd_frozen = {"ts": 1.0, "qty": 10,
+                      "plan_snapshot": win._plan_snapshot_pack(_p_b1444),
+                      "buy_modus": {_k: _v for _k, _v in _in1444.items()
+                                    if _k not in ("total_sell", "total",
+                                                  "mat")}}
+    win._bd_frozen_plan_cache = None
+    win._bd_buy_ansicht = False              # wie nach einem Neu-Oeffnen
+    win._bd_full_rebuild(); _app.processEvents()
+    _fz_in1444 = dict(getattr(win, "_bd_bo_info", None) or {})
+    eq("b1444 eingefroren im Buy-Modus (auch nach dem Neu-Oeffnen): die "
+       "Karten zeigen die Buy-Zahlen vom Einfrieren, die Pille steht auf "
+       "Buy und ist gesperrt, der Plan kauft weiter die 100 Teile",
+       (getattr(win, "_bd_buy_ansicht", None),
+        round(float(_fz_in1444.get("total") or 0), 2),
+        _btn1444[1].isChecked(), _btn1444[1].isEnabled(),
+        _btn1444[0].isEnabled(), _lage1444()[:3]),
+       (True, round(float(_in1444.get("total") or 0), 2), True, False, False,
+        ("buy", None, 100.0)))
+    # (b1446) EINGEFROREN MIT LEEREM MERKER (der Plan kaufte beim Einfrieren
+    # nichts -> keine Auskunft): der Modus bleibt trotzdem Buy.
+    win._bd_frozen = dict(win._bd_frozen, buy_modus={})
+    win._bd_frozen_plan_cache = None
+    win._bd_buy_ansicht = False
+    win._bd_full_rebuild(); _app.processEvents()
+    _leer1446 = (getattr(win, "_bd_buy_ansicht", None),
+                 all(("buy orders" in _k.cap_lbl.text()
+                      or "Buy-Orders" in _k.cap_lbl.text())
+                     for _k in _kar1446))
+    # ZUSAMMENLEGEN: alle Buy -> Buy; gemischt -> kein Modus.
+    _qB1446 = {"frozen": dict(win._bd_frozen)}
+    _qS1446 = {"frozen": {_k: _v for _k, _v in win._bd_frozen.items()
+                          if _k != "buy_modus"}}
+    _mgB1446 = win._merge_frozen([_qB1446, _qB1446]) or {}
+    _mgM1446 = win._merge_frozen([_qB1446, _qS1446]) or {}
+    # AUFGETAUT: die Einkaufsart bleibt Buy, der Plan rechnet weiter so.
+    win._bd_frozen = None
+    win._bd_frozen_plan_cache = None
+    win._bd_plan_cache = None
+    win._bd_full_rebuild(); _app.processEvents()
+    eq("b1446 ein mit leerem Merker eingefrorener Buy-Plan bleibt Buy (Pille "
+       "und Titel); zusammengelegt: alle Buy -> Buy, gemischt -> kein "
+       "Modus; AUFGETAUT rechnet der Plan weiter im Buy-Modus (kauft die "
+       "100 Teile)",
+       (_leer1446, isinstance(_mgB1446.get("buy_modus"), dict),
+        _mgM1446.get("buy_modus"), getattr(win, "_bd_buy_ansicht", None),
+        _lage1444()[:3], getattr(win, "_bd_buy_modus_aktiv", None)),
+       ((True, True), True, None, True, ("buy", None, 100.0), True))
+    # ZURUECK AUF SELL: der Plan baut wieder.
+    _btn1444[0].click(); _app.processEvents()
+    # (b1445) UNREALISTISCH TIEFE ORDER + KAUF-HUBS + GESPEICHERTER MODUS
+    _wn1445 = (getattr(win, "_bd_bo_info", None) or {})
+    # aufgetaut ist die Pille noch auf Buy: eine Order weit unter dem
+    # Sell-Preis wird im Mouseover GENANNT.
+    win._bd_frozen = None
+    win._bd_frozen_plan_cache = None
+    win._bd_plan_cache = None
+    win._bau_plan_snapshot = lambda hub=None: [
+        {"type_id": 300, "buy_max": 20.0, "sell_min": 250.0}]
+    win._bd_buy_ansicht = True               # (die Zeilen davor: Sell)
+    win._bd_full_rebuild(); _app.processEvents()
+    _tipw1445 = _btn1444[1].toolTip()
+    _weit1445 = [int(_x[0]) for _x in
+                 ((getattr(win, "_bd_bo_info", None) or {}).get("weit") or [])]
+    check("b1445 eine Buy-Order weit unter dem Sell-Preis (20 gegen 250) "
+          "wird im Mouseover der Pille genannt, mit dem Namen des Items "
+          f"({_weit1445}, {_tipw1445[-120:]!r})",
+          _weit1445 == [300] and "Teil1444" in _tipw1445)
+    win._bau_plan_snapshot = lambda hub=None: [
+        {"type_id": 300, "buy_max": 150.0, "sell_min": 250.0}]
+    # KAUF-HUBS: die Pille faellt auf Sell und ist gesperrt.
+    _alt_locs1445 = win._bd_buy_hub_locs
+    _alt_books1445 = win._bd_multihub_books
+    try:
+        # Nur die FRAGE "sind Kauf-Hubs aktiv?" wird bejaht (der erste
+        # Aufruf im Neuaufbau); die Multi-Hub-Rechnung selbst bleibt aus -
+        # sie hat ihre eigenen Pruefungen.
+        _ruf1445 = [0]
+
+        def _books1445(alle=False):
+            _ruf1445[0] += 1
+            return {"jita": {}} if _ruf1445[0] == 1 else {}
+        win._bd_buy_hub_locs = lambda: [("jita", 60003760)]
+        win._bd_multihub_books = _books1445
+        win._bd_plan_cache = None
+        win._bd_full_rebuild(); _app.processEvents()
+        _mh1445 = (getattr(win, "_bd_buy_ansicht", None),
+                   _btn1444[1].isEnabled(),
+                   "_bo_fp" in (win._bd_opts or {}))
+    finally:
+        win._bd_buy_hub_locs = _alt_locs1445
+        win._bd_multihub_books = _alt_books1445
+    eq("b1445 mit zusaetzlichen Kauf-Hubs gibt es den Buy-Modus nicht: die "
+       "Pille faellt auf Sell, ist gesperrt, der Plan rechnet ohne "
+       "Buy-Order-Preise",
+       _mh1445, (False, False, False))
+    win._bd_plan_cache = None
+    win._bd_buy_ansicht = False
+    win._bd_full_rebuild(); _app.processEvents()
+    eq("b1444 aufgetaut und zurueck auf Sell: das Teil wird wieder gebaut, "
+       "die Entscheidungs-Preise sind aus den Optionen verschwunden",
+       (_lage1444()[:4], "_bo_fp" in (win._bd_opts or {}),
+        getattr(win, "_bd_bo_info", "x"),
+        win._bd_kauf_pfn()(300), getattr(win, "_bd_buy_modus_aktiv", None)),
+       (("build", 10, None, 200.0), False, None, 250.0, False))
+    from eve_trader.ui import theme as _th1444
+    _css1444 = (_btn1444[0].styleSheet(), _btn1444[1].styleSheet())
+    check("b1444 die Pille ist amber: die aktive Seite als amberne Flaeche, "
+          "die andere amber umrandet (Nutzer: 'mach die Symbole "
+          f"erkenntlicher amber') ({_css1444[0][:60]!r})",
+          f"background:{_th1444.AMBER}" in _css1444[0]
+          and f"border:1px solid {_th1444.AMBER}" in _css1444[1]
+          and "background:transparent" in _css1444[1])
+except Exception as _e1444:                              # pragma: no cover
+    import traceback as _tb1444
+    _fail.append(f"b1444 Buy-Modus: {type(_e1444).__name__}: {_e1444} "
+                 f"{_tb1444.format_exc()[-300:]}")
+finally:
+    config.save_settings = _alt_save1444
+    win._run = _alt_run1444
+    win._bd_ladder_result = None
+    win._bd_teilkauf_cache = None
+    win._bd_buy_ansicht = False
+    win._bd_recipes = _alt_rez1444
+    win._bd_pricemap = _alt_pm1444
+    if _alt_snap1444 == "<weg>":
+        win.__dict__.pop("_bau_plan_snapshot", None)
+    else:
+        win._bau_plan_snapshot = _alt_snap1444
+    if _alt_fz1444 == "<weg>":
+        win.__dict__.pop("_bd_frozen", None)
+    else:
+        win._bd_frozen = _alt_fz1444
+    win._bd_frozen_plan_cache = None
+    for _k, _v in _alt_set1444.items():
+        if _v is None:
+            win.settings.pop(_k, None)
+        else:
+            win.settings[_k] = _v
+    try:
+        if _dlg1444 is not None:
+            _dlg1444.close()
+            _app.processEvents()
+    except Exception:
+        pass
+
 
 # ---------------------------------------------------------------- (b80)
 # PREISVERLAUF: VERVOLLSTAENDIGUNG UEBER ALLE NAMEN + START MIT GRAPH
@@ -13983,7 +16574,7 @@ try:
         win._bd_frozen = _fz_alt144
     _z144["sperren"]()
     _nach144 = {k: _z144[k].isEnabled() for k in _felder144}
-    check(f"b144 Buendel eingefroren: Menge/ME/TE/Own BPC/Runs gesperrt ({_gesperrt144})",
+    check(f"b144 Buendel eingefroren: Menge/ME/TE/Own T2 BPC/Runs gesperrt ({_gesperrt144})",
           _z144 is not None and not any(_gesperrt144.values()))
     # Das rote X bleibt frei (emm333): Entfernen fragt selbst, Runs bleiben.
     check("b144 ... das rote X bleibt im eingefrorenen Buendel bedienbar",
@@ -14450,8 +17041,10 @@ try:
                     _reihe115 = _l; _kopf_i115 = _i
                 _w = _it115.widget()
                 if _w is not None and _name_i115 is None and any(
+                        # datiert 16.12.2026 (emm1461): der Name ist fett
+                        # statt cyan - cyan ist jetzt der Titel der Karte.
                         isinstance(_c, QLabel) and "Blueprint" in _c.text()
-                        and _c.styleSheet().find(_th115.CYAN) >= 0
+                        and _c.text().startswith("<b>")
                         for _c in _w.findChildren(QLabel)):
                     _name_i115 = _i
         check("b115 ... links in einer eigenen Zeile (Stretch rechts vom Knopf)",
@@ -14477,15 +17070,124 @@ try:
           and all(_k and _k.get("pfeil") is not None and _k.get("body") is not None
                   and _k.get("kurz") is not None for _k in _ik116.values()))
     _zu_alt116 = list(win.settings.get("bau_inv_zu") or [])
+    _auf_alt1487 = list(win.settings.get("bau_inv_auf") or [])
     try:
         if _k116 is not None:
-            check("b116 Standard: Karte OFFEN, Pfeil gedrueckt, nichts in bau_inv_zu",
+            # datiert 18.12.2026 (emm1487) - SICHTBAR UMGEDREHT: bis dahin
+            # "Standard: Karte OFFEN". Nutzer: "standardmaessig bitte alle
+            # invention Karten zugeklappt machen ab mehr als 1 Invention
+            # karte" - dieses Buendel hat zwei, also starten beide ZU, und
+            # die Vorgabe steht in KEINER der beiden Merklisten.
+            _ab1487 = getattr(win, "_bd_inv_klapp_alle_btn", None)
+            check("b1487 Standard bei zwei Invention-Karten: beide ZU, der "
+                  "Pfeil nicht gedrueckt, nichts gemerkt - und oben links "
+                  "steht der Knopf 'Expand'",
+                  len(_ik116) == 2
+                  and all(_k["body"].isHidden() and not _k["pfeil"].isChecked()
+                          for _k in _ik116.values())
+                  and not any(_b in [int(x) for x in
+                                     (win.settings.get(_s1487) or [])]
+                              for _b in (_BPA85, _BPB85)
+                              for _s1487 in ("bau_inv_zu", "bau_inv_auf"))
+                  and _ab1487 is not None
+                  and _ab1487.text() in ("Expand", "Ausklappen")
+                  and win._bd_inv_top.layout().indexOf(_ab1487) == 0)
+            # EIN KLICK: alle auf, noch einer: alle zu.
+            _ab1487.click(); _app.processEvents()
+            _auf1487 = (all(not _k["body"].isHidden() and _k["pfeil"].isChecked()
+                            for _k in _ik116.values()),
+                        _ab1487.text() in ("Collapse", "Einklappen"),
+                        sorted(int(x) for x in win.settings.get("bau_inv_auf") or []
+                               if int(x) in (_BPA85, _BPB85)))
+            _ab1487.click(); _app.processEvents()
+            _zu1487 = (all(_k["body"].isHidden() for _k in _ik116.values()),
+                       _ab1487.text() in ("Expand", "Ausklappen"),
+                       sorted(int(x) for x in win.settings.get("bau_inv_zu") or []
+                              if int(x) in (_BPA85, _BPB85)))
+            eq("b1487 der Knopf klappt ALLE auf (und heisst dann 'Collapse'), "
+               "der naechste Klick alle zu - beides gemerkt",
+               (_auf1487, _zu1487),
+               ((True, True, sorted((_BPA85, _BPB85))),
+                (True, True, sorted((_BPA85, _BPB85)))))
+            # Eine einzelne Karte von Hand auf: der Knopf bleibt 'Expand'
+            # (nicht alle offen); die zweite auch auf -> 'Collapse'.
+            _k116["pfeil"].click(); _app.processEvents()
+            _t1487a = _ab1487.text()
+            _ik116[_BPB85]["pfeil"].click(); _app.processEvents()
+            check("b1487 der Knopf folgt den einzelnen Pfeilen: eine von zwei "
+                  f"offen -> 'Expand' ({_t1487a!r}), beide offen -> 'Collapse' "
+                  f"({_ab1487.text()!r})",
+                  _t1487a in ("Expand", "Ausklappen")
+                  and _ab1487.text() in ("Collapse", "Einklappen"))
+            check("b116 Karte offen: Pfeil gedrueckt, Rumpf sichtbar, nicht in bau_inv_zu",
                   _k116["pfeil"].isChecked()
                   and not _k116["body"].isHidden()
                   and _BPA85 not in [int(x) for x in (win.settings.get("bau_inv_zu") or [])])
             _kz116 = _k116["kurz"].text()
-            check("b116 Kurzfassung in der Kopfzeile: Versuche und Invention-Kosten",
-                  ("attempts" in _kz116 or "Versuche" in _kz116) and "ISK" in _kz116)
+            # datiert 18.12.2026 (emm1490) - SICHTBAR UMGEDREHT: bis dahin
+            # "Kurzfassung in der Kopfzeile: Versuche und Invention-Kosten".
+            # Nutzer am Bild: "die ISK anzeige im zugeklappten invention
+            # Fenster finde ich unnoetig, weg damit. Die erfolgschance auch
+            # ... attempts auch". Beides steht jetzt nur noch im Tooltip.
+            _tt1490 = _k116["kurz"].toolTip()
+            check(f"b116 Kurzfassung in der Kopfzeile: was herauskommt und der "
+                  f"Decryptor - OHNE Versuche, Chance und ISK ({_kz116[-90:]!r}); "
+                  "die drei stehen im Tooltip",
+                  bool((_k116.get("teile") or {}).get("t2"))
+                  and str(_k116["teile"]["t2"]) in _kz116
+                  and not any(_x in _kz116 for _x in
+                              ("attempts", "Versuche", "ISK", "chance", "Chance"))
+                  and ("attempts" in _tt1490 or "Versuche" in _tt1490)
+                  and "ISK" in _tt1490
+                  and ("chance" in _tt1490 or "Chance" in _tt1490))
+            check("b1490 die gelbe Summenzeile unter den Karten wird nicht mehr "
+                  "gezeigt (sie bleibt gefuellt - Details, Materials und Run "
+                  "planner nennen dieselben Zahlen)",
+                  win._bd_inv_total_box.isHidden()
+                  and len(win._bd_inv_total_box.text()) > 20)
+            # (b1488) DAZU VIER ANGABEN (emm1488, Nutzer 18.12.2026: "Ja,
+            # alle vier"): was herauskommt, Erfolgschance, Dauer bis die
+            # T2-Kopien da sind, Warnzeichen wenn etwas fehlt.
+            from PySide6.QtWidgets import QSizePolicy as _QSP1488
+            _te1488 = dict(_k116.get("teile") or {})
+            _sw1488 = (getattr(win, "_bd_inv_split_w", None) or {}).get(_BPA85) or {}
+            _da1488 = float(_sw1488.get("dauer_s") or 0)
+            _dw1488 = ("T2 copies in", "T2-Kopien in")
+            # datiert 18.12.2026 (emm1490): die Erfolgschance steht nicht
+            # mehr in der Zeile, sondern im Tooltip.
+            check(f"b1488 Kopfzeile der Invention-Karte nennt, was herauskommt "
+                  f"({_te1488.get('t2')!r}), die Erfolgschance steht im "
+                  f"Tooltip; die Dauer steht nur da, wenn es eine gibt (hier "
+                  f"{_da1488:.0f} s - dieses Rezept kennt keine Zeiten): "
+                  f"{_kz116[-140:]!r}",
+                  bool(_te1488.get("t2")) and str(_te1488["t2"]) in _kz116
+                  and _te1488.get("prob") is not None
+                  and f"{float(_te1488['prob']) * 100:.1f}" in _k116["kurz"].toolTip()
+                  and "dauer_s" in _sw1488
+                  and any(_x in _kz116 for _x in _dw1488) == (_da1488 > 0))
+            # MIT DAUER: die Aufteilung merkt sie (`dauer_s`), die Kopfzeile
+            # zeigt sie. Hier von Hand gesetzt, weil das Rezept keine Zeiten
+            # hat - geprueft wird die Anzeige, nicht die Rechnung.
+            _sw1488["dauer_s"] = 123456.0
+            win._inv_kurz_zeigen(_BPA85)
+            _kd1488 = _k116["kurz"].text()
+            check(f"b1488 ... mit Dauer steht 'T2 copies in' samt der Zeit da "
+                  f"({_kd1488[-110:]!r})",
+                  any(_x in _kd1488 for _x in _dw1488)
+                  and win._fmt_dur(123456.0) in _kd1488
+                  and win._fmt_dur(123456.0) in _k116["kurz"].toolTip())
+            _sw1488["dauer_s"] = _da1488
+            win._inv_kurz_zeigen(_BPA85)
+            check("b1488 das Warnzeichen steht genau dann davor, wenn etwas "
+                  "fehlt, und der Grund steht im Tooltip",
+                  ("\u26a0" in _kz116) == bool(_te1488.get("warn"))
+                  and all(str(_w) in _k116["kurz"].toolTip()
+                          for _w in (_te1488.get("warn") or []))
+                  and len(_k116["kurz"].toolTip()) > 40)
+            check("b1488 die lange Kurzfassung darf schrumpfen - sie zieht die "
+                  "Karte nicht breiter als das Fenster",
+                  _k116["kurz"].sizePolicy().horizontalPolicy()
+                  == _QSP1488.Ignored and _k116["kurz"].minimumWidth() == 0)
             # DATACORES UND SKILL-BONUS IN EINER ZEILE: das Skill-Label ist
             # kurz (kein Band mehr), der lange Text steckt im Tooltip, und es
             # liegt in einer Zeile (QHBoxLayout) mit Stretch.
@@ -14527,6 +17229,7 @@ try:
                   and _BPA85 not in [int(x) for x in (win.settings.get("bau_inv_zu") or [])])
     finally:
         win.settings["bau_inv_zu"] = _zu_alt116
+        win.settings["bau_inv_auf"] = _auf_alt1487
         config.save_settings(win.settings)
     # ------------------------------------------------------------ (b117)
     # INVENTION-KARTE NEU (Nutzer 26.09.2026): (1) "Buy datacores/decryptors"
@@ -14684,6 +17387,303 @@ try:
             win._inv_slots.setValue(_slots_alt117)
             win._bd_inv_split = _split_alt117
             _app.processEvents()
+    # ------------------------------------------------------------ (b1453)
+    # INVENTION AUS EIGENEN T1-KOPIEN (emm1453, Discord-Meldung 15.12.2026):
+    # besitzt der Nutzer vom T1-Original nur KOPIEN, plant das Fenster kein
+    # Kopieren, wenn ihre Runs reichen - und sagt mit Zahlen, wenn sie fehlen.
+    # Am offenen Buendel-Fenster, Karte A (`_BPA85`).
+    _alt_cache1453 = win.__dict__.get("_bd_owned_bp_cache", "<weg>")
+    _alt_fehl1453 = win.__dict__.get("_bd_bp_fehler", "<weg>")
+    try:
+        _inf1453 = dict((getattr(win, "_bd_invention_needs", None) or {})
+                        .get(_BPA85) or {})
+        _t1_1453 = int(_inf1453.get("t1") or 0)
+        _att1453 = int(_inf1453.get("attempts") or 0)
+        # (17.12.2026) KOPIERZEIT VORGEBEN: die Testrezepte kennen keine -
+        # "Kopierzeit 0" stimmte damit immer, und die Gegenprobe blieb BLIND.
+        _akt1453 = win._bd_recipes.activity_time
+        _akt1453[(_t1_1453, I.COPYING)] = 4800
+
+        def _stand1453(runs, kopien):
+            win._bd_owned_bp_cache = [
+                {"type_id": _t1_1453, "is_bpo": False, "runs": int(runs),
+                 "quantity": int(kopien), "item_id": 914530,
+                 "material_efficiency": 10, "time_efficiency": 20}]
+            win._bd_bp_fehler = None
+            win._bd_plan_cache = None
+            win._bd_full_rebuild(); _app.processEvents()
+            _i = dict((getattr(win, "_bd_invention_needs", None) or {})
+                      .get(_BPA85) or {})
+            _w = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+            _k = ((getattr(win, "_bd_inv_split_w", None) or {})
+                  .get(_BPA85) or {}).get("kopf")
+            return (_i.get("t1_kopie") or {}, int(_i.get("copy_secs") or 0),
+                    (win._bd_opts or {}).get("inv_t1_kopien") or {},
+                    (_w.text() if _w is not None else ""),
+                    (_k.text() if _k is not None else ""))
+
+        _q_g1453, _cs_g1453, _o_g1453, _w_g1453, _k_g1453 = _stand1453(
+            _att1453 + 500, 2)
+        check(f"b1453 nur T1-Kopien mit genug Runs: die Karte plant KEIN "
+              f"Kopieren (Kopierzeit 0, Anleitung nennt die eigenen Kopien), "
+              f"der gruene Hinweis sagt es, und die Rechnung bekommt die Runs "
+              f"({_att1453} Versuche, {_q_g1453}, {_w_g1453[:50]!r})",
+              _t1_1453 > 0 and _att1453 > 0
+              and _q_g1453.get("reicht") is True
+              and int(_q_g1453.get("kopien") or 0) == 2
+              and _cs_g1453 == 0
+              and _o_g1453.get(_BPA85) == 2 * (_att1453 + 500)
+              and ("No copying needed" in _w_g1453
+                   or "Kein Kopieren" in _w_g1453)
+              and ("T1 copies" in _k_g1453 or "T1-Kopien" in _k_g1453))
+        _q_f1453, _cs_f1453, _o_f1453, _w_f1453, _k_f1453 = _stand1453(1, 1)
+        # UMGEDREHT 15.12.2026 (emm1459, Nutzer: "only with the T1 original
+        # steht beim Kopieren ... verwirrend falsch oder am falschen Ort"):
+        # bis emm1458 blieb hier die Kopieranleitung stehen. Wer nur Kopien
+        # besitzt, kann nicht kopieren - die Anleitung faellt weg, die Karte
+        # sagt, fuer wie viele Versuche die Kopien reichen.
+        def _science1459():
+            _t = getattr(win, "_sched_tree_ref", None)
+            _aus = []
+            try:
+                win._science_block_auffrischen(); _app.processEvents()
+                for _i in range(_t.topLevelItemCount() if _t is not None else 0):
+                    _aus.append(str(_t.topLevelItem(_i).data(
+                        0, Qt.UserRole + 6) or ""))
+            except RuntimeError:
+                pass
+            # WER WIRD KOPIERT? Die Stufe "Copying" allein sagt es nicht -
+            # im Buendel kopiert die ANDERE Karte weiter. `kopie` der
+            # Forschungs-Eingabe ist die echte Auftragsliste des Run
+            # planners ([Blaupause, T1, Sekunden]).
+            _kp = [int(_x[0]) for _x in ((getattr(
+                win, "_bd_forschung_eingabe", None) or {}).get("kopie") or [])]
+            return ([_x for _x in _aus
+                     if _x in ("stufe|copying", "stufe|invention")], _kp)
+        _st_f1453 = _science1459()
+        check(f"b1453 nur eine T1-Kopie mit 1 Run: es FEHLEN Runs - mit Zahl "
+              f"in der Karte ({_q_f1453}, {_w_f1453[:60]!r}); KEINE "
+              f"Kopieranleitung und keine Kopierzeit (aus einer Kopie laesst "
+              f"sich nicht kopieren), die Anleitung nennt die Reichweite "
+              f"({_k_f1453[-90:]!r}); der Run planner plant kein Kopieren "
+              f"({_st_f1453})",
+              _q_f1453.get("reicht") is False
+              and int(_q_f1453.get("luecke") or 0)
+              == int(_q_f1453.get("bedarf") or 0) - 1 > 0
+              and str(int(_q_f1453.get("luecke") or 0)) in _w_f1453
+              and ("missing" in _w_f1453 or "fehlen" in _w_f1453)
+              and "Job Runs" not in _k_f1453 and _cs_f1453 == 0
+              and ("T1 copies" in _k_f1453 or "T1-Kopien" in _k_f1453)
+              and ("Enough for" in _k_f1453 or "Reicht f" in _k_f1453)
+              and _BPA85 not in _st_f1453[1]
+              and "stufe|invention" in _st_f1453[0])
+        # GEGENFALL: mit dem ORIGINAL bleibt alles beim Kopieren - und die
+        # Karte sagt es in einem Satz (emm1459).
+        win._bd_owned_bp_cache = [
+            {"type_id": _t1_1453, "is_bpo": True, "runs": -1, "quantity": 1,
+             "item_id": 914531, "material_efficiency": 10,
+             "time_efficiency": 20}]
+        win._bd_bp_fehler = None
+        win._bd_plan_cache = None
+        win._bd_full_rebuild(); _app.processEvents()
+        _i_o1459 = dict((getattr(win, "_bd_invention_needs", None) or {})
+                        .get(_BPA85) or {})
+        _w_o1459 = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+        _k_o1459 = ((getattr(win, "_bd_inv_split_w", None) or {})
+                    .get(_BPA85) or {}).get("kopf")
+        _w_o1459 = _w_o1459.text() if _w_o1459 is not None else ""
+        _k_o1459 = _k_o1459.text() if _k_o1459 is not None else ""
+        _st_o1459 = _science1459()
+        check(f"b1459 Gegenfall T1-ORIGINAL im Besitz: keine Kopien-Quelle, "
+              f"die Kopieranleitung steht da, der Run planner plant das "
+              f"Kopieren ({_st_o1459}), und die Karte sagt es in einem Satz "
+              f"({_w_o1459[:60]!r}); das Kopieren kostet Zeit "
+              f"({_i_o1459.get('copy_secs')} s)",
+              not _i_o1459.get("t1_kopie")
+              and int(_i_o1459.get("copy_secs") or 0) > 0
+              and "Job Runs" in _k_o1459
+              and "stufe|copying" in _st_o1459[0]
+              and _BPA85 in _st_o1459[1]
+              and ("You own the T1 original" in _w_o1459
+                   or "Du besitzt das T1-Original" in _w_o1459))
+        # (b1455) EIN BEKANNTER DAUERZUSTAND (Corp ohne lesbaren Hangar,
+        # `_bd_bp_fehler_bekannt`) LAESST DIE KARTE NICHT VERSTUMMEN - ein
+        # ECHTER Fehlschlag schon. Gemessen im Schrittprotokoll des Nutzers:
+        # "state=unknown ... failed fetches=1 blueprints known=1203".
+        _alt_bek1455 = win.__dict__.get("_bd_bp_fehler_bekannt", "<weg>")
+        try:
+            def _mit1455(fehler, bekannt):
+                win._bd_owned_bp_cache = [
+                    {"type_id": _t1_1453, "is_bpo": False,
+                     "runs": _att1453 + 500, "quantity": 1, "item_id": 914550,
+                     "material_efficiency": 10, "time_efficiency": 20}]
+                win._bd_bp_fehler = list(fehler)
+                win._bd_bp_fehler_bekannt = list(bekannt)
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _i = dict((getattr(win, "_bd_invention_needs", None) or {})
+                          .get(_BPA85) or {})
+                _w = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+                return (bool((_i.get("t1_kopie") or {}).get("reicht")),
+                        (_w.text() if _w is not None else ""),
+                        _BPA85 in ((win._bd_opts or {}).get("inv_t1_kopien")
+                                   or {}))
+            _bek1455 = _mit1455(["Corp b1455"], ["Corp b1455"])
+            _echt1455 = _mit1455(["Char b1455"], [])
+            check(f"b1455 bekannter Dauerzustand: die Kopien-Quelle gilt und "
+                  f"die Karte sagt dazu, was sie nicht pruefen konnte "
+                  f"({_bek1455[1][-60:]!r}); ECHTER Fehlschlag: die Karte "
+                  f"schweigt und die Rechnung bekommt keine Kopien "
+                  f"({_echt1455})",
+                  _bek1455[0] is True and _bek1455[2] is True
+                  and ("Not checked" in _bek1455[1]
+                       or "Nicht gepr" in _bek1455[1])
+                  and _echt1455 == (False, "", False))
+            # (b1456) DIE T1-BLAUPAUSE LIEGT WOANDERS (emm1456): nicht "du
+            # besitzt sie nicht", sondern wo sie ist und was dort liegt.
+            _alt_woa1456 = win.__dict__.get("_bd_bp_woanders", "<weg>")
+            try:
+                win._bd_owned_bp_cache = [
+                    {"type_id": 999001, "is_bpo": True, "runs": -1,
+                     "quantity": 1, "item_id": 914560}]
+                win._bd_bp_fehler = []
+                win._bd_bp_fehler_bekannt = []
+                win._bd_bp_woanders = {_t1_1453: [
+                    {"type_id": _t1_1453, "is_bpo": False, "runs": 4,
+                     "quantity": 2, "item_id": 914561}]}
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _w1456 = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+                _mit1456 = _w1456.text() if _w1456 is not None else ""
+                win._bd_bp_woanders = {}
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _w1456 = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+                _ohne1456 = _w1456.text() if _w1456 is not None else ""
+            finally:
+                if _alt_woa1456 == "<weg>":
+                    win.__dict__.pop("_bd_bp_woanders", None)
+                else:
+                    win._bd_bp_woanders = _alt_woa1456
+            # (b1457) DER HAKEN "OWN T1 BPC" (emm1457): die eigene Angabe
+            # fuer Kopien, die der Plan nicht sieht. Ausgangslage: der Plan
+            # kennt KEINE Blaupause dieses T1 ("you do not own").
+            _alt_eig1457 = win.__dict__.get("_bd_t1_eigen", "<weg>")
+            try:
+                win._bd_owned_bp_cache = [
+                    {"type_id": 999001, "is_bpo": True, "runs": -1,
+                     "quantity": 1, "item_id": 914570}]
+                win._bd_bp_fehler = []
+                win._bd_bp_fehler_bekannt = []
+                win._bd_bp_woanders = {}
+                win._bd_t1_eigen = {}
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _wd1457 = (getattr(win, "_bd_inv_t1_eigen_w", None)
+                           or {}).get(_BPA85) or {}
+                _vor1457 = (_BPA85 in ((win._bd_opts or {})
+                                       .get("inv_t1_kopien") or {}),
+                            bool(((getattr(win, "_bd_invention_needs", None)
+                                   or {}).get(_BPA85) or {}).get("t1_kopie")))
+                # ueber die WIDGETS der Karte: Runs und Kopien eintragen, Haken
+                # setzen - der Neuaufbau folgt per Zeitgeber.
+                # (b1458) FRISCH ANGEHAKT OHNE EINTRAG: die Felder werden
+                # vorbelegt - der Plan sieht hier keine Kopie, also mit dem
+                # BEDARF; damit wirkt der Haken sofort (kein Kopieren).
+                _vorb1458 = None
+                if _wd1457:
+                    _wd1457["cb"].setChecked(True)
+                    _app.processEvents(); _app.processEvents()
+                    _iv1458 = dict((getattr(win, "_bd_invention_needs", None)
+                                    or {}).get(_BPA85) or {})
+                    _vorb1458 = (
+                        list((getattr(win, "_bd_t1_eigen", None) or {})
+                             .get(_BPA85) or []),
+                        (_iv1458.get("t1_kopie") or {}).get("reicht"),
+                        int((_iv1458.get("t1_kopie") or {}).get("bedarf") or 0))
+                    win._bd_t1_eigen = {}
+                    win._bd_plan_cache = None
+                    win._bd_full_rebuild(); _app.processEvents()
+                    _wd1457 = (getattr(win, "_bd_inv_t1_eigen_w", None)
+                               or {}).get(_BPA85) or {}
+                check(f"b1458 frisch angehakt ohne Eintrag: die Runs sind mit "
+                      f"dem Bedarf des Plans vorbelegt und der Haken wirkt "
+                      f"sofort ({_vorb1458})",
+                      bool(_vorb1458) and len(_vorb1458[0]) == 2
+                      and _vorb1458[0][0] == _vorb1458[2] > 1
+                      and _vorb1458[0][1] == 1 and _vorb1458[1] is True)
+                if _wd1457:
+                    _wd1457["runs"].setValue(_att1453 + 300)
+                    _wd1457["kopien"].setValue(3)
+                    _wd1457["cb"].setChecked(True)
+                _app.processEvents(); _app.processEvents()
+                _i1457 = dict((getattr(win, "_bd_invention_needs", None) or {})
+                              .get(_BPA85) or {})
+                _w1457 = (getattr(win, "_bd_inv_t1_warn", None) or {}).get(_BPA85)
+                _an1457 = (dict(getattr(win, "_bd_t1_eigen", None) or {}),
+                           (_i1457.get("t1_kopie") or {}).get("reicht"),
+                           int((_i1457.get("t1_kopie") or {}).get("kopien") or 0),
+                           int(_i1457.get("copy_secs") or 0),
+                           ((win._bd_opts or {}).get("inv_t1_kopien")
+                            or {}).get(_BPA85),
+                           (_w1457.text() if _w1457 is not None else ""))
+                # zu wenig Runs: mit Zahl, das Kopieren bleibt
+                win._bd_t1_eigen = {_BPA85: [1, 1]}
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _i1457 = dict((getattr(win, "_bd_invention_needs", None) or {})
+                              .get(_BPA85) or {})
+                _knapp1457 = ((_i1457.get("t1_kopie") or {}).get("reicht"),
+                              int((_i1457.get("t1_kopie") or {}).get("luecke") or 0))
+                # Haken weg: wieder wie vorher
+                win._bd_t1_eigen = {}
+                win._bd_plan_cache = None
+                win._bd_full_rebuild(); _app.processEvents()
+                _weg1457 = _BPA85 in ((win._bd_opts or {})
+                                      .get("inv_t1_kopien") or {})
+            finally:
+                if _alt_eig1457 == "<weg>":
+                    win.__dict__.pop("_bd_t1_eigen", None)
+                else:
+                    win._bd_t1_eigen = _alt_eig1457
+            check(f"b1457 'Own T1 BPC' ueber die Karte angehakt (Runs, 3 "
+                  f"Kopien): vorher nichts ({_vor1457}); danach gilt die "
+                  f"eigene Angabe - kein Kopieren, 3 Kopien, die Rechnung "
+                  f"bekommt die Runs ({_an1457[:5]}, {_an1457[5][:40]!r}); mit "
+                  f"1 Run fehlen Runs ({_knapp1457}); ohne Haken wieder "
+                  f"nichts ({_weg1457})",
+                  bool(_wd1457) and _vor1457 == (False, False)
+                  and _an1457[0] == {_BPA85: [_att1453 + 300, 3]}
+                  and _an1457[1] is True and _an1457[2] == 3
+                  and _an1457[3] == 0 and _an1457[4] == _att1453 + 300
+                  and ("No copying needed" in _an1457[5]
+                       or "Kein Kopieren" in _an1457[5])
+                  and _knapp1457[0] is False and _knapp1457[1] > 0
+                  and _weg1457 is False)
+            check(f"b1456 T1-Blaupause liegt woanders: die Karte nennt es mit "
+                  f"Zahlen (2 Kopien, 8 Runs: {_mit1456[:70]!r}); liegt sie "
+                  f"nirgends, bleibt 'you do not own' ({_ohne1456[:40]!r})",
+                  ("not at a linked build structure" in _mit1456
+                   or "nicht an einer verkn" in _mit1456)
+                  and "8" in _mit1456 and "2" in _mit1456
+                  and ("do not own this T1 blueprint" in _ohne1456
+                       or "besitzt diese T1-Blaupause nicht" in _ohne1456))
+        finally:
+            if _alt_bek1455 == "<weg>":
+                win.__dict__.pop("_bd_bp_fehler_bekannt", None)
+            else:
+                win._bd_bp_fehler_bekannt = _alt_bek1455
+    finally:
+        globals().get("_akt1453", {}).pop(
+            (globals().get("_t1_1453"), I.COPYING), None)
+        for _n1453, _v1453 in (("_bd_owned_bp_cache", _alt_cache1453),
+                               ("_bd_bp_fehler", _alt_fehl1453)):
+            if _v1453 == "<weg>":
+                win.__dict__.pop(_n1453, None)
+            else:
+                setattr(win, _n1453, _v1453)
+        win._bd_plan_cache = None
+        win._bd_full_rebuild(); _app.processEvents()
     # ------------------------------------------------------------ (b118)
     # (1) "BEST DECRYPTOR FOR ALL BLUEPRINTS" (Nutzer 26.09.2026): EIN Klick
     #     waehlt fuer jede Karte das, was ihr eigener Knopf waehlen wuerde, und
@@ -14806,11 +17806,11 @@ try:
        "den heutigen Kopien - Karte und Einkaufsliste sagen dasselbe",
        (_e1346.get("mod"), _e1346.get("eig"), _e1346.get("fehler")),
        (1.5, 7, None))
-    # (3) Own BPC in der Invention-Karte <-> Endprodukte-Karte.
+    # (3) Own T2 BPC in der Invention-Karte <-> Endprodukte-Karte.
     _own118 = (getattr(win, "_bd_inv_own", None) or {}).get(_A85)
     _z118 = (getattr(win, "_bd_multi_zeilen", None) or {}).get(_A85)
     _karteA118 = (getattr(win, "_bd_inv_karten", None) or {}).get(_BPA85)   # nach dem Neuaufbau
-    check("b118 Invention-Karte des Buendel-Endes hat 'Own BPC' + ME/TE",
+    check("b118 Invention-Karte des Buendel-Endes hat 'Own T2 BPC' + ME/TE",
           _own118 is not None and _z118 is not None
           and _karteA118 is not None
           and _karteA118["body"].isAncestorOf(_own118["cb"]))
@@ -14855,7 +17855,7 @@ try:
     # (1) WARNUNG OHNE DECRYPTOR (Nutzer 26.09.2026: "vielleicht irgendwo eine
     #     Warnung, wenn man noch keinen Decryptor gewaehlt hat oder noch keine
     #     eigene BPC ME/TE eingegeben"): Karte + Endprodukte-Karte, weg nach
-    #     eigener Wahl (auch "No decryptor" bewusst gewaehlt) und bei Own BPC.
+    #     eigener Wahl (auch "No decryptor" bewusst gewaehlt) und bei Own T2 BPC.
     # (2) BLUEPRINTS-REITER: erfundene T2-Kopie = "will be invented", amber,
     #     nicht rot; "Buy Missing Blueprints" kopiert nur Kaufbares.
     from eve_trader.config import KEIN_DECRYPTOR as _KD119
@@ -16139,14 +19139,14 @@ try:
         win._bd_decryptor_map[_BPB85] = _KD119
         win._bd_opts.setdefault("inv_decryptor_map", {}).pop(_BPB85, None)
         win._bd_full_rebuild(); _app.processEvents()
-        # Own BPC fuer B -> keine Warnung mehr fuer B.
+        # Own T2 BPC fuer B -> keine Warnung mehr fuer B.
         _z119 = win._bd_multi_zeilen[_B85]
         _z119["obpc"].setChecked(True)
         from PySide6.QtTest import QTest as _QT119
         _QT119.qWait(400); _app.processEvents()
-        check("b119 Own BPC fuer B: die Endprodukte-Karte warnt nicht mehr",
+        check("b119 Own T2 BPC fuer B: die Endprodukte-Karte warnt nicht mehr",
               "B85" not in win._bd_multi_warn_lbl.text())
-        # Auch MIT gewaehltem Decryptor: bei Own BPC zaehlt er nicht -> gesperrt
+        # Auch MIT gewaehltem Decryptor: bei Own T2 BPC zaehlt er nicht -> gesperrt
         # (sonst waere die Sperre nur die "No decryptor"-Sperre, Rotprobe emm329).
         _echt119 = next((str(_n) for _n, _v in win._decryptor_list()
                          if _n and _n != _KD119), None)
@@ -16457,7 +19457,7 @@ try:
               if w.property("bd_role") == "endproduct_me_te"]
     check("b85 kein einzelnes ME/TE-Feld oben beim Buendel", not _hdr85)
     _obcs85 = [c for c in _d85.findChildren(QCheckBox)
-               if "Own BPC instead of invention" in (c.text() or "")
+               if "Own T2 BPC instead of invention" in (c.text() or "")
                or "Eigene BPC statt Invention" in (c.text() or "")]
     check("b85 der einzelne 'Eigene BPC'-Haken oben ist beim Buendel unsichtbar",
           all(not c.isVisible() for c in _obcs85))
@@ -17331,7 +20331,7 @@ try:
         # (2 % / 4 % ohne Decryptor) und sind gesperrt; 0/0 kam vom
         # Invention-aus-Fehler (emm385).
         from PySide6.QtWidgets import QSpinBox as _QSB120, QCheckBox as _QCB120
-        _ob120 = [c for c in _d120.findChildren(_QCB120) if "Own BPC" in c.text()
+        _ob120 = [c for c in _d120.findChildren(_QCB120) if "Own T2 BPC" in c.text()
                   or "Eigene BPC" in c.text()]
         _sp120 = ([(sp.value(), sp.isEnabled()) for sp in
                    _ob120[0].parentWidget().findChildren(_QSB120)][:2] if _ob120 else [])
@@ -20556,7 +23556,9 @@ try:
     _az1366 = win.__dict__.get("_tutorial_anderer_zweig")
     win._tutorial_anderer_zweig = lambda *_a: None
     _erg1366, _cont1366 = {}, {}
-    _kn1366 = {"portfolio": "pf_hilfe_btn",
+    # datiert 18.12.2026 (emm1479): dazu "Profits" (Nutzer: "In Profits Tab
+    # gibts kein '?' Symbol").
+    _kn1366 = {"portfolio": "pf_hilfe_btn", "profit": "pr_hilfe_btn",
                "shopping": "sh_hilfe_btn", "sell": "sl_hilfe_btn",
                "orders": "ord_hilfe_btn", "scanner": "b_hilfe_btn"}
     _contalt1366 = win.cont_box.isHidden()
@@ -20617,8 +23619,148 @@ try:
           and "opt:cont_box" in (_cont1366.get("sichtbar") or [])
           and _cont1366.get("versteckt") == [
               _n for _n in _cont1366["sichtbar"] if _n != "opt:cont_box"]
-          and not _leistenknoepfe1367
-          and not hasattr(win, "nav_hilfe_btn"))
+          # datiert 18.12.2026 (emm1489) - SICHTBAR UMGEDREHT: bis dahin
+          # "die linke Leiste traegt KEINEN Hilfe-Knopf" (emm1367). Der
+          # Nutzer will ihn wieder ("Dasselbe fuer die linke sidebar").
+          and _leistenknoepfe1367 == [win.nav_hilfe_btn])
+    # (b1489) "?" IN BEIDEN SEITENLEISTEN am echten Fenster (emm1489): Klick
+    # startet die Tour, sie laeuft durch, wechselt KEINE Seite, und das
+    # Popup steht neben der Leiste statt ueber ihren Eintraegen.
+    _az1489 = win.__dict__.get("_tutorial_anderer_zweig")
+    win._tutorial_anderer_zweig = lambda *_a: None
+    _sicht1489 = win.isVisible()
+    _tab1489 = win.tabs.currentIndex()
+    _erg1489 = {}
+    try:
+        if not _sicht1489:
+            win.show()
+        win._go_tab("build"); _app.processEvents()
+        _seite1489 = (win.tabs.currentIndex(), win.b_stack.currentIndex()
+                      if hasattr(win, "b_stack") else None)
+        for _z1489, _kn1489 in (("rail", "rail_hilfe_btn"),
+                                ("sidebar", "nav_hilfe_btn")):
+            _b1489 = getattr(win, _kn1489, None)
+            if _b1489 is None:
+                _erg1489[_z1489] = ("kein Knopf",)
+                continue
+            _b1489.click(); _app.processEvents()
+            _tu1489 = getattr(win, "_tutorial", None)
+            _n1489 = len(getattr(_tu1489, "schritte", []) or [])
+            _neben1489, _rahmen1489 = [], 0
+            _le1489 = _b1489.parentWidget()
+            _lx1489 = _le1489.mapToGlobal(_QP1461(0, 0)).x()
+            for _i1489 in range(_n1489):
+                _app.processEvents()
+                _px1489 = _tu1489.frameGeometry()
+                # neben der Leiste: ganz rechts von ihr bzw. ganz links
+                _neben1489.append(
+                    _px1489.left() >= _lx1489 + _le1489.width()
+                    if _z1489 == "sidebar"
+                    else _px1489.right() <= _lx1489)
+                _rahmen1489 += 1 if [
+                    _w for _w in (getattr(_tu1489, "_hervor", None) or [])
+                    if _w is not None] else 0
+                _tu1489.weiter(); _app.processEvents()
+            _erg1489[_z1489] = (
+                getattr(_tu1489, "zweig", None), _n1489, _rahmen1489,
+                all(_neben1489), getattr(win, "_tutorial", "weg") is None,
+                (win.tabs.currentIndex(), win.b_stack.currentIndex()
+                 if hasattr(win, "b_stack") else None) == _seite1489)
+    finally:
+        _t1489 = getattr(win, "_tutorial", None)
+        if _t1489 is not None:
+            try:
+                _t1489.abbrechen()
+            except Exception:
+                pass
+        win.tabs.setCurrentIndex(_tab1489)
+        if not _sicht1489:
+            win.hide()
+        if _az1489 is None:
+            win.__dict__.pop("_tutorial_anderer_zweig", None)
+        else:
+            win.__dict__["_tutorial_anderer_zweig"] = _az1489
+        _app.processEvents()
+    # (b1494) EIN JOB, DER AUS EINEM HINTERGRUND-FADEN GESTARTET WIRD (emm1494,
+    # Absturz-Suche 18.12.2026). So tut es `_fracht_volumen`, wenn ein Job es
+    # ruft. Vorher: das Ergebnis kam nie an und der Worker blieb fuer immer
+    # stehen (nachgestellt, 1'500 von 1'500). Am echten `_run`.
+    import time as _zeit1494
+    from eve_trader import workers as _wm1494
+    _erg1494 = {"innen": None, "aussen": None}
+    _vor1494 = (len(win._workers), _wm1494.laufende())
+
+    def _aussen1494():
+        # laeuft im Hintergrund-Faden - und startet von dort einen Job
+        win._run(_wm1494.Worker(lambda: 7),
+                 lambda _r: _erg1494.__setitem__("innen", _r), overlay=False)
+        return 1
+    win._run(_wm1494.Worker(_aussen1494),
+             lambda _r: _erg1494.__setitem__("aussen", _r), overlay=False)
+    _ende1494 = _zeit1494.time() + 8
+    while _zeit1494.time() < _ende1494:
+        _app.processEvents()
+        if (_erg1494["innen"] == 7 and len(win._workers) == _vor1494[0]
+                and _wm1494.laufende() == _vor1494[1]):
+            break
+        _zeit1494.sleep(0.01)
+    eq("b1494 ein Job, den ein Hintergrund-Faden startet: sein Ergebnis kommt "
+       "an, er wird aufgeraeumt (nicht mehr in der Liste) und haelt sich "
+       "nicht mehr selbst am Leben",
+       (_erg1494["aussen"], _erg1494["innen"],
+        len(win._workers) - _vor1494[0], _wm1494.laufende() - _vor1494[1]),
+       (1, 7, 0, 0))
+    # (b1493) "?" NEBEN DEM HUB am echten Fenster (emm1493): ein Klick
+    # startet die Tour, sie laeuft durch und wechselt keine Seite.
+    _az1493 = win.__dict__.get("_tutorial_anderer_zweig")
+    win._tutorial_anderer_zweig = lambda *_a: None
+    _sicht1493 = win.isVisible()
+    _erg1493 = None
+    try:
+        if not _sicht1493:
+            win.show(); _app.processEvents()
+        _vor1493 = win.tabs.currentIndex()
+        _b1493 = getattr(win, "g_hub_hilfe_btn", None)
+        if _b1493 is not None:
+            _b1493.click(); _app.processEvents()
+            _tu1493b = getattr(win, "_tutorial", None)
+            _n1493 = len(getattr(_tu1493b, "schritte", []) or [])
+            _ziele1493 = []
+            for _i1493 in range(_n1493):
+                _app.processEvents()
+                _ziele1493.append(list(getattr(_tu1493b, "_hervor", []) or []))
+                _tu1493b.weiter(); _app.processEvents()
+            _erg1493 = (
+                getattr(_tu1493b, "zweig", None), _n1493,
+                [_z == _soll for _z, _soll in zip(_ziele1493, (
+                    [], [win.g_hub], [win.g_scan_btn], [win.g_struct_btn],
+                    [win.g_struct_btn], [win.g_hub], []))],
+                getattr(win, "_tutorial", "weg") is None,
+                win.tabs.currentIndex() == _vor1493)
+    finally:
+        _t1493 = getattr(win, "_tutorial", None)
+        if _t1493 is not None:
+            try:
+                _t1493.abbrechen()
+            except Exception:
+                pass
+        if not _sicht1493:
+            win.hide()
+        if _az1493 is None:
+            win.__dict__.pop("_tutorial_anderer_zweig", None)
+        else:
+            win.__dict__["_tutorial_anderer_zweig"] = _az1493
+        _app.processEvents()
+    eq("b1493 '?' neben dem Hub: Tour startet, 7 Schritte, jeder zeigt auf "
+       "sein Element (Hub, Market scan, '+', '+', Hub), raeumt sich ab, "
+       "keine Seite gewechselt",
+       _erg1493, ("help:hub", 7, [True] * 7, True, True))
+    eq("b1489 '?' in beiden Seitenleisten: Tour startet, 12 Schritte, 10 "
+       "davon mit Rahmen um ihren Eintrag, das Popup steht jedes Mal NEBEN "
+       "der Leiste, die Tour raeumt sich ab und hat KEINE Seite gewechselt",
+       _erg1489,
+       {"rail": ("help:rail", 12, 10, True, True, True),
+        "sidebar": ("help:sidebar", 12, 10, True, True, True)})
     # (b1365) HILFE-TOUR: (1) ein Schritt, dessen Element es nicht gibt,
     # faellt weg - mit Gegenprobe; (2) unter einem grossen Element ist kein
     # Platz: das Popup steht in seiner unteren rechten Ecke - gemessen an
@@ -20984,6 +24126,12 @@ try:
           and _leer1360 is False and _nav1360 == [1])
     # (b1358) "?"-KNOPF IN MY BUILD PLANS: am echten Fenster einmal ganz
     # durchgeklickt (emm1358).
+    # (16.12.2026) MIT EIGENEM PLAN: die Tour ueberspringt Schritte ohne
+    # Ziel (Plan-Karte). Bisher lag zufaellig immer ein Rest-Plan aus einem
+    # frueheren Lauf in .smoke_home - ohne ihn waren es 6 statt 10 Schritte.
+    _pl1358 = win.settings.get("bau_saved_plans")
+    win.settings["bau_saved_plans"] = [{"id": 135801, "label": "b1358",
+                                        "type_id": 975501, "qty": 1}]
     win._reload_saved_plans(); _app.processEvents()
     _az1358 = win.__dict__.get("_tutorial_anderer_zweig")
     _gefragt1358 = []
@@ -21014,12 +24162,16 @@ try:
             win.__dict__.pop("_tutorial_anderer_zweig", None)
         else:
             win.__dict__["_tutorial_anderer_zweig"] = _az1358
+        if _pl1358 is None:
+            win.settings.pop("bau_saved_plans", None)
+        else:
+            win.settings["bau_saved_plans"] = _pl1358
         _app.processEvents()
     check(f"b1358 Hilfe: ein Klick auf '?' startet die Tour 'help:plans' "
           f"({_zw1358!r}, {_n1358} Schritte); beim Schritt 'Merge build "
           f"plans' blinkt genau dieser Knopf; der letzte Schritt heisst "
           f"Finish, danach ist die Tour weg und keine andere wird angeboten "
-          f"({_weg1358})",
+          f"({_weg1358}; blinkt {[(k, len(v)) for k, v in _blink1358.items()]}, letzter {_letzter1358})",
           _zw1358 == "help:plans" and _n1358 >= 10
           and not win.bp_hilfe_btn.icon().isNull()
           and _blink1358.get("bp_merge_btn") == [win.bp_merge_btn]
@@ -21029,6 +24181,7 @@ try:
               "eve_trader.sprache", fromlist=["x"]).KATALOG["de"].get(
                   "Finish", "Finish"))
           and _weg1358 == [True, []])
+    win._reload_saved_plans(); _app.processEvents()   # ohne den Test-Plan
     # (b1357) UMSORTIEREN: PLAN OHNE SCHLOSS VOR PLAN MIT SCHLOSS (emm1357).
     # Am echten Fenster, die Nachfrage ersetzt; nichts wird gespeichert.
     from eve_trader import config as _cfg1357
@@ -24637,10 +27790,12 @@ try:
         win.tabs.setCurrentWidget(win._tab_widget["build"]); _app.processEvents()
         win._cart_ids = lambda: set()                       # Liste LEER
         win._nav_sichtbarkeit(win.tabs.currentWidget())
+        # datiert 14.12.2026 (emm1435): auch das Portfolio steht dort
+        # (vorher versteckt).
         check("b1253 die Einkaufsliste steht im Industry-Reiter FEST links - "
               "ohne Rechtsklick und auch bei leerer Liste",
               _bs958 is not None and not _bs958.isHidden()
-              and win._nav_buttons["portfolio"].isHidden())
+              and not win._nav_buttons["portfolio"].isHidden())
         win.__dict__.pop("_cart_ids", None)
         _fw958 = getattr(win, "_mat_tab_in_den_wagen", None)
         if callable(_fw958):
@@ -24650,9 +27805,11 @@ try:
               _bs958 is not None and not _bs958.isHidden()
               and any(r["type_id"] == _TID958 and r["qty"] == 3
                       for r in _st958.list_shopping()))
-        check("b958 die drei festen Werkzeuge bleiben, Portfolio bleibt versteckt",
+        # datiert 14.12.2026 (emm1435): das Portfolio ist nicht mehr versteckt.
+        check("b958 alle Werkzeuge der Leiste bleiben stehen (seit emm1435 auch "
+              "das Portfolio)",
               all(not win._nav_buttons[k].isHidden() for k in win._NAV_INDUSTRIE)
-              and win._nav_buttons["portfolio"].isHidden())
+              and not win._nav_buttons["portfolio"].isHidden())
         win.tabs.setCurrentWidget(win._tab_widget["portfolio"]); _app.processEvents()
         win.tabs.setCurrentWidget(win._tab_widget["build"]); _app.processEvents()
         check("b958 der Merker haelt ueber einen Reiterwechsel",
@@ -24894,6 +28051,59 @@ try:
               and win._pf_price_source_ok("Jita (The Forge)") is True
               and win._pf_price_source_ok("b952 keine Station") is False
               and win._mstats_ort_name(f"hub:{_SIDB952}") == "b952 Station")
+        # (b1424) DIE OBEN GEWAEHLTE STRUKTUR IST AUCH EINE HUB-PREISQUELLE
+        # (emm1424): ihr eigener Scan ja (auch mit Leerzeichen davor, so
+        # steht er im Speicher), der einer ANDEREN Struktur nein; steht oben
+        # ein NPC-Hub, bleibt ein Struktur-Scan gesperrt wie seit Sitzung 9.
+        _m1424 = {_k: win.__dict__.get(_k, "<weg>")
+                  for _k in ("_active_hub", "_active_hub_label")}
+        try:
+            win._active_hub = lambda: (10000023, None, {"structure_id": 5})
+            win._active_hub_label = lambda: "b1424 Struktur (Region)"
+            _str1424 = (win._pf_price_source_ok(" b1424 Struktur (Region)"),
+                        win._pf_price_source_ok("b1424 andere Struktur"),
+                        win._pf_price_source_ok("Jita (The Forge)"))
+            win._active_hub = lambda: (10000002, 60003760, None)
+            win._active_hub_label = lambda: "Jita (The Forge)"
+            _npc1424 = win._pf_price_source_ok(" b1424 Struktur (Region)")
+        finally:
+            for _k1424, _v1424 in _m1424.items():
+                if _v1424 == "<weg>":
+                    win.__dict__.pop(_k1424, None)
+                else:
+                    setattr(win, _k1424, _v1424)
+        # (b1425) ROT IN DER SELL LIST NUR BEI EINER SELL-ORDER AM GEWAEHLTEN
+        # HUB (emm1425): Order am Hub -> ja; dieselbe Order an einem ANDEREN
+        # Ort -> nein; anderer Charakter -> nein; ohne Mengen je Ort gilt die
+        # alte Auskunft (`_hat_order`).
+        _m1425 = {_k: win.__dict__.get(_k, "<weg>")
+                  for _k in ("_sell_menge_je_char", "_pf_char_cid", "_hat_order")}
+        try:
+            from eve_trader.ui.mw_helpers import hub_ort_id as _ho1425
+            _ort1425 = _ho1425(win.g_hub.currentData())
+            win._pf_char_cid = lambda: 7
+            win._hat_order = lambda art, tid, cid=None: "alt"
+            win._sell_menge_je_char = {7: {34: {_ort1425: 5}, 35: {999: 5}},
+                                       8: {36: {_ort1425: 5}}}
+            _am1425 = (win._sell_order_am_hub(34), win._sell_order_am_hub(35),
+                       win._sell_order_am_hub(36), win._sell_order_am_hub(36, 8))
+            win._sell_menge_je_char = {}
+            _ohne1425 = win._sell_order_am_hub(34)
+        finally:
+            for _k1425, _v1425 in _m1425.items():
+                if _v1425 == "<weg>":
+                    win.__dict__.pop(_k1425, None)
+                else:
+                    setattr(win, _k1425, _v1425)
+        eq("b1425 Sell list: rot markiert wird nur eine Sell-Order AM gewaehlten "
+           f"Hub (Ort {_ort1425}) - am Hub ja, an anderem Ort nein, anderer "
+           "Charakter nein / gefragt ja; ohne Mengen je Ort die alte Auskunft",
+           (bool(_ort1425), _am1425, _ohne1425),
+           (True, (True, False, False, True), "alt"))
+        eq("b1424 Preisquelle: der Scan der oben gewaehlten Struktur zaehlt als "
+           "Hub, der einer anderen Struktur nicht, ein NPC-Hub immer; steht oben "
+           "ein NPC-Hub, bleibt ein Struktur-Scan gesperrt",
+           (_str1424, _npc1424), ((True, False, True), False))
         win._npc_hub_entfernen(_SIDB952); _app.processEvents()
         check("b952 entfernen: weg aus allen vier Boxen und aus den Einstellungen",
               win.g_hub.findData(_SIDB952) < 0 and win.g_hub.count() == _n_vor952
@@ -25525,12 +28735,24 @@ try:
         _fb149 = win._bd_frozen_btn
 
         def _frieren149(an):
+            if an:
+                # (emm1439) im Testlauf gilt der Bestand als geladen - sonst
+                # verweigert der Knopf das Einfrieren direkt nach dem Auftauen.
+                win._bd_stock_busy_seit = None
+                # (emm1447) ... und die Orderbuecher ebenso (der Abruf des
+                # Auftauens kommt im Testlauf nie zurueck).
+                win._bd_buecher_seit = None
+                try:
+                    (getattr(win, "_bd_dialog", None)._lade_offen
+                     ).discard("buecher")
+                except AttributeError:
+                    pass
             _fb149.setChecked(an); _app.processEvents()
 
         _kf_vor1182 = [_w.isEnabled() for _w in win._bd_kopf_felder]
         _frieren149(True)
         _kf_zu1182 = [_w.isEnabled() for _w in win._bd_kopf_felder]
-        check(f"b1182 eingefroren: ME, TE, Own BPC und Runs/BPC im Kopf "
+        check(f"b1182 eingefroren: ME, TE, Own T2 BPC und Runs/BPC im Kopf "
               f"gesperrt (vorher {_kf_vor1182}, jetzt {_kf_zu1182})",
               any(_kf_vor1182) and not any(_kf_zu1182))
         check(f"b149 Freeze fragt nach der Reservierung, nennt den anderen Plan "
@@ -25542,8 +28764,74 @@ try:
         # Wieder auftauen (ohne Rueckfrage), Schloss offen, "Nein" antworten.
         _alt_auf149 = win._auftauen_bestaetigen
         win._auftauen_bestaetigen = lambda *a, **k: True
+        # (b1433) AUFTAUEN HOLT DIE ORDERBUECHER (emm1433): der Abruf wird
+        # hier nur gezaehlt, nicht gefahren (kein Netz, kein spaeter
+        # Rueckruf) - fuer den ganzen Block.
+        _alt_run1433 = win._run
+        _ob1433 = []
+
+        def _run1433(_w, _done, fail_cb=None, **_k):
+            if _k.get("label") in ("Order book prices \u2026",
+                                   "Orderbuch-Preise \u2026"):
+                _ob1433.append(_k.get("label"))
+                return None
+            return _alt_run1433(_w, _done, fail_cb=fail_cb, **_k)
+        win._run = _run1433
         try:
             _frieren149(False)
+            # (b1440) BEIM AUFTAUEN STEHT DAS LADEFENSTER IM BAUPLAN (emm1440):
+            # Orderbuecher UND Bestand sind angemeldet; es zeigt zuletzt den
+            # Bestand an (der Orderbuch-Abruf ist hier nur gezaehlt und wird
+            # nie fertig - "buecher" bleibt also angemeldet).
+            _ov1440 = getattr(_d149, "_calc_overlay", None)
+            _ovt1440 = getattr(_d149, "_calc_overlay_txt", None)
+            # (Der Bestands-Abruf startet im Testfenster nicht - es gibt
+            # keinen Charakter; seine Anmeldung prueft aa1440 am Quelltext.)
+            check("b1440 beim Auftauen steht das Ladefenster IM Bauplan, der "
+                  "Orderbuch-Abruf ist angemeldet und es bleibt stehen, solange "
+                  f"er laeuft ({getattr(_d149, '_lade_offen', None)}, "
+                  f"{_ovt1440.text() if _ovt1440 is not None else None!r})",
+                  _ov1440 is not None and not _ov1440.isHidden()
+                  and "buecher" in (getattr(_d149, "_lade_offen", None) or ())
+                  and _ovt1440 is not None and bool(_ovt1440.text()))
+            # (b1439) SOLANGE DER BESTAND LAEDT, WIRD NICHT EINGEFROREN
+            # (emm1439): der Knopf springt zurueck, der Plan bleibt offen.
+            import time as _zeit1439
+            win._bd_stock_busy_seit = _zeit1439.monotonic()
+            _fb149.setChecked(True); _app.processEvents()
+            _gesperrt1439 = (bool(win._bd_frozen), _fb149.isChecked())
+            win._bd_stock_busy_seit = None
+            # (b1447) DASSELBE FUER DIE ORDERBUECHER (emm1447): nach dem
+            # Auftauen laeuft ihr Abruf noch ("buecher" ist angemeldet) -
+            # eingefroren wuerde der Plan OHNE Markttiefe festgehalten.
+            _lo1447 = set(getattr(_d149, "_lade_offen", None) or ())
+            _fb149.setChecked(True); _app.processEvents()
+            _gesp_b1447 = (bool(win._bd_frozen), _fb149.isChecked())
+            try:
+                _d149._lade_offen.discard("buecher")
+            except AttributeError:
+                pass
+            win._bd_buecher_seit = _zeit1439.monotonic()   # Nachladen laeuft
+            _fb149.setChecked(True); _app.processEvents()
+            _gesp_n1447 = (bool(win._bd_frozen), _fb149.isChecked())
+            win._bd_buecher_seit = None
+            try:
+                _d149._lade_offen.add("buecher")           # Stand wie vorher
+            except AttributeError:
+                pass
+            eq("b1447 laden die Orderbuecher noch (Auffrischung oder "
+               "Nachladen), friert der Knopf NICHT ein - sonst hielte der "
+               "Plan den Preis ohne Markttiefe fest",
+               ("buecher" in _lo1447, _gesp_b1447, _gesp_n1447),
+               (True, (False, False), (False, False)))
+            eq("b1439 laedt der Bestand noch, friert der Knopf NICHT ein (kein "
+               "Schnappschuss, Knopf wieder aus) - sonst hielte der Plan fest, "
+               "dass er alles neu kauft",
+               _gesperrt1439, (False, False))
+            eq("b1433 der echte Auftau-Knopf fordert die Orderbuecher an (ein "
+               "Abruf) - sonst rechnete der aufgetaute Plan wieder mit dem "
+               "guenstigsten Preis und fror ihn beim naechsten Einfrieren ein",
+               len(_ob1433), 1)
             eq("b1182 aufgetaut: genau die Felder sind wieder frei, die es "
                "vorher waren",
                [_w.isEnabled() for _w in win._bd_kopf_felder], _kf_vor1182)
@@ -25569,6 +28857,7 @@ try:
             _frieren149(False)
         finally:
             win._auftauen_bestaetigen = _alt_auf149
+            win._run = _alt_run1433
         if _d149 is not None:
             _d149.close(); _app.processEvents()
     finally:
@@ -25966,6 +29255,11 @@ try:
                 _w167._fn()
             except Exception:
                 pass
+        # (b1432) DER ECHTE OEFFNEN-WEG FORDERT DIE ORDERBUECHER AN (Regel
+        # 7b): ein frischer, nicht eingefrorener Plan holt sie von selbst.
+        check("b1432 echter Oeffnen-Weg: ein frischer Plan fordert die "
+              "Orderbuecher an (frueher nur ueber Tools > 'Order-book exact')",
+              getattr(win, "_bd_ladder_pending", None) is True)
         check(f"b167 echter Oeffnen-Weg: Einzelplan rechnet MIT Invention, auch wenn "
               f"die versteckte Einstellung aus ist ({[o.get('invention') for o in _opts167]})",
               bool(_opts167) and all(o.get("invention") is True for o in _opts167))
@@ -26177,6 +29471,182 @@ except Exception as _e168:                               # pragma: no cover
     _fail.append(f"b168 Corp-Jobs: {type(_e168).__name__}: {_e168} | "
                  + _tb168.format_exc().splitlines()[-3].strip())
 
+# -------------------------------------------------------------- (b1460)
+# MY BLUEPRINTS OHNE PASSENDE PREISE (emm1460, Nutzer 16.12.2026: "ic hsuche
+# die Rhea finde sie aber nicht mehr" -> "ja anzeigen immer, Preise kommen
+# dann mit dem scannen"). Der ECHTE Ladeweg: T1-Kopie im Besitz, der letzte
+# Scan stammt von einem ANDEREN Hub als dem oben. Die erfindbare T2 steht
+# trotzdem da - ohne jede Zahl. Gegenfall: passender Scan -> mit Zahlen.
+try:
+    import eve_trader.ui.main_window as _mwm1460
+    from eve_trader import esi as _es1460, industry as _I1460, store as _st1460
+
+    class _Rec1460:
+        product_to_bp = {5101: (5901, _I1460.MANUFACTURING, 1),
+                         5201: (5902, _I1460.MANUFACTURING, 1)}
+        bp_materials = {(5901, _I1460.MANUFACTURING): [(5300, 10)],
+                        (5902, _I1460.MANUFACTURING): [(5300, 20)]}
+        activity_time = {(5901, _I1460.MANUFACTURING): 60,
+                         (5902, _I1460.MANUFACTURING): 60}
+        activity_max_runs = {}
+        reaction_products = set()
+        invention_for_bpc = {5902: (5901, 1, 0.4, [(5400, 2)])}
+        relic_quellen = set()
+        bp_products = {}
+        item_cat = {}
+
+        def is_manufactured(self, t):
+            return t in self.product_to_bp
+    _nm1460 = {5901: "b1460 Eins Blueprint", 5902: "b1460 Zwei Blueprint",
+               5101: "b1460 Eins", 5201: "b1460 Zwei"}
+    _ers1460 = [
+        (_st1460, "list_characters", lambda *a, **k: [
+            {"character_id": 914600, "character_name": "b1460 Motor"}]),
+        (_es1460, "fetch_blueprints", lambda *a, **k: [
+            {"type_id": 5901, "quantity": 1, "material_efficiency": 10,
+             "time_efficiency": 20, "runs": 4, "is_bpo": False,
+             "location_id": 0, "item_id": 9146001}]),
+        (_es1460, "resolve_names", lambda ids, *a, **k: {
+            int(i): _nm1460.get(int(i), f"n{i}") for i in ids}),
+        (_es1460, "adjusted_prices", lambda *a, **k: {}),
+        (_I1460, "sde_ready", lambda *a, **k: True),
+        (_I1460, "recipes_cached", lambda *a, **k: _Rec1460()),
+        (_I1460, "item_category_map", lambda *a, **k: {
+            5101: (6, 26, 1), 5201: (6, 27, 2)}),
+        (_I1460, "item_race_map", lambda *a, **k: {5101: 1, 5201: 1}),
+        (_I1460, "group_names", lambda *a, **k: {5101: "Ship", 5201: "Ship"}),
+        (_st1460, "get_scan_source", lambda *a, **k: "struct:914601"),
+        (_st1460, "get_snapshot", lambda *a, **k: [
+            {"type_id": 5300, "sell_min": 5.0, "buy_max": 4.0},
+            {"type_id": 5400, "sell_min": 7.0, "buy_max": 6.0},
+            {"type_id": 5101, "sell_min": 900.0, "buy_max": 800.0},
+            {"type_id": 5201, "sell_min": 9000.0, "buy_max": 8000.0}]),
+    ]
+    _alt1460 = [(_o, _n, getattr(_o, _n)) for _o, _n, _f in _ers1460]
+    _altset1460 = {k: win.settings.get(k) for k in ("client_id", "bp_legende")}
+    _altw1460 = {k: win.__dict__.get(k, "<weg>") for k in
+                 ("_run", "_corp_blaupausen", "_ind_sell_ziel", "_absatz_je_typ",
+                  "_preis_trend_je_typ", "_absatz_nachladen",
+                  "_icon_prefetch_pending", "_bp_econ_stand")}
+    _cbs1460 = [(w, w.isChecked()) for w in (
+        win.bp_cb_end, win.bp_cb_invent, win.bp_cb_bpc, win.bp_cb_profit,
+        win.bp_cb_missing, win.bp_cb_comp)]
+    _erg1460 = {}
+    try:
+        for _o, _n, _f in _ers1460:
+            setattr(_o, _n, _f)
+        win.settings["client_id"] = "b1460"
+        win._corp_blaupausen = lambda *a, **k: {}
+        win._ind_sell_ziel = lambda: {"eigen": False, "region": 10000002,
+                                      "quelle": None, "name": "Jita"}
+        win._absatz_je_typ = lambda ids, *a, **k: {int(i): 3.0 for i in ids}
+        win._preis_trend_je_typ = lambda ids, *a, **k: {}
+        win._absatz_nachladen = lambda *a, **k: None
+        win._icon_prefetch_pending = lambda *a, **k: None
+        win._run = lambda w, done, fail_cb=None, **k: done(w._fn())
+        for _w, _v in ((win.bp_cb_end, True), (win.bp_cb_invent, True),
+                       (win.bp_cb_bpc, True), (win.bp_cb_profit, False),
+                       (win.bp_cb_missing, False), (win.bp_cb_comp, False)):
+            _w.blockSignals(True); _w.setChecked(_v); _w.blockSignals(False)
+        for _wie, _label in (("fremd", "b1460 anderer Hub"),
+                             ("passt", win._active_hub_label())):
+            _sl1460 = _st1460.get_scan_label
+            _st1460.get_scan_label = lambda *a, _l=_label, **k: _l
+            try:
+                win._reload_my_blueprints(overlay=False); _app.processEvents()
+            finally:
+                _st1460.get_scan_label = _sl1460
+            win._apply_bp_filter()
+            _z1460 = {}
+            for _r in range(win.bp_table.rowCount()):
+                _c = win.bp_table.item(_r, 0)
+                if _c is None:
+                    continue
+                _z1460[_c.text()] = {
+                    "weg": win.bp_table.isRowHidden(_r),
+                    "kat": _c.data(Qt.UserRole), "pid": _c.data(Qt.UserRole + 2),
+                    "meta": _c.data(Qt.UserRole + 5), "inv": _c.data(Qt.UserRole + 12),
+                    "tip": _c.toolTip(),
+                    "zahlen": [win.bp_table.item(_r, _j).text()
+                               for _j in (8, 9, 10, 11, 16, 17, 18)]}
+            _erg1460[_wie] = (_z1460, dict((win._bp_econ_stand or {})
+                                           .get("profit_by_bp") or {}))
+    finally:
+        for _o, _n, _f in _alt1460:
+            setattr(_o, _n, _f)
+        for _k, _v in _altset1460.items():
+            if _v is None:
+                win.settings.pop(_k, None)
+            else:
+                win.settings[_k] = _v
+        for _k, _v in _altw1460.items():
+            if _v == "<weg>":
+                win.__dict__.pop(_k, None)
+            else:
+                setattr(win, _k, _v)
+        for _w, _v in _cbs1460:
+            _w.blockSignals(True); _w.setChecked(_v); _w.blockSignals(False)
+    _f1460, _ef1460 = _erg1460.get("fremd") or ({}, {})
+    _p1460, _ep1460 = _erg1460.get("passt") or ({}, {})
+    _t2f = _f1460.get("b1460 Zwei Blueprint") or {}
+    _t2p = _p1460.get("b1460 Zwei Blueprint") or {}
+    check(f"b1460 Scan von einem ANDEREN Hub: die erfindbare T2 steht da, "
+          f"sichtbar und mit Kategorie, Tech und Produkt ({_t2f})",
+          _t2f.get("inv") is True and _t2f.get("weg") is False
+          and _t2f.get("kat") == "end" and _t2f.get("meta") == 2
+          and _t2f.get("pid") == 5201)
+    check(f"b1460 ... aber OHNE jede Zahl, und der Tooltip verspricht keine "
+          f"Kosten ({_t2f.get('zahlen')})",
+          bool(_t2f) and set(_t2f.get("zahlen") or ["x"]) == {"\u2013"}
+          and ("after a market scan" in _t2f.get("tip", "")
+               or "nach einem Markt-Scan" in _t2f.get("tip", "")))
+    check(f"b1460 ... und fuer Build from stock/Vorschlaege gilt weiter "
+          f"'nicht gerechnet' ({len(_ef1460)}); die eigene T1-Kopie traegt "
+          f"ihre Kategorie ({(_f1460.get('b1460 Eins Blueprint') or {}).get('kat')})",
+          _ef1460 == {}
+          and (_f1460.get("b1460 Eins Blueprint") or {}).get("kat") == "end")
+    check(f"b1460 Gegenfall passender Scan: dieselbe Zeile MIT Kosten, "
+          f"Gewinn und Absatz ({_t2p.get('zahlen')})",
+          _t2p.get("inv") is True and _t2p.get("kat") == "end"
+          and "\u2013" not in (_t2p.get("zahlen") or ["\u2013"])[:3]
+          and (_t2p.get("zahlen") or [""] * 5)[4] == "3.0"
+          and set(_ep1460) == {5901, 5902})
+
+    # DIE LEGENDE: zeigt die Farben der Tabelle und laesst sich ausblenden.
+    from PySide6.QtGui import QColor as _QC1460
+    from eve_trader.ui import theme as _th1460
+    _lt1460 = [(_l.text(), _l.styleSheet()) for _l in win._bp_legende_lbls]
+    _stile1460 = " ".join(_s for _t, _s in _lt1460)
+    _texte1460 = " ".join(_t for _t, _s in _lt1460)
+    _sicht1460 = []
+    _merk1460 = win.settings.get("bp_legende")
+    try:
+        # erst in einen bekannten Stand (der Haken kommt aus dem Profil)
+        win.bp_legende_btn.setChecked(False)
+        for _an in (True, False, True):
+            win.bp_legende_btn.setChecked(_an)
+            _sicht1460.append((not win.bp_legende.isHidden(),
+                               win.settings.get("bp_legende")))
+    finally:
+        if _merk1460 is None:
+            win.settings.pop("bp_legende", None)
+        else:
+            win.settings["bp_legende"] = _merk1460
+    _v1460 = _QC1460(_th1460.VIOLET)
+    check(f"b1460 Legende: jede Farbe der Tabelle (violett mit Hauch, rot, "
+          f"gruen, amber, grau), die Schwelle kommt aus BAU_VOL_DUENN, der "
+          f"Knopf zeigt/versteckt und merkt es ({_sicht1460})",
+          all(f"color:{_f}" in _stile1460 for _f in (
+              _th1460.VIOLET, _th1460.RED, _th1460.GREEN, _th1460.AMBER,
+              _th1460.MUTED))
+          and f"rgba({_v1460.red()},{_v1460.green()},{_v1460.blue()}," in _stile1460
+          and f"{win.BAU_VOL_DUENN:g}" in _texte1460
+          and _sicht1460 == [(True, True), (False, False), (True, True)])
+except Exception as _e1460:                              # pragma: no cover
+    import traceback
+    traceback.print_exc()
+    _fail.append(f"b1460 My blueprints ohne Preise: {type(_e1460).__name__}: {_e1460}")
+
 # ---------------------------------------------------------------- (b170)
 # TYPE-FILTER GEGEN INVENTABLE-ZEILEN (emm403, Nutzer: "blueprint copys
 # und originale ... lassen sich nicht richtig filtern" - die 🧪-Zeilen
@@ -26226,6 +29696,20 @@ try:
         win._apply_bp_filter()
         check("b170 BPO abgewaehlt: Inventable-Zeile weg, eigene Kopie bleibt",
               _t170.isRowHidden(_r170) and not _t170.isRowHidden(_r170 + 1))
+        # (b1384) BEIDE Type-Haken ab + Inventable T2 an = NUR die
+        # erfindbaren T2 (emm1384, Nutzer 12.12.2026: "kann ich direkt nur
+        # diese anzeigen lassen ?"). Vorher war die Liste dann leer.
+        win.bp_cb_bpc.blockSignals(True); win.bp_cb_bpc.setChecked(False)
+        win.bp_cb_bpc.blockSignals(False)
+        win._apply_bp_filter()
+        check("b1384 beide Type-Haken ab: nur die Inventable-Zeile bleibt, "
+              "die eigene Kopie ist weg",
+              not _t170.isRowHidden(_r170) and _t170.isRowHidden(_r170 + 1))
+        win.bp_cb_invent.blockSignals(True); win.bp_cb_invent.setChecked(False)
+        win.bp_cb_invent.blockSignals(False)
+        win._apply_bp_filter()
+        check("b1384 ... und ohne den Haken 'Inventable T2' ist auch sie weg",
+              _t170.isRowHidden(_r170) and _t170.isRowHidden(_r170 + 1))
     finally:
         _t170.setRowCount(_alt170["rows"])
         for _w, _v in zip(_cbs170, _alt170["cbs"]):
@@ -29182,8 +32666,8 @@ try:
     _rows205 = {_it.text(0): _it for _it in _zeilen205()}
     check(f"b205 alle Zeilen da ({sorted(_rows205)})", len(_rows205) == 3)
     _r1 = _rows205["b205 Fehlt viel"]
-    # OHNE PUFFER: "In den Wagen" = Fehlmenge, Puffer-Spalte leer.
-    eq("b205 ohne Puffer: In den Wagen = Fehlmenge", _r1.text(5), "1'000")
+    # OHNE PUFFER: "Zu kaufen" = Fehlmenge, Puffer-Spalte leer.
+    eq("b205 ohne Puffer: Zu kaufen = Fehlmenge", _r1.text(5), "1'000")
     eq("b205 ohne Puffer: Puffer-Spalte leer", _r1.text(6), "")
     # m3 DER GEKAUFTEN MENGE (emm546): 0.5 m3 x 1'000 = 500.
     eq("b205 ohne Puffer: m3 der Zeile", _r1.text(7), "500")
@@ -29221,7 +32705,7 @@ try:
     _app.processEvents()
     check("b205 Enter uebernimmt den Puffer", len(_geschrieben205) == 1
           and int(win.settings.get("bau_buy_surplus", 0) or 0) == 5)
-    eq("b205 ... In den Wagen zeigt die gekaufte Menge (1'000 + 5 %)",
+    eq("b205 ... Zu kaufen zeigt die gekaufte Menge (1'000 + 5 %)",
        _r1.text(5), "1'050")
     eq("b205 ... und die Puffer-Spalte den Aufschlag", _r1.text(6), "+50")
     # m3 waechst mit dem Puffer: 0.5 x 1'050 = 525; Summe 525 + 400 = 925.
@@ -29235,8 +32719,8 @@ try:
     # Beschriftung in BEIDEN Sprachen pruefen - sonst haengt die Zusage an
     # der Sprache des Testfensters.
     check(f"b205 Kopfzeile nennt den Satz ({_tree205.headerItem().text(5)!r})",
-          _tree205.headerItem().text(5) in ("To cart (+5 %)",
-                                            "In den Wagen (+5 %)"))
+          _tree205.headerItem().text(5) in ("To buy (+5 %)",
+                                            "Zu kaufen (+5 %)"))
     # Status steht jetzt in Spalte 8 - sonst uebermalt er Puffer oder m3.
     check(f"b205 Status in Spalte 8 ({_r2.text(8)!r})", bool(_r2.text(8)))
     check(f"b205 Kopfzeile nennt m3 ({_tree205.headerItem().text(7)!r})",
@@ -29332,8 +32816,10 @@ try:
           all(_rows783[_n].checkState(0) == Qt.Checked
               for _n in ("b783 Veldspar", "b783 Megacyte", "b783 Zydrine")))
     _btn783 = next((w for w in _dlg783.findChildren(QPushButton)
-                    if "ALL missing" in (w.text() or "")
-                    or "ALLE fehlenden" in (w.text() or "")), None)
+                    # datiert 12.12.2026 (emm1387): der Sammel-Knopf heisst
+                    # "Copy for Multibuy (sell orders)" (ein Kauf-Hub).
+                    if "for Multibuy (sell orders)" in (w.text() or "")
+                    or "Multibuy kopieren (Sell-Orders)" in (w.text() or "")), None)
     check("b783 Kopier-Knopf gefunden", _btn783 is not None)
     from PySide6.QtWidgets import QApplication as _QA783
     _vl783 = next((w for w in _dlg783.findChildren(QLabel)
@@ -29497,8 +32983,11 @@ try:
     eq("b1219 drei Kauf-Hubs, drei Hub-Knoepfe",
        (len(_hubnamen1219), len(_je_hub1219)), (3, 3))
     _alle_btn1219 = next((w for w in _knoepfe1219
-                          if "ALL missing" in (w.text() or "")
-                          or "ALLE fehlenden" in (w.text() or "")), None)
+                          # datiert 12.12.2026 (emm1387): neben den
+                          # Hub-Knoepfen "Copy ALL for Multibuy (sell
+                          # orders)" - weiter ausdruecklich ALL (emm724).
+                          if "ALL for Multibuy (sell orders)" in (w.text() or "")
+                          or "ALLES f\u00fcr Multibuy" in (w.text() or "")), None)
     _QA1219.clipboard().setText("")
     if _alle_btn1219 is not None:
         _alle_btn1219.click()
@@ -29847,6 +33336,964 @@ finally:
         win._fehlbedarf_jetzt = _alt207["fehl"]
     if "rest" in _alt207:
         win._restbedarf_jetzt = _alt207["rest"]
+
+# ---------------------------------------------------------------- (b1409)
+# DER ECHTE WEG (Regel 7b): was der Bauplan fuer die Shopping list ABLEGT,
+# ist genau das, was sein EINKAUFSFENSTER kopieren wuerde. Die Pruefungen im
+# Block (b1400) geben `_einkauf_jetzt` vor - hier rechnet der echte offene
+# Plan (Mini-Rezept), der echte Knopf "Copy for Multibuy" wird gedrueckt
+# (nur der Dialog dahinter ist abgefangen), und `_bd_einkauf_merken` laeuft
+# ohne jede Vorgabe.
+_alt1409e = {}
+_dlg1409e = None
+try:
+    import time as _zeit1409e
+    _alt1409e = {
+        "plans": win.settings.get("bau_saved_plans", "<weg>"),
+        "surplus": win.settings.get("bau_buy_surplus", "<weg>"),
+        "scope": win.settings.get("bau_stock_scope", "<weg>")}
+    _altw1409e = {_k: win.__dict__.get(_k, "<weg>")
+                  for _k in ("_bd_open_plan_id", "_bd_frozen", "_bd_live_stock",
+                             "_bd_esi_stock_ts", "_cart_conflict_filter",
+                             "_sh_plan_daten_neu")}
+    # NICHTS AUF DIE PLATTE (Suiten-Zustand ueberlebt Laeufe: der Puffer von
+    # 10 % stand sonst im naechsten Lauf in den Test-Einstellungen, b7v rot).
+    import eve_trader.config as _cfg1409e
+    _alt1409e["save"] = (_cfg1409e.save_settings, _cfg1409e.save_settings_async)
+    _cfg1409e.save_settings = lambda _s: None
+    _cfg1409e.save_settings_async = lambda _s: None
+    win.settings["bau_buy_surplus"] = 10
+    win.settings["bau_stock_scope"] = "all"
+    # eigene Preise: `PRICES` haben fruehere Bloecke veraendert (der Plan
+    # kaufte dann das Endprodukt, statt es zu bauen).
+    _P1409e = {100: 5000.0, 200: 100.0}
+    win._bd_pricemap = dict(_P1409e)
+    win._bd_recipes = _Recipes()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {200: 40}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    _plan1409e = I.production_plan(100, 10, _P1409e.get, _Recipes(),
+                                   dict(win._bd_opts))
+    _tree1409e = I.build_tree(100, _P1409e.get, _Recipes(), dict(win._bd_opts))
+    _sbd_frisch(100, "Testship", {"tree": _tree1409e,
+                                  "names": {100: "Testship", 200: "Testmat"},
+                                  "sell": 6000.0, "sell_is_contract": False,
+                                  "plan": _plan1409e})
+    _dlg1409e = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+    win.settings["bau_saved_plans"] = [
+        {"id": 916001, "label": "b1409 echt", "type_id": 100, "qty": 10,
+         "frozen": {"plan_snapshot": {"x": 1}, "ts": 1.0}}]
+    win._bd_open_plan_id = 916001
+    win._bd_frozen = {"plan_snapshot": {"x": 1}, "ts": 1.0}
+    win._bd_live_stock = {200: 40}
+    win._bd_esi_stock_ts = _zeit1409e.time() - 600
+    win._sh_plan_daten_neu = lambda: None
+    # 1) was das Einkaufsfenster kopieren wuerde - der echte Knopf
+    _fenster1409e = []
+    win._cart_conflict_filter = (
+        lambda items, needed=None, **_k: _fenster1409e.append(
+            {int(_t): int((needed or {}).get(int(_t), 0)) for _t, _n in items})
+        or [])
+    win._bd_mat_copy_btn.click(); _app.processEvents()
+    win.__dict__.pop("_cart_conflict_filter", None)
+    # 2) was der Plan fuer die Shopping list ablegt - ohne jede Vorgabe
+    _ok1409e = win._bd_einkauf_merken()
+    _st1409e = win.settings["bau_saved_plans"][0].get("einkauf_stand") or {}
+    _abgelegt1409e = {int(_k): _v[1] for _k, _v in
+                      (_st1409e.get("zeilen") or {}).items() if _v[1] > 0}
+    _soll1409e = {_t: win._buy_surplus_qty(_q)
+                  for _t, _q in (_fenster1409e[-1] if _fenster1409e else {}).items()}
+    check("b1409 ECHTER WEG: der offene, eingefrorene Bauplan legt fuer die "
+          "Shopping list genau die Mengen ab, die sein Einkaufsfenster "
+          "kopiert (mit Puffer), dazu seinen Bestandsbereich und das Alter "
+          f"der Hangar-Daten ({_ok1409e}, Fenster {_soll1409e}, abgelegt "
+          f"{_abgelegt1409e}, {_st1409e.get('orte')!r}; Zeilen "
+          f"{[(_r.get('tid'), _r.get('total'), _r.get('built'), _r.get('missing')) for _r in (win._bd_mat_rows or [])]}, "
+          f"Runs {((win._bd_plan_ref or {}).get('plan') or {}).get('build_runs')}, "
+          f"baut {getattr(win, '_bd_plan_builds', None)})",
+          _ok1409e is True and bool(_soll1409e)
+          and _abgelegt1409e == _soll1409e
+          and _st1409e.get("orte") == "all" and bool(_st1409e.get("bts")))
+except Exception as _e1409e:                               # pragma: no cover
+    import traceback as _tb1409e
+    _fail.append(f"b1409 echter Weg: {type(_e1409e).__name__}: {_e1409e} | "
+                 + _tb1409e.format_exc()[-500:])
+finally:
+    try:
+        if _dlg1409e is not None:
+            _dlg1409e.close()
+        _app.processEvents()
+    except Exception:
+        pass
+    for _k1409e, _w1409e in (_alt1409e and _altw1409e or {}).items():
+        if _w1409e == "<weg>":
+            win.__dict__.pop(_k1409e, None)
+        else:
+            setattr(win, _k1409e, _w1409e)
+    if "save" in _alt1409e:
+        (_cfg1409e.save_settings, _cfg1409e.save_settings_async) = _alt1409e["save"]
+    for _k1409e, _s1409e in (("plans", "bau_saved_plans"),
+                             ("surplus", "bau_buy_surplus"),
+                             ("scope", "bau_stock_scope")):
+        if _k1409e in _alt1409e:
+            if _alt1409e[_k1409e] == "<weg>":
+                win.settings.pop(_s1409e, None)
+            else:
+                win.settings[_s1409e] = _alt1409e[_k1409e]
+
+# ---------------------------------------------------------------- (b1463)
+# ALLE UMSCHALTER, ALLE EINKAUFSLISTEN (Nutzer 16.12.2026: "pruefe zusaetzlich
+# ob die Einkaufslsiten sich richtig anpassen im Buildplan einkaufsliste
+# ebenso im left sidebar einkaufsliste und ob alles automatisch passiert").
+# Am echten Fenster wird nur BEDIENT (Decryptor, Own T1/T2 BPC, ME, Menge);
+# danach muessen Plan, Materials-Reiter und Einkaufsfenster dieselben Mengen
+# tragen. Dann: aendern, einfrieren, Fenster sofort zu - die Shopping list
+# links traegt den NEUEN Stand.
+_alt1463 = {_k: _v for _k, _v in win.__dict__.items()
+            if _k.startswith(("_bd_", "_sh_plan")) or _k in (
+                "_reservierung_nach_einfrieren",)}
+_alts1463 = dict(win.settings)
+try:
+    import eve_trader.config as _cfg1463
+    from PySide6.QtTest import QTest as _QT1463
+    from PySide6.QtWidgets import QCheckBox as _QCB1463
+    _sv1463 = (_cfg1463.save_settings, _cfg1463.save_settings_async)
+    _cfg1463.save_settings = lambda _s: None
+    _cfg1463.save_settings_async = lambda _s: None
+    _M1463 = I.MANUFACTURING
+
+    class _Rez1463:
+        product_to_bp = {100: (900, _M1463, 1), 101: (901, _M1463, 1),
+                         102: (899, _M1463, 1)}
+        bp_materials = {(900, _M1463): [(101, 200), (102, 1), (201, 5000)],
+                        (901, _M1463): [(200, 30)], (899, _M1463): [(200, 7000)]}
+        activity_time = {(900, _M1463): 600, (901, _M1463): 60,
+                         (899, _M1463): 300, (899, I.INVENTION): 6000,
+                         (899, I.COPYING): 3000}
+        activity_max_runs = {}
+        reaction_products = set()
+        relic_quellen = set()
+        invention_for_bpc = {900: (899, 1, 0.34, [(300, 8), (301, 8)])}
+        bp_products = {}
+        item_cat = {}
+
+        def is_manufactured(self, t):
+            return t in self.product_to_bp
+    _P1463 = {100: 9e7, 101: 9000.0, 102: 2.5e6, 200: 100.0, 201: 2000.0,
+              300: 1e5, 301: 9e4}
+    _P1463.update({_t: 5e5 for _t in range(34201, 34209)})
+    win.settings.update({
+        "bau_buy_surplus": 0, "bau_stock_scope": "all",
+        "bau_freight_in_decision": False, "bau_reprocess_on": False,
+        "bau_structures": [], "bau_saved_plans": []})
+    win._bd_pricemap = dict(_P1463)
+    win._bd_recipes = win._bd_recipes_basis = _Rez1463()
+    win._bd_opts = {
+        "me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+        "tree_depth": 4, "stock": {200: 400, 300: 10}, "invention": True,
+        "inv_confidence": 0.75, "sci_index_invention": 0.05,
+        "sci_index_copying": 0.05, "adjusted_prices": dict(_P1463),
+        "me_map": {100: 0, 101: 0, 102: 0}}
+    win._bd_type = 100
+    win._bd_qty = 1
+    win._bd_frozen = None
+    win._bd_own_bpc = False
+    win._bd_open_plan_id = None
+    win._bd_t1_eigen = {}
+    win._bd_decryptor_map = {}
+    win._bd_owned_bp_cache = [{"type_id": 1, "is_bpo": True, "quantity": 1,
+                               "item_id": 1}]
+    win._bd_bp_fehler = None
+    # seine vier Kopien liegen NICHT an einer verknuepften Baustruktur
+    win._bd_bp_woanders = {899: [
+        {"type_id": 899, "is_bpo": False, "runs": 1, "quantity": 1,
+         "item_id": 91463 + _i} for _i in range(4)]}
+    win._bd_live_stock = {200: 400, 300: 10}
+    win._bd_echter_bestand = lambda: {200: 400, 300: 10}
+    win._bd_buecher_laden_gerade = lambda: False
+    win._bd_anderer_abruf_laeuft = lambda _q: False
+    win._reservierung_nach_einfrieren = lambda *a, **k: None
+    _plan1463 = I.production_plan(100, 1, _P1463.get, _Rez1463(),
+                                  dict(win._bd_opts))
+    _tree1463 = I.build_tree(100, _P1463.get, _Rez1463(), dict(win._bd_opts))
+    _sbd_frisch(100, "Testship", {
+        "tree": _tree1463, "names": {
+            100: "Testship", 101: "Teil", 102: "T1", 200: "Trit", 201: "Mond",
+            300: "Core A", 301: "Core B"},
+        "sell": 9e7, "sell_is_contract": False, "plan": _plan1463})
+    _dlg1463 = win._bd_dialog
+    _erg1463, _falsch1463, _kosten1463 = {}, [], []
+
+    def _vgl1463(wort):
+        _QT1463.qWait(850); _app.processEvents()
+        _pl = I.production_plan(100, win._bd_qty, win._bd_kauf_pfn(),
+                                win._bd_recipes, dict(win._bd_opts))
+        _soll = {_t: int(-(-_q // 1)) for _d in ("buy", "inv_buy")
+                 for _t, _q in (_pl.get(_d) or {}).items() if _q > 0}
+        _reiter = {int(_r["tid"]): int(_r.get("missing") or 0)
+                   for _r in win._bd_mat_rows if (_r.get("missing") or 0) > 0}
+        _fenster = {int(_t): int(_q) for _t, _n, _q
+                    in win._einkauf_jetzt()["posten"] if _q > 0}
+        if not (_soll == _reiter == _fenster):
+            _falsch1463.append((wort, _soll, _reiter, _fenster))
+        _erg1463[wort] = _soll
+        _plan_inv = float(((win._bd_plan_ref or {}).get("plan") or {})
+                          .get("inv_cost") or 0)
+        if _plan_inv > 0:
+            import re as _re1463
+            _z = _re1463.search(r"([\d']+) ISK", _re1463.sub(
+                "<[^>]*>", "", win._bd_inv_total_box.text()))
+            _kosten1463.append((wort, round(_plan_inv),
+                                int(_z.group(1).replace("'", "")) if _z else None))
+
+    def _cb1463(_wort, _wort_de):
+        return next((_c for _c in _dlg1463.findChildren(_QCB1463)
+                     if (_wort in _c.text() or _wort_de in _c.text())
+                     and not _c.isHidden()), None)
+
+    def _dec1463(_teil):
+        _c = win._bd_inv_combos[900]
+        _c.setCurrentIndex(next(
+            _i for _i in range(_c.count()) if _c.itemText(_i).startswith(_teil)))
+    _vgl1463("Start")
+    _dec1463("Process"); _vgl1463("Process")
+    _dec1463("Augmentation"); _vgl1463("Augmentation")
+    win._bd_inv_combos[900].setCurrentIndex(0); _vgl1463("ohne Decryptor")
+    _cb1463("Own T1 BPC", "Eigene T1-BPC").setChecked(True); _vgl1463("Own T1")
+    _t1f1463 = win._bd_inv_t1_eigen_w[900]
+    _vor1463 = (_t1f1463["runs"].value(), _t1f1463["kopien"].value())
+    _t1w1463 = win._bd_inv_t1_warn[900].text()
+    _cb1463("Own T1 BPC", "Eigene T1-BPC").setChecked(False); _vgl1463("Own T1 aus")
+    _cb1463("Own T2 BPC", "Eigene T2-BPC").setChecked(True); _vgl1463("Own T2")
+    # (b1464) DER HINWEIS BEI 0/0 (Nutzer "warum ist rhea 0/0 ?" -> "Ja,
+    # Hinweis") - und er geht, sobald ein Wert dasteht.
+    def _hin1464():
+        return [_l.text() for _l in _dlg1463.findChildren(QLabel)
+                if not _l.isHidden() and ("No T2 copy of your own" in _l.text()
+                                          or "Keine eigene T2-Kopie" in _l.text())]
+    _null1464 = _hin1464()
+    win._bd_kopf_felder[0].setValue(5); _vgl1463("Own T2 ME 5")
+    _mit1464 = _hin1464()
+    _c1464 = win._bd_owned_bp_cache
+    win._bd_owned_bp_cache = None
+    _unb1464 = win._own_t2_hinweis(100, 0, 0)
+    win._bd_owned_bp_cache = _c1464
+    check(f"b1464 Own T2 BPC bei 0/0: die Karte sagt warum ({_null1464}); mit "
+          f"eingetragener ME nicht mehr ({_mit1464}); ohne geladene "
+          f"Blaupausen wird nichts behauptet ({_unb1464!r})",
+          len(_null1464) == 1 and not _mit1464 and _unb1464 == "")
+    _cb1463("Own T2 BPC", "Eigene T2-BPC").setChecked(False); _vgl1463("Own T2 aus")
+    check(f"b1463 jeder Umschalter passt ALLE Einkaufslisten von selbst an - "
+          f"Plan, Materials-Reiter, Einkaufsfenster ({len(_erg1463)} Staende, "
+          f"Abweichungen: {_falsch1463[:2]})",
+          len(_erg1463) == 9 and not _falsch1463)
+    check(f"b1463 ... und sie aendern sich wirklich: Decryptor kommt auf die "
+          f"Liste, Own T2 nimmt die Datacores herunter, ME 5 senkt das "
+          f"Material ({_erg1463['Process']}, {_erg1463['Own T2']})",
+          34205 in _erg1463["Process"] and 34203 in _erg1463["Augmentation"]
+          and 34205 not in _erg1463["ohne Decryptor"]
+          and 300 in _erg1463["Start"] and 300 not in _erg1463["Own T2"]
+          and _erg1463["Own T2 ME 5"][201] < _erg1463["Own T2"][201]
+          and _erg1463["Own T2 aus"] == _erg1463["Start"])
+    check(f"b1463 die Invention-Karte nennt denselben Betrag wie der Plan "
+          f"(samt Jobgebuehren; {_kosten1463})",
+          len(_kosten1463) == 7
+          and all(_k is not None and abs(_k - _p) <= 1
+                  for _w, _p, _k in _kosten1463)
+          and dict((_w, _p) for _w, _p, _k in _kosten1463)["Own T1"]
+          < dict((_w, _p) for _w, _p, _k in _kosten1463)["ohne Decryptor"])
+    check(f"b1463 'Own T1 BPC' wird mit den Kopien vorbelegt, die woanders "
+          f"liegen (4 Kopien, 4 Runs), nicht mit dem Bedarf des Plans "
+          f"({_vor1463}, {_t1w1463[:70]!r})",
+          _vor1463 == (4, 4)
+          and ("runs are missing" in _t1w1463 or "fehlen" in _t1w1463))
+
+    # AENDERN, EINFRIEREN, SOFORT ZU - die Shopping list links
+    win.settings["bau_saved_plans"] = [{
+        "id": 91463, "label": "b1463", "type_id": 100, "qty": 1, "frozen": None,
+        "einkauf_stand": {"ts": 1000.0, "bts": 900.0, "orte": "all",
+                          "zeilen": {"200": ["Trit", 1, 1]}}}]
+    win.settings["sh_listen"] = {"trading": False, "plaene": ["91463"]}
+    win.settings["sh_plan_weg"] = []
+    win._bd_open_plan_id = 91463
+    import time as _tm1463
+    win._bd_esi_stock_ts = _tm1463.time() - 600
+    _dec1463("Process"); _vgl1463("Process 2")
+    _dlg1463._lade_offen = ()
+    win._bd_frozen_btn.setChecked(True)
+    _dlg1463.close(); _app.processEvents()
+    win._sh_plan_neu_rechnen()
+    _links1463 = {int(_r["type_id"]): int(_r["qty"]) for _r in win._sh_plan_rows}
+    check(f"b1463 geaendert, eingefroren, Fenster gleich zu: die Shopping "
+          f"list links traegt den NEUEN Stand ({_links1463})",
+          bool(_links1463) and _links1463 == _erg1463["Process 2"]
+          and 34205 in _links1463)
+except Exception as _e1463:                              # pragma: no cover
+    import traceback
+    traceback.print_exc()
+    _fail.append(f"b1463 Einkaufslisten: {type(_e1463).__name__}: {_e1463}")
+finally:
+    try:
+        _d1463 = win._offener_bauplan()
+        if _d1463 is not None:
+            _d1463.close()
+        _app.processEvents()
+        _cfg1463.save_settings, _cfg1463.save_settings_async = _sv1463
+    except Exception:
+        pass
+    for _k in [k for k in win.__dict__ if k.startswith(("_bd_", "_sh_plan"))
+               or k == "_reservierung_nach_einfrieren"]:
+        if _k not in _alt1463:
+            win.__dict__.pop(_k, None)
+    win.__dict__.update(_alt1463)
+    win.settings.clear()
+    win.settings.update(_alts1463)
+
+# ---------------------------------------------------------------- (b1465)
+# BLUEPRINTS-REITER UND FRACHT (emm1465). Discord Spaceballs 2, 16.12.2026:
+# "In Materials I got 30 required and 30 owned items. I am ready to build.
+# But ... Blueprints ... OWNED: 3 Runs (BPC) ... too few - 3 more runs".
+# Genau seine Zahlen, dazu die zwei gemessenen Fracht-Fehler.
+_alt1465 = {_k: _v for _k, _v in win.__dict__.items() if _k.startswith("_bd_")
+            or _k == "_item_volumes_with_esi_fix"}
+_alts1465 = dict(win.settings)
+try:
+    import eve_trader.config as _cfg1465
+    from PySide6.QtTest import QTest as _QT1465
+    from PySide6.QtWidgets import QCheckBox as _QCB1465, QTableWidget as _QTW1465
+    from eve_trader.ui.mw_helpers import bp_runs_wie_plan as _brp1465
+    _sv1465 = (_cfg1465.save_settings, _cfg1465.save_settings_async)
+    _cfg1465.save_settings = lambda _s: None
+    _cfg1465.save_settings_async = lambda _s: None
+    _M1465 = I.MANUFACTURING
+
+    class _Rez1465:
+        product_to_bp = {100: (900, _M1465, 1), 101: (901, _M1465, 1),
+                         102: (902, _M1465, 1), 103: (903, _M1465, 1)}
+        bp_materials = {(900, _M1465): [(101, 5), (102, 1)],
+                        (901, _M1465): [(103, 2)], (902, _M1465): [(200, 10)],
+                        (903, _M1465): [(200, 30)]}
+        activity_time = {(_b, _M1465): 60 for _b in (900, 901, 902, 903)}
+        activity_max_runs = {}
+        reaction_products = set()
+        relic_quellen = set()
+        invention_for_bpc = {}
+        bp_products = {}
+        item_cat = {}
+
+        def is_manufactured(self, t):
+            return t in self.product_to_bp
+    _N1465 = {100: "Schiff", 101: "Teil", 102: "Huelle", 103: "Vorteil", 200: "Trit"}
+    win.settings.update({
+        "bau_buy_surplus": 0, "bau_stock_scope": "all", "bau_structures": [],
+        "bau_freight_in_decision": False, "bau_reprocess_on": False,
+        "bau_transport_rate": 0.0, "bau_transport_trip_cost": 0.0,
+        "bau_transport_min_vol": 0, "bau_transport_min_flat": 0,
+        "bau_transport_rate_end": 0.0, "bau_saved_plans": []})
+
+    def _auf1465(rez, preise, menge, stock, satz=0.0, im_preis=False):
+        win.settings["bau_transport_rate"] = satz
+        win.settings["bau_freight_in_decision"] = im_preis
+        win._bd_pricemap = dict(preise)
+        win._bd_recipes = win._bd_recipes_basis = rez()
+        win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                        "tree_depth": 4, "stock": dict(stock), "invention": True,
+                        "me_map": {_t: 0 for _t in rez.product_to_bp}}
+        win._bd_type = 100
+        win._bd_qty = menge
+        win._bd_frozen = None
+        win._bd_own_bpc = False
+        win._bd_open_plan_id = None
+        win._bd_plan_cache = win._bd_teilkauf_cache = win._bd_ladder_result = None
+        win._bd_live_stock = dict(stock)
+        win._bd_echter_bestand = lambda: dict(stock)
+        _pl = I.production_plan(100, menge, preise.get, rez(), dict(win._bd_opts))
+        _tr = I.build_tree(100, preise.get, rez(), dict(win._bd_opts))
+        _sbd_frisch(100, "Schiff", {"tree": _tr, "names": dict(_N1465),
+                                    "sell": 9e7, "sell_is_contract": False,
+                                    "plan": _pl})
+        _QT1465.qWait(150)
+        win._bd_full_rebuild(); _app.processEvents()
+        return (win._bd_plan_ref or {}).get("plan") or {}
+
+    def _reiter1465(plan):
+        win._bd_owned_bp_cache = [
+            {"type_id": 900, "is_bpo": True, "quantity": 1, "runs": -1, "item_id": 1},
+            {"type_id": 901, "is_bpo": False, "quantity": 1, "runs": 3, "item_id": 2},
+            {"type_id": 902, "is_bpo": True, "quantity": 1, "runs": -1, "item_id": 3}]
+        win._bd_bp_fehler = None
+        win._bd_bp_im_vertrag = win._bd_bp_woanders = None
+        _rec = win._bd_recipes
+        _kette = _brp1465(I.full_build_chain(
+            100, win._bd_qty, _rec, dict(win._bd_opts)), plan.get("build_runs"))
+        _jobs = [{"tid": _t, "name": _N1465[_t], "runs": _r, "activity": _M1465,
+                  "base_time": 60, "is_end": _t == 100,
+                  "bp_id": _rec.product_to_bp[_t][0], "sci_skills": set()}
+                 for _t, _r in _kette.items()]
+        _tb = _QTW1465(0, 8)
+        _erg = win._fill_blueprint_tab(
+            _jobs, [{"can_mfg": True, "mfg_slots": 10}], _rec, _tb, type_id=100)
+        _aus = {}
+        for _i in range(_tb.rowCount()):
+            _w = _tb.cellWidget(_i, 6)
+            _aus[_tb.item(_i, 0).text()] = (
+                _tb.item(_i, 2).text(), _tb.item(_i, 5).text(),
+                " ".join(_l.text() for _l in _w.findChildren(QLabel)) if _w else "")
+        return _aus, _erg[0], _erg[1], [_n for _n, _q in (win._bd_bp_kaufliste or [])]
+    _P1465 = {100: 9e7, 101: 9e5, 102: 9e5, 103: 4e5, 200: 1.0}
+    _pl1465 = _auf1465(_Rez1465, _P1465, 6, {101: 30})
+    _lag1465, _fe1465, _wen1465, _kl1465 = _reiter1465(_pl1465)
+    check(f"b1465 30 gebraucht, 30 im Lager, Kopie mit 3 Runs: keine Runs "
+          f"verlangt, keine Warnung, nichts auf der Kaufliste - auch nicht "
+          f"fuer die Vorstufe ({_lag1465}, fehlt {_fe1465}, zu wenig "
+          f"{_wen1465}, kaufen {_kl1465})",
+          _lag1465["Teil Blueprint"][0] == "0"
+          and _lag1465["Teil Blueprint"][1] == "3 Runs (BPC)"
+          and ("in stock" in _lag1465["Teil Blueprint"][2]
+               or "im Lager" in _lag1465["Teil Blueprint"][2])
+          and ("not used" in _lag1465["Vorteil Blueprint"][2]
+               or "nicht gebraucht" in _lag1465["Vorteil Blueprint"][2])
+          and _fe1465 == 0 and _wen1465 == 0 and _kl1465 == [])
+    _pl1465 = _auf1465(_Rez1465, _P1465, 6, {})
+    _ohn1465, _fe1465, _wen1465, _kl1465 = _reiter1465(_pl1465)
+    check(f"b1465 Gegenfall ohne Lager: 30 Runs noetig, 27 fehlen, die "
+          f"Vorstufe ohne Blaupause bleibt rot und auf der Kaufliste "
+          f"({_ohn1465}, {_fe1465}/{_wen1465}, {_kl1465})",
+          _ohn1465["Teil Blueprint"][0] == "30" and "27" in _ohn1465["Teil Blueprint"][2]
+          and _ohn1465["Vorteil Blueprint"][0] == "60"
+          and _fe1465 == 1 and _wen1465 == 1 and _kl1465 == ["Vorteil Blueprint"])
+
+    # ---- FRACHT -------------------------------------------------------
+    class _Fra1465(_Rez1465):
+        product_to_bp = {100: (900, _M1465, 1), 300: (930, _M1465, 10)}
+        bp_materials = {(900, _M1465): [(300, 10)], (930, _M1465): [(200, 20)]}
+    _N1465[300] = "Teil300"
+    _PF1465 = {100: 50000.0, 200: 100.0, 300: 150.0}
+    win._item_volumes_with_esi_fix = lambda ids: (
+        {_t: {100: 5.0, 200: 0.0, 300: 1.0}[_t] for _t in ids
+         if _t in (100, 200, 300)}, set())
+    _st1465 = {}
+    win._bd_fenster_stand_merken = lambda prof, total, gross, fees, extra, transport, plan=None: (
+        _st1465.update(gewinn=prof, fracht=transport) or False)
+
+    def _lage1465():
+        win._bd_full_rebuild(); _app.processEvents()
+        return round(_st1465["gewinn"]), round(_st1465["fracht"])
+    _mh1465 = {}
+    for _g in (0.0, 5.0):
+        _auf1465(_Fra1465, _PF1465, 10, {}, satz=_g)
+        _null1465 = _lage1465()
+        win._bd_multi_hub_an = True
+        win._bd_buy_hub_a, win._bd_buy_hub_b = "jita", "amarr"
+        win._bd_buy_hub_fracht = {"jita": 20.0, "amarr": 20.0}
+        win._bd_mh_stand = {"books": {"jita": {300: [(150.0, 10000)]},
+                                      "amarr": {300: [(400.0, 10000)]}},
+                            "seiten": {}}
+        _mh1465[_g] = (_null1465, _lage1465())
+        win._bd_multi_hub_an = False
+        win._bd_buy_hub_a = win._bd_buy_hub_b = win._bd_mh_stand = None
+        win._bd_buy_hub_fracht = {}
+    check(f"b1465 mehrere Kauf-Hubs, 'Freight in decision' aus: abgezogen "
+          f"wird genau die Hub-Fracht (100 m3 x 20 = 2000), egal welcher "
+          f"globale Satz dasteht ({_mh1465})",
+          _mh1465[0.0][1][1] == 2000 and _mh1465[5.0][1][1] == 2000
+          and _mh1465[0.0][0][0] - _mh1465[0.0][1][0] == 2000
+          and _mh1465[0.0][1][0] == _mh1465[5.0][1][0])
+
+    def _frost1465():
+        win._bd_anderer_abruf_laeuft = lambda _q: False
+        win._bd_buecher_laden_gerade = lambda: False
+        win._bd_dialog._lade_offen = ()
+        win._bd_frozen_btn.setChecked(True); _app.processEvents()
+    _auf1465(_Fra1465, _PF1465, 10, {}, satz=10.0, im_preis=True)
+    _offen1465 = _lage1465()
+    _frost1465()
+    _satzf1465, _schf1465 = win._bd_fracht_felder
+    _f1 = _lage1465()
+    _gesperrt1465 = (_satzf1465.isEnabled(), _schf1465.isEnabled())
+    _schf1465.setChecked(False); _QT1465.qWait(800); _f2 = _lage1465()
+    _satzf1465.setValue(0.0); _QT1465.qWait(800); _f3 = _lage1465()
+    _auf1465(_Fra1465, _PF1465, 10, {}, satz=0.0, im_preis=True)
+    _ohne1465 = _lage1465()
+    _frost1465()
+    _satzf1465, _schf1465 = win._bd_fracht_felder
+    _frei1465 = _satzf1465.isEnabled()
+    _satzf1465.setValue(10.0); _QT1465.qWait(800); _f4 = _lage1465()
+    check(f"b1465 eingefroren MIT Fracht im Preis: Gewinn bleibt, egal was "
+          f"Schalter und Satz danach sagen, beide gesperrt ({_offen1465}, "
+          f"{_f1}, {_f2}, {_f3}, {_gesperrt1465}); OHNE Satz eingefroren: ein "
+          f"spaeterer Satz wird genau einmal abgezogen ({_ohne1465} -> {_f4})",
+          _offen1465 == _f1 == _f2 == _f3 and _gesperrt1465 == (False, False)
+          and _frei1465 is True and _f4[1] == 1000
+          and _ohne1465[0] - _f4[0] == 1000)
+except Exception as _e1465:                              # pragma: no cover
+    import traceback
+    traceback.print_exc()
+    _fail.append(f"b1465 Blueprints/Fracht: {type(_e1465).__name__}: {_e1465}")
+finally:
+    try:
+        _d1465 = win._offener_bauplan()
+        if _d1465 is not None:
+            _d1465.close()
+        _app.processEvents()
+        _cfg1465.save_settings, _cfg1465.save_settings_async = _sv1465
+    except Exception:
+        pass
+    for _k in [k for k in win.__dict__ if k.startswith("_bd_")
+               or k == "_item_volumes_with_esi_fix"]:
+        if _k not in _alt1465:
+            win.__dict__.pop(_k, None)
+    win.__dict__.update(_alt1465)
+    win.settings.clear()
+    win.settings.update(_alts1465)
+
+# ---------------------------------------------------------------- (b1414)
+# "GO TO SHOPPING LIST" BEI NICHT EINGEFRORENEM PLAN: DER FEHLENDE KNOPF
+# BLINKT (emm1414, Nutzer-Bild 13.12.2026). Der ECHTE Dialog des
+# Einkaufsfensters (nur `exec` stillgelegt), der echte Knopf.
+_alt1414 = {}
+_dlg1414 = None
+try:
+    from PySide6.QtWidgets import QDialog as _QD1414, QPushButton as _QPB1414
+    import eve_trader.config as _cfg1414
+    _alt1414 = {"plans": win.settings.get("bau_saved_plans", "<weg>"),
+                "listen": win.settings.get("sh_listen", "<weg>"),
+                "exec": _QD1414.exec,
+                "save": (_cfg1414.save_settings, _cfg1414.save_settings_async)}
+    _altw1414 = {_k: win.__dict__.get(_k, "<weg>")
+                 for _k in ("_bd_open_plan_id", "_bd_frozen", "_zur_shopping_liste",
+                            "_owned_and_selling", "_owned_where",
+                            "_bd_liste_blink_ziel", "shopping_load_prices")}
+    _cfg1414.save_settings = lambda _s: None
+    _cfg1414.save_settings_async = lambda _s: None
+    _P1414 = {100: 5000.0, 200: 100.0}
+    win._bd_pricemap = dict(_P1414)
+    win._bd_recipes = _Recipes()
+    win._bd_opts = {"me": 0, "te": 0, "job_pct": 0, "build_reactions": False,
+                    "tree_depth": 4, "stock": {200: 40}}
+    win._bd_type = 100
+    win._bd_qty = 10
+    _sbd_frisch(100, "Testship", {
+        "tree": I.build_tree(100, _P1414.get, _Recipes(), dict(win._bd_opts)),
+        "names": {100: "Testship", 200: "Testmat"}, "sell": 6000.0,
+        "sell_is_contract": False,
+        "plan": I.production_plan(100, 10, _P1414.get, _Recipes(),
+                                  dict(win._bd_opts))})
+    _dlg1414 = getattr(win, "_bd_dialog", None)
+    _app.processEvents()
+    win.settings["bau_saved_plans"] = [
+        {"id": 917001, "label": "b1414 Plan", "type_id": 100, "qty": 10}]
+    win._owned_and_selling = lambda: ({}, set())
+    win._owned_where = lambda _t: {}
+    win.shopping_load_prices = lambda: None
+    _gegangen1414 = []
+    win._zur_shopping_liste = lambda: _gegangen1414.append(1)
+    _fenster1414 = []
+    _QD1414.exec = lambda _d: (_fenster1414.append(_d), 0)[1]
+
+    def _klick1414():
+        """Einkaufsfenster oeffnen und 'Go to Shopping List' druecken ->
+        (Blink-Ziel, gibt es den Blink-Rahmen, Hinweistext da)."""
+        win._bd_liste_blink_ziel = "<nichts>"
+        win._bd_cl_rahmen = None
+        win._cart_conflict_filter([(200, "Testmat")], needed={200: 60},
+                                  show_all=True, copy_mode=True)
+        _app.processEvents()
+        _d = _fenster1414[-1]
+        _b = [_x for _x in _d.findChildren(_QPB1414)
+              if _x.text() in ("Go to Shopping List", "Zur Einkaufsliste")]
+        _b[0].click(); _app.processEvents()
+        return (win._bd_liste_blink_ziel,
+                getattr(win, "_bd_cl_rahmen", None) is not None)
+    # 1) gespeichert, aber nicht eingefroren -> "Freeze plan" blinkt
+    win._bd_open_plan_id, win._bd_frozen = 917001, None
+    _nicht_fest1414 = _klick1414()
+    # 2) noch gar nicht gespeichert -> "Save build plan" blinkt
+    win._bd_open_plan_id = None
+    _nicht_gesp1414 = _klick1414()
+    # 3) gespeichert UND eingefroren -> kein Blinken, es geht zur Liste
+    win.settings["bau_saved_plans"][0]["frozen"] = {"plan_snapshot": {"x": 1},
+                                                    "ts": 1.0}
+    win._bd_open_plan_id = 917001
+    _fest1414 = _klick1414()
+    check("b1414 'Go to Shopping List' bei einem Plan, der noch nicht so weit "
+          "ist: gespeichert, aber nicht eingefroren -> der Knopf 'Freeze plan' "
+          "blinkt; noch nicht gespeichert -> 'Save build plan' blinkt; "
+          "gespeichert und eingefroren -> kein Blinken, es geht zur Liste "
+          f"({_nicht_fest1414[1]}, {_nicht_gesp1414[1]}, {_fest1414}, "
+          f"{_gegangen1414})",
+          _nicht_fest1414 == (win._bd_frozen_btn, True)
+          and _nicht_gesp1414 == (win._bd_save_btn, True)
+          and _fest1414 == ("<nichts>", False) and _gegangen1414 == [1])
+except Exception as _e1414:                               # pragma: no cover
+    import traceback as _tb1414
+    _fail.append(f"b1414 Go to Shopping List blinkt: {type(_e1414).__name__}: "
+                 f"{_e1414} | " + _tb1414.format_exc()[-500:])
+finally:
+    if "exec" in _alt1414:
+        _QD1414.exec = _alt1414["exec"]
+    if "save" in _alt1414:
+        (_cfg1414.save_settings, _cfg1414.save_settings_async) = _alt1414["save"]
+    try:
+        if _dlg1414 is not None:
+            _dlg1414.close()
+        _app.processEvents()
+    except Exception:
+        pass
+    for _k1414, _w1414 in (_alt1414 and _altw1414 or {}).items():
+        if _w1414 == "<weg>":
+            win.__dict__.pop(_k1414, None)
+        else:
+            setattr(win, _k1414, _w1414)
+    for _k1414, _s1414 in (("plans", "bau_saved_plans"), ("listen", "sh_listen")):
+        if _k1414 in _alt1414:
+            if _alt1414[_k1414] == "<weg>":
+                win.settings.pop(_s1414, None)
+            else:
+                win.settings[_s1414] = _alt1414[_k1414]
+
+# ---------------------------------------------------------------- (b1428)
+# BENUTZERFREUNDLICHKEIT BLOCK 1 + 2 (emm1428, Nutzer 13.12.2026: "nurnoch
+# charakter auswahl oben" / "Refresh ja mach das, ich will sowieso nicht das
+# jemand refresh drueckt" / "Listen Spalten ja").
+try:
+    import time as _zeit1428
+    import eve_trader.ui.main_window as _mw1428
+    _altl1428 = _mw1428.store.list_characters
+    _altw1428 = dict(win.settings.get("ui_char_wahl") or {})
+    _altra1428 = win.__dict__.get("refresh_all", "<weg>")
+    _altts1428 = win.__dict__.get("_pf_frisch_ts", "<weg>")
+    _altcid1428 = win.settings.get("client_id", "<weg>")
+    _seiten1428 = ("pf_char", "tx_char", "pr_char", "sh_char", "ord_char")
+    # DEN INHALT ALLER CHARAKTER-FELDER MERKEN UND GENAU SO ZURUECKGEBEN:
+    # spaetere Bloecke (b1246, b1293) arbeiten mit den Eintraegen, die im
+    # Testfenster schon stehen - ein "sauberer" Neuaufbau naehme sie weg.
+    _felder1428 = {}
+    for _n1428 in win._CHAR_COMBOS:
+        _c1428 = getattr(win, _n1428, None)
+        if _c1428 is not None:
+            _felder1428[_n1428] = (
+                [(_c1428.itemIcon(_i), _c1428.itemText(_i), _c1428.itemData(_i))
+                 for _i in range(_c1428.count())], _c1428.currentIndex())
+    try:
+        _mw1428.store.list_characters = lambda: [
+            {"character_id": 111, "character_name": "Alpha"},
+            {"character_id": 222, "character_name": "Beta"}]
+        win._reload_character_combos()
+        win.g_char.setCurrentIndex(win.g_char.findData(222)); _app.processEvents()
+        _folgt1428 = [getattr(win, _n).currentData() for _n in _seiten1428]
+        # ein Seiten-Feld weicht ab (gemerkt aus einer alten Fassung): beim
+        # Neuaufbau zaehlt die Auswahl OBEN.
+        win.pf_char.blockSignals(True)
+        win.pf_char.setCurrentIndex(win.pf_char.findData(111))
+        win.pf_char.blockSignals(False)
+        win._reload_character_combos()
+        _nach1428 = [getattr(win, _n).currentData() for _n in _seiten1428]
+        eq("b1428 die fuenf Charakter-Auswahlen der Seiten sind ausgeblendet "
+           "und folgen der Auswahl oben - auch ein abweichend gemerktes Feld "
+           "steht nach dem Neuaufbau auf dem Charakter von oben",
+           ([getattr(win, _n).isHidden() for _n in _seiten1428],
+            _folgt1428, _nach1428, win.g_char.currentData()),
+           ([True] * 5, [222] * 5, [222] * 5, 222))
+        # DAS PORTFOLIO HOLT SICH SELBST FRISCHE DATEN
+        _ruf1428 = []
+        win.refresh_all = lambda *, overlay=True: _ruf1428.append(overlay)
+        win.settings["client_id"] = "b1428"
+        _jz1428 = _zeit1428.time()
+        win._pf_frisch_ts = _jz1428 - 60
+        _frisch1428 = win._pf_auto_aktualisieren()
+        win._pf_frisch_ts = _jz1428 - win.PF_AUTO_SEKUNDEN - 5
+        _alt1428 = win._pf_auto_aktualisieren()
+        win.refresh_btn.setEnabled(False)
+        _laeuft1428 = win._pf_auto_aktualisieren()
+        win.refresh_btn.setEnabled(True)
+        win.settings["client_id"] = ""
+        _ohne1428 = win._pf_auto_aktualisieren()
+        win.settings["client_id"] = "b1428"
+        # ... und der ECHTE Weg: der Wechsel auf die Portfolio-Seite
+        win._go_tab("shopping"); _app.processEvents()
+        _ruf1428[:] = []
+        win._go_tab("portfolio"); _app.processEvents()
+        _seite1428 = list(_ruf1428)
+        win._pf_frisch_ts = _zeit1428.time()
+        win._go_tab("shopping"); win._go_tab("portfolio"); _app.processEvents()
+        eq("b1428 Portfolio: Daten juenger als 30 Minuten -> nichts; aelter -> "
+           "refresh_all still im Hintergrund (ohne Ladefenster); laeuft schon "
+           "einer oder fehlt die Verknuepfung -> nichts; der Wechsel auf die "
+           "Seite loest es aus, bei frischen Daten nicht noch einmal",
+           (win.PF_AUTO_SEKUNDEN, _frisch1428, _alt1428, _laeuft1428, _ohne1428,
+            _seite1428, list(_ruf1428)),
+           (1800, False, True, False, False, [False], [False]))
+    finally:
+        _mw1428.store.list_characters = _altl1428
+        win.settings["ui_char_wahl"] = _altw1428
+        for _k1428, _w1428 in (("refresh_all", _altra1428),
+                               ("_pf_frisch_ts", _altts1428)):
+            if _w1428 == "<weg>":
+                win.__dict__.pop(_k1428, None)
+            else:
+                setattr(win, _k1428, _w1428)
+        if _altcid1428 == "<weg>":
+            win.settings.pop("client_id", None)
+        else:
+            win.settings["client_id"] = _altcid1428
+        win.refresh_btn.setEnabled(True)
+        for _n1428, (_eintr1428, _ix1428) in _felder1428.items():
+            _c1428 = getattr(win, _n1428)
+            _c1428.blockSignals(True)
+            _c1428.clear()
+            for _ic1428, _tx1428, _da1428 in _eintr1428:
+                _c1428.addItem(_ic1428, _tx1428, _da1428)
+            _c1428.setCurrentIndex(_ix1428)
+            _c1428.blockSignals(False)
+    # TEXTE, DIE ETWAS ANDERES SAGTEN ALS DER KNOPF
+    _hubtip1428 = win.g_hub.toolTip()
+    check("b1428 der Hub-Tooltip traegt BEIDE Saetze (gilt fuer alle Reiter + "
+          f"Rechtsklick entfernt) ({_hubtip1428!r})",
+          ("all tabs" in _hubtip1428 or "alle Reiter" in _hubtip1428
+           or "alle Tabs" in _hubtip1428)
+          and ("Right-click" in _hubtip1428 or "Rechtsklick" in _hubtip1428))
+    eq("b1428 Sell list: die Haken-Spalte heisst 'Done' (in Profits bleibt "
+       "'Sold' die verkaufte Stueckzahl); Shopping list: 'Best sell'; "
+       "Transactions: 'Still selling' / 'Still buying'; der Refresh-Knopf "
+       "des Portfolios hat einen Tooltip, der in Transactions nur EINEN Pfeil",
+       (win.sell_table.horizontalHeaderItem(0).text() in ("Done", "Fertig"),
+        win.pr_table.horizontalHeaderItem(1).text() in ("Sold", "Verkauft"),
+        win.sh_table.horizontalHeaderItem(5).text() in ("Best sell", "Bester Verkauf"),
+        win.tx_table.horizontalHeaderItem(4).text() in ("Still selling", "Noch im Verkauf"),
+        win.tx_table.horizontalHeaderItem(8).text() in ("Still buying", "Noch im Kauf"),
+        bool(win.refresh_btn.toolTip()),
+        win.tx_refresh.text() in ("Refresh", "Aktualisieren")),
+       (True, True, True, True, True, True, True))
+except Exception as _e1428:
+    check("b1428 Benutzerfreundlichkeit: " + type(_e1428).__name__ + ": "
+          + str(_e1428), False)
+
+# ---------------------------------------------------------------- (b1429)
+# "WILLST DU AN DIESEM HUB KAUFEN?" (emm1429, Nutzer 13.12.2026: "wenn man
+# auf Copy Multiibuy klickt, sollte eine Popup kommen und fragen -> Willst du
+# von RD- kaufen ? wenn nicht aendere den Global Hub oben ( lass blinken )").
+try:
+    from PySide6.QtWidgets import QApplication as _QA1429
+    from eve_trader import store as _st1429
+    _alt1429 = (win.__dict__.get("_hub_kauf_fragen", "<weg>"),
+                win.__dict__.get("_hub_bestaetigt", "<weg>"),
+                win.__dict__.get("_active_hub_label", "<weg>"),
+                _st1429.list_shopping, win.settings.get("sh_listen", "<weg>"))
+    _fragen1429, _antwort1429, _hub1429 = [], [False], ["b1429 Hub A"]
+    _art1430 = []
+    try:
+        win._hub_kauf_fragen = lambda hub, art="buy": (
+            _fragen1429.append(hub), _art1430.append(art), _antwort1429[0])[2]
+        win._active_hub_label = lambda: _hub1429[0]
+        win._hub_bestaetigt = None
+        _st1429.list_shopping = lambda: [
+            {"id": 7, "type_id": 916101, "name": "b1429 Ware", "qty": 4,
+             "buy_price": 0, "sell_price": 0, "done": 0, "source": "",
+             "sugg_qty": 0}]
+        win._sh_listen_setzen(True, [], preise=False)
+        _QA1429.clipboard().setText("b1429 leer")
+        win.shopping_copy(); _app.processEvents()          # Nein
+        _nein1429 = (_QA1429.clipboard().text(), list(_fragen1429))
+        _antwort1429[0] = True
+        win.shopping_copy(); _app.processEvents()          # Ja
+        _ja1429 = (_QA1429.clipboard().text(), len(_fragen1429))
+        win.shopping_copy(); _app.processEvents()          # derselbe Hub
+        _wieder1429 = len(_fragen1429)
+        _hub1429[0] = "b1429 Hub B"
+        win.shopping_copy(); _app.processEvents()          # anderer Hub
+        # datiert 14.12.2026 (emm1439) - SICHTBAR UMGEDREHT: die Frage haelt
+        # das Kopieren nicht mehr auf (Nutzer: "ich haette das gerne direkt
+        # trotzdem im Clipboard"). Auch bei Nein ist kopiert (vorher blieb
+        # die Zwischenablage leer).
+        eq("b1429 'Copy multibuy' fragt nach dem Hub, kopiert aber IMMER "
+           "sofort - auch bei Nein; nach einem Ja fragt derselbe Hub nicht "
+           "wieder; ein anderer Hub fragt erneut",
+           (_nein1429, _ja1429, _wieder1429, list(_fragen1429)),
+           (("b1429 Ware 4", ["b1429 Hub A"]), ("b1429 Ware 4", 2), 2,
+            ["b1429 Hub A", "b1429 Hub A", "b1429 Hub B"]))
+        # (b1430) DIE FRAGE AN DEN DREI ANDEREN STELLEN (emm1430, Nutzer
+        # 14.12.2026: "Ja, an allen drei"): Knopf "Buy order" der Zeile,
+        # Preise der Sell list (einzeln und als Liste) - Kaufen und
+        # Verkaufen merken sich getrennt; der Preis der Plan-Karte fragt nie.
+        _hub1429[0] = "b1430 Hub C"
+        _antwort1429[0] = False
+        _fragen1429[:] = []; _art1430[:] = []
+        _kopiert1430 = []
+        _altcb1430 = (win.__dict__.get("_copy_buy_price", "<weg>"),
+                      win.__dict__.get("_copied_popup", "<weg>"),
+                      win.__dict__.get("_sell_rows", "<weg>"))
+        try:
+            win._copy_buy_price = lambda pr, nm: _kopiert1430.append(("buy", pr))
+            win._copied_popup = lambda *a, **k: None
+            win._sh_buy_klick(5.0, "b1430 X", {"type_id": 916101, "qty": 1})
+            _QA1429.clipboard().setText("b1430 leer")
+            win._copy_sell_price(12.5, "b1430 X", "markt")
+            _nein1430 = (list(_kopiert1430), _QA1429.clipboard().text(),
+                         list(_art1430))
+            _antwort1429[0] = True
+            win._sh_buy_klick(5.0, "b1430 X", {"type_id": 916101, "qty": 1})
+            win._copy_sell_price(12.5, "b1430 X", "markt")
+            _ja1430 = (list(_kopiert1430), _QA1429.clipboard().text())
+            _n1430 = len(_fragen1429)
+            win._sh_buy_klick(5.0, "b1430 X", {"type_id": 916101, "qty": 1})
+            win._copy_sell_price(13.5, "b1430 X", "markt")
+            win.shopping_copy(); _app.processEvents()
+            _still1430 = len(_fragen1429) - _n1430
+            # die Plan-Karte fragt nie - auch an einem neuen Hub nicht
+            _hub1429[0] = "b1430 Hub D"
+            win._copy_sell_price(99.0, "b1430 X", "bauplan")
+            _karte1430 = (len(_fragen1429) - _n1430, _QA1429.clipboard().text())
+            # ... die ganze Sell list schon (Nein -> nichts kopiert)
+            _antwort1429[0] = False
+            from types import SimpleNamespace as _SN1439
+            win._sell_rows = [_SN1439(type_id=916201, jita_sell_min=7.5,
+                                      name="b1430 Y")]
+            _szp1439 = win.__dict__.get("_sell_zeilen_preis", "<weg>")
+            win._sell_zeilen_preis = lambda _h, _s, _t: (7.5, "markt")
+            _QA1429.clipboard().setText("b1430 leer")
+            try:
+                win._sell_copy_list()
+            finally:
+                if _szp1439 == "<weg>":
+                    win.__dict__.pop("_sell_zeilen_preis", None)
+                else:
+                    win._sell_zeilen_preis = _szp1439
+            _liste1430 = (_QA1429.clipboard().text(), _art1430[-1])
+        finally:
+            for _k1430, _w1430 in zip(("_copy_buy_price", "_copied_popup",
+                                       "_sell_rows"), _altcb1430):
+                if _w1430 == "<weg>":
+                    win.__dict__.pop(_k1430, None)
+                else:
+                    setattr(win, _k1430, _w1430)
+        # datiert 14.12.2026 (emm1439) - SICHTBAR UMGEDREHT: auch bei Nein
+        # ist schon kopiert (vorher ([], "b1430 leer", ...) und "b1430 leer").
+        eq("b1430 die Hub-Frage an den anderen Stellen: 'Buy order' und der "
+           "Preis der Sell list kopieren IMMER, die Frage kommt danach - "
+           "Kaufen und Verkaufen fragen je einmal, nach einem Ja am selben "
+           "Hub nicht mehr (auch 'Copy multibuy' nicht); der Preis der "
+           "Plan-Karte fragt nie; die ganze Sell list fragt als Verkauf",
+           (_nein1430, _ja1430, _still1430, _karte1430, _liste1430),
+           (([("buy", 5.0)], "12.5", ["buy", "sell"]),
+            ([("buy", 5.0), ("buy", 5.0)], "12.5"), 0, (0, "99"),
+            ("b1430 Y 7.50", "sell")))
+        # der blinkende Rahmen liegt ueber der Hub-Auswahl und geht wieder weg
+        win._hub_blinken(True); _app.processEvents()
+        _r1429 = win._hub_blink_rahmen
+        _an1429 = (_r1429 is not None and win._hub_blink_timer.isActive(),
+                   _r1429.geometry().contains(
+                       win.g_hub.mapTo(win, win.g_hub.rect().center()))
+                   if _r1429 is not None else None)
+        win._hub_blinken(False); _app.processEvents()
+        eq("b1429 das Blinken: ein Rahmen ueber der Hub-Auswahl mit laufendem "
+           "Takt; 'aus' nimmt Rahmen und Takt wieder weg",
+           (_an1429, win._hub_blink_rahmen, win._hub_blink_timer.isActive()),
+           ((True, True), None, False))
+        check("b1429 die echte Frage ist ein Fenster mit Ja/Nein (im Testlauf "
+              "stillgelegt, hier nur ihr Vorhandensein)",
+              callable(_hub_fragen_echt1429)
+              and _hub_fragen_echt1429.__name__ == "_hub_kauf_fragen")
+    finally:
+        for _k1429, _w1429 in zip(("_hub_kauf_fragen", "_hub_bestaetigt",
+                                   "_active_hub_label"), _alt1429[:3]):
+            if _w1429 == "<weg>":
+                win.__dict__.pop(_k1429, None)
+            else:
+                setattr(win, _k1429, _w1429)
+        _st1429.list_shopping = _alt1429[3]
+        if _alt1429[4] == "<weg>":
+            win.settings.pop("sh_listen", None)
+        else:
+            win.settings["sh_listen"] = _alt1429[4]
+        win._hub_blinken(False)
+except Exception as _e1429:
+    check("b1429 Hub-Frage: " + type(_e1429).__name__ + ": " + str(_e1429), False)
+
+# ---------------------------------------------------------------- (b1431)
+# DIE SUMME DER SHOPPING LIST SAGT, WAS IHR FEHLT (emm1431, Nutzer-Bild
+# 13.12.2026: "Total cost 658'860'475" aus 5 von 12 Zeilen am Hub RD-G2R).
+try:
+    from eve_trader import store as _st1431
+    _alt1431 = (_st1431.list_shopping, win.settings.get("sh_listen", "<weg>"),
+                dict(win.__dict__.get("_sh_ladders") or {}),
+                win.__dict__.get("_prices", "<weg>"))
+    _TA1431, _TB1431, _TC1431 = 917101, 917102, 917103
+
+    def _z1431(_i, _tid, _q):
+        return {"id": _i, "type_id": _tid, "name": "b1431 %d" % _tid, "qty": _q,
+                "buy_price": 0, "sell_price": 0, "done": 0, "source": "",
+                "sugg_qty": 0}
+    try:
+        _st1431.list_shopping = lambda: [_z1431(1, _TA1431, 10),
+                                         _z1431(2, _TB1431, 5),
+                                         _z1431(3, _TC1431, 7)]
+        win._prices = {}
+        win._sh_listen_setzen(True, [], preise=False)
+        # A hat Sell-Orders, B gibt es am Hub nicht (leeres Buch), C ist
+        # noch gar nicht geladen.
+        win._sh_ladders = {_TA1431: {"buy": [(9.0, 100)], "sell": [(10.0, 100)]},
+                           _TB1431: {"buy": [], "sell": []}}
+        win._render_shopping(); _app.processEvents()
+        _txt1431 = win.sh_t_ohne.text()
+        _mit1431 = (not win.sh_t_ohne.isHidden(), "2" in _txt1431 and "3" in _txt1431,
+                    win.sh_t_cost.text().replace("\u202f", "").replace("'", ""))
+        # (b1438) DIE ZAHL DES MULTIBUY-FENSTERS: A (10 Stueck) braucht zwei
+        # Orders - 4 zu 10, 6 zu 20. "Total cost" = 40 + 120 + 50 + 70 = 280;
+        # das Fenster im Spiel zeigt 10 x 20 + 50 + 70 = 320.
+        win._sh_ladders = {_TA1431: {"buy": [(9.0, 100)],
+                                     "sell": [(10.0, 4), (20.0, 100)]},
+                           _TB1431: {"buy": [(9.0, 100)], "sell": [(10.0, 100)]},
+                           _TC1431: {"buy": [(9.0, 100)], "sell": [(10.0, 100)]}}
+        win._render_shopping(); _app.processEvents()
+        _fen1438 = (not win.sh_t_fenster.isHidden(), win.sh_t_fenster.text(),
+                    win.sh_t_cost.text().replace("'", ""))
+        # GEGENFALL: alle drei haben einen Preis -> kein Hinweis.
+        win._sh_ladders = {_t: {"buy": [(9.0, 100)], "sell": [(10.0, 100)]}
+                           for _t in (_TA1431, _TB1431, _TC1431)}
+        win._render_shopping(); _app.processEvents()
+        check("b1438 Shopping list: braucht eine Zeile mehrere Orders, steht "
+              "neben 'Total cost' (280) die Zahl des Multibuy-Fensters (320 = "
+              "teuerste noetige Order x Menge); reicht ueberall die erste "
+              f"Order, ist sie weg ({_fen1438}, {win.sh_t_fenster.isHidden()})",
+              _fen1438[0] and "320" in _fen1438[1]
+              and _fen1438[2].startswith("280")
+              and win.sh_t_fenster.isHidden())
+        check("b1431 Shopping list: 2 von 3 Zeilen ohne Preis (eine ohne "
+              "Sell-Orders am Hub, eine nicht geladen) -> der Hinweis neben "
+              "der Summe nennt beide Zahlen, die Summe zaehlt nur die eine "
+              "Zeile (10 x 10); haben alle einen Preis, ist der Hinweis weg "
+              f"({_mit1431}, {_txt1431!r}, {win.sh_t_ohne.isHidden()})",
+              _mit1431[0] and _mit1431[1] and _mit1431[2].startswith("100")
+              and win.sh_t_ohne.isHidden())
+    finally:
+        _st1431.list_shopping = _alt1431[0]
+        if _alt1431[1] == "<weg>":
+            win.settings.pop("sh_listen", None)
+        else:
+            win.settings["sh_listen"] = _alt1431[1]
+        win._sh_ladders = _alt1431[2]
+        if _alt1431[3] == "<weg>":
+            win.__dict__.pop("_prices", None)
+        else:
+            win._prices = _alt1431[3]
+        win._render_shopping()
+    # CHECKLISTE DES BAUPLANS: speichern -> einfrieren -> kaufen
+    # (die Knoepfe entstehen in der Reihenfolge der Liste - gelesen wird
+    # die Reihenfolge der Schluessel, kein Zugriff auf ein evtl. schon
+    # geschlossenes Fenster)
+    _bt1431 = dict(getattr(win, "_bd_cl_btns", None) or {})
+    _grid1431 = {_k1431: _i1431 for _i1431, _k1431 in enumerate(_bt1431)}
+    check("b1431 Checkliste am Fenster: 'Plan saved?' steht vor 'Plan frozen?' "
+          f"und das vor 'Materials bought?' ({_grid1431})",
+          len(_bt1431) >= 6
+          and 0 <= _grid1431.get("gespeichert", -1) < _grid1431.get("frost", -1)
+          < _grid1431.get("einkauf", -1))
+except Exception as _e1431:
+    check("b1431 Summe/Checkliste: " + type(_e1431).__name__ + ": "
+          + str(_e1431), False)
 
 # ---------------------------------------------------------------- (b208)
 # DER BAUPLAN-KOPF SAGT, WIE ALT DIE ESI-DATEN SIND (emm560, Nutzer
@@ -32138,10 +36585,129 @@ try:
            (True, 2))
         check("b1149 ... und das Fenster zeigt danach dasselbe wie vorher",
               _bild1139(_dlg1139) == _vor1139)
+        # (b1469) ALLE ABRUFE DES OEFFNENS WARTEN AUFEINANDER (emm1469):
+        # laeuft der Scan der Kauf-Hubs, merken Bestand, ESI und Orderbuecher
+        # nur vor; der letzte rechnet EINMAL fuer alle.
+        _n1469 = _z1143()
+        win._bd_stock_busy_seit = None
+        win._bd_mh_scan_seit = _t1149.monotonic()
+        _w1469 = [win._bd_rebuild_oder_sammeln(_q)
+                  for _q in ("stock", "esi", "buecher")]
+        _m1469 = _z1143() - _n1469
+        win._bd_mh_scan_seit = None
+        _l1469 = win._bd_rebuild_oder_sammeln("mh")
+        eq("b1469 waehrend die Kauf-Hubs laden, rechnet kein anderer Abruf; "
+           "danach genau EINE Rechnung fuer alle, keine Schuld bleibt",
+           (_w1469, _m1469, _l1469, _z1143() - _n1469,
+            bool(win._bd_rebuild_schuld)),
+           ([False] * 3, 0, True, 1, False))
+        _n1469 = _z1143()
+        win._bd_buecher_seit = _t1149.monotonic()
+        _b1469 = win._bd_rebuild_oder_sammeln("stock")
+        win._bd_buecher_seit = (_t1149.monotonic()
+                                - win.STOCK_BUSY_MAX_S - 1.0)
+        eq("b1469 auch auf nachladende Orderbuecher wird gewartet, aber "
+           "hoechstens 60 s: danach zahlt das Netz",
+           (_b1469, win._bd_rebuild_netz(), win._bd_rebuild_netz(),
+            _z1143() - _n1469), (False, True, False, 1))
+        win._bd_buecher_seit = None
+        check("b1469 ... und das Fenster zeigt danach dasselbe wie vorher",
+              _bild1139(_dlg1139) == _vor1139)
+        # (b1469) REZEPTBAUM ERST BEIM AUFKLAPPEN (emm1469).
+        # Der Testplan hat nur drei Zeilen - hier haengt ein tieferer Baum
+        # (drei Ebenen) im Baum-Merker, den jedes Neurechnen zeichnet.
+        _tw1469 = win._bd_rezept_baum
+        _tc1469 = win._bd_tree_cache
+        _wz1469 = dict(_tc1469[1])
+        _c1469 = dict(_wz1469["components"][0])
+
+        def _k1469(_tid, *_kinder):
+            return dict(_c1469, type_id=_tid, decision="build", qty=2.0,
+                        subtree=({"output_qty": 1, "components": list(_kinder)}
+                                 if _kinder else None))
+        _wz1469["components"] = [
+            _k1469(_c1469["type_id"], _k1469(34, _k1469(35), _k1469(36)),
+                   _k1469(37)),
+            # datiert 17.12.2026: auch hier drei Ebenen - eine einzelne
+            # fehlende Ebene baut schon das Aufklapp-Signal nach, dann war
+            # "Expand all" nicht geprueft (Gegenprobe war BLIND).
+            _k1469(38, _k1469(39, _k1469(40)))]
+        win._bd_tree_cache = (_tc1469[0], _wz1469)
+        win._bd_full_rebuild(); _app.processEvents()
+        _voll1469 = win._bd_baum_bild()
+
+        def _alle1469(_it, _aus):
+            _aus.append(_it)
+            for _i in range(_it.childCount()):
+                _alle1469(_it.child(_i), _aus)
+            return _aus
+
+        def _offen1469():
+            """Zeilen mit Pfeil, deren Inhalt noch fehlt."""
+            return [_i for _i in _alle1469(_tw1469.topLevelItem(0), [])
+                    if _i.data(0, Qt.UserRole + 69)]
+        win.BAUM_FAUL_AB = 1
+        try:
+            win._bd_full_rebuild(); _app.processEvents()
+            _zu1469 = win._bd_baum_bild()
+            _o1469 = _offen1469()
+            _tid1469 = _o1469[0].data(0, Qt.UserRole) if _o1469 else None
+            if _o1469:
+                _o1469[0].setExpanded(True)       # = Klick auf den Pfeil
+            _app.processEvents()
+            _auf1469 = win._bd_baum_bild()
+            win._bd_full_rebuild(); _app.processEvents()
+            _bleibt1469 = [_i for _i in _alle1469(_tw1469.topLevelItem(0), [])
+                           if _i.data(0, Qt.UserRole) == _tid1469
+                           and _i.isExpanded() and _i.childCount()]
+            _wie1469 = win._bd_baum_bild() == _auf1469
+            win._bd_baum_alles_bauen()
+            _alles1469 = win._bd_baum_bild()
+        finally:
+            win.__dict__.pop("BAUM_FAUL_AB", None)
+            win._bd_full_rebuild(); _app.processEvents()
+        check(f"b1469 Rezeptbaum: grosse Plaene bauen nur die oberste Ebene "
+              f"({_voll1469} -> {_zu1469}), der Pfeil baut den Rest "
+              f"({_auf1469}), ein Neurechnen laesst es offen "
+              f"({len(_bleibt1469)}, {_wie1469}); ganz aufgebaut ist er Zeile "
+              f"fuer Zeile derselbe wie bisher ({_alles1469})",
+              _zu1469[0] < _auf1469[0] <= _voll1469[0] and _bleibt1469
+              and _wie1469 and _alles1469 == _voll1469)
+        # ("Expand all" baut vorher alles - der Knopf des Fensters.)
+        _ex1469 = win._bd_baum_alle_btn
+        # datiert 18.12.2026: dazu wird gezaehlt, dass der Knopf den Baum
+        # ERST ganz baut und dann aufklappt. GEMESSEN: ohne diesen Aufruf
+        # baut Qt die Zeilen ueber das Aufklapp-Signal auch (waehrend es den
+        # Baum auslegt) - das Bild war gleich, die Gegenprobe zweimal BLIND.
+        # Darauf soll sich der Knopf nicht verlassen.
+        _ruf1469 = []
+        win.BAUM_FAUL_AB = 1
+        try:
+            win._bd_full_rebuild()
+            _echt1469 = win._bd_baum_alles_bauen
+            win._bd_baum_alles_bauen = (
+                lambda: (_ruf1469.append(len(_offen1469())), _echt1469())[1])
+            if _ex1469 is not None:
+                _ex1469.setChecked(True)
+            _exb1469 = win._bd_baum_bild()
+        finally:
+            win.__dict__.pop("BAUM_FAUL_AB", None)
+            if _ex1469 is not None:
+                _ex1469.setChecked(False)
+            win._bd_full_rebuild(); _app.processEvents()
+        eq("b1469 'Expand all' zeigt auch bei grossen Plaenen jede Zeile, und "
+           "der Knopf baut sie selbst (einmal, solange noch Zeilen fehlen), "
+           "bevor er aufklappt",
+           (_exb1469, len(_ruf1469), bool(_ruf1469 and _ruf1469[0] > 0)),
+           (_voll1469, 1, True))
+        win._bd_tree_cache = _tc1469
+        win._bd_full_rebuild(); _app.processEvents()
     finally:
         win._bd_esi_busy = _busy1143
         win._bd_rebuild_schuld = False
         win._bd_stock_busy_seit = None
+        win._bd_mh_scan_seit = None
+        win._bd_buecher_seit = None
     _q1143 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
     check("b1143 verdrahtet: der Bestands-Abruf geht ueber die Sammelstelle; "
           "Fehlerweg und Fehlermeldung des ESI-Abrufs holen nach",
@@ -32389,16 +36955,37 @@ try:
               and all(("buy orders" in k.cap_lbl.text()
                        or "Buy-Orders" in k.cap_lbl.text())
                       for k in _kar1258))
+        # (b1437) DIE ZEILE "Material" DER DETAILS SCHALTET MIT (emm1437).
+        from eve_trader.ui.mw_basis import isk as _isk1437
+        _lb1437 = getattr(win, "_bd_detail_val_lbls", None) or {}
+        _cp1437 = getattr(win, "_bd_detail_caps", None) or {}
+        _buy1437 = (_lb1437["Material"].text(),
+                    _cp1437["Material"].text() if _cp1437.get("Material") else "")
+        check(f"b1437 Buy-Ansicht: die Zeile 'Material' zeigt den Buy-Order-"
+              f"Wert und heisst '... (buy orders)' ({_buy1437}, "
+              f"{_in1258.get('mat')})",
+              _buy1437[0] == _isk1437(float(_in1258.get("mat") or 0),
+                                      suffix=False)
+              and ("buy orders" in _buy1437[1] or "Buy-Orders" in _buy1437[1]))
         _pl_nach1258 = (win._bd_plan_ref.get("plan") or {})
-        check(f"b1258 NUR ANSICHT: Plan und Einkaufsliste bleiben bei den "
-              f"Sell-Preisen ({_pl_nach1258.get('total_cost')}, "
-              f"{_pl_nach1258.get('buy')})",
-              abs(float(_pl_nach1258.get("total_cost") or 0) - 1260.0) < 0.01
+        # datiert 14.12.2026 (emm1445): "Buy" ist keine reine Ansicht mehr
+        # (Nutzer: "die richtigen Preise und die richtige rechnung sieht
+        # jeweils") - der PLAN selbst rechnet mit Buy-Order-Preisen. Die
+        # Einkaufsliste bleibt hier dieselbe (nichts davon ist baubar).
+        check(f"b1258 Buy-Modus: der Plan selbst traegt die Buy-Order-Summe "
+              f"({_pl_nach1258.get('total_cost')} soll {_soll1258:.2f}), die "
+              f"Einkaufsliste bleibt ({_pl_nach1258.get('buy')})",
+              abs(float(_pl_nach1258.get("total_cost") or 0) - _soll1258) < 0.01
               and {int(k): int(v) for k, v in
                    (_pl_nach1258.get("buy") or {}).items()}
               == {200: 10, 201: 4, 202: 2})
         if _btn1258[0] is not None:
             _btn1258[0].click(); _app.processEvents()
+        _sell1437 = (_lb1437["Material"].text(),
+                     _cp1437["Material"].text() if _cp1437.get("Material") else "")
+        check(f"b1437 zurueck auf Sell: 'Material' heisst wieder so und zeigt "
+              f"einen anderen Wert als in der Buy-Ansicht ({_sell1437})",
+              _sell1437[1] == "Material" and _sell1437[0] != _buy1437[0])
         check("b1258 zurueck auf Sell: alte Zahl, alte Titel, keine "
               "Buy-Order-Rechnung mehr",
               bool(_kar1258) and _kar1258[0].text() == _txt_sell1258
@@ -34605,7 +39192,8 @@ try:
     _alts989 = {k: win.settings.get(k) for k in (
         "bau_saved_plans", "funfact", "gewinn_archiv_mitzaehlen",
         "gewinn_fertig_mitzaehlen")}
-    _altl989 = _mw989.config.bauplan_archiv_lesen
+    # datiert 16.12.2026 (emm1470): die Summe liest den gemerkten Auszug.
+    _altl989 = _mw989.config.bauplan_archiv_kurz
     _alts2_989 = _mw989.config.save_settings_async
     try:
         _mw989.config.save_settings_async = lambda *_a, **_k: None
@@ -34620,7 +39208,7 @@ try:
         eq("b989 nur ERLEDIGTE Plaene zeigen den festgeschriebenen Gewinn",
            win._gewinn_fest_karte(), {"5": 10.0})
         # ARCHIV: gewinn_fest, sonst Funfact, sonst keine Zahl; Mitglieder nie.
-        _mw989.config.bauplan_archiv_lesen = lambda: [
+        _mw989.config.bauplan_archiv_kurz = lambda: [
             {"id": "a", "gewinn_fest": {"a:1": 3.0, "a:2": 4.0}, "quellen": ["k"]},
             {"id": "k", "gewinn_fest": {"k": 1000.0}},
             {"id": "b"}, {"id": "c"}]
@@ -34646,7 +39234,7 @@ try:
            ("107" in _ohne989, "107" in _mit989, "107" in _asum989.text()),
            (False, True, True))
     finally:
-        _mw989.config.bauplan_archiv_lesen = _altl989
+        _mw989.config.bauplan_archiv_kurz = _altl989
         _mw989.config.save_settings_async = _alts2_989
         for _k989, _v989 in _alts989.items():
             if _v989 is None:
@@ -35778,22 +40366,90 @@ try:
                 _z979 = _zeile979(_TE971)
                 _kn979 = (win.sh_table.cellWidget(_z979, 1).findChildren(_QPB979)
                           if _z979 >= 0 else [])
-                check(f"b979 Daytrade-Zeile: kein Blitz vor dem Namen, vierter Knopf sagt 'Buy order' "
+                # datiert 13.12.2026 (emm1416): der VIERTE Knopf (Kaufart
+                # "Buy order"/"Instant", emm979) ist weg - Nutzer: "den andere
+                # knopf braucht es nicht meh", "nenne Buy aber Buy Order".
+                # Geblieben: kein Blitz; drei Knoepfe, der erste heisst
+                # "Buy order"; umgestellt wird per Rechtsklick-Weg.
+                check(f"b979 Daytrade-Zeile: kein Blitz vor dem Namen; drei Knoepfe, der "
+                      f"erste heisst 'Buy order', einen Kaufart-Knopf gibt es nicht mehr "
                       f"({win.sh_table.item(_z979, 0).text()!r}, {[k.text().strip() for k in _kn979]})",
                       _z979 >= 0 and "\u26a1" not in win.sh_table.item(_z979, 0).text()
-                      and len(_kn979) == 4
-                      and _kn979[3].text() in ("Buy order", "Buy-Order", "Kauf-Order"))
-                if len(_kn979) == 4:
-                    _kn979[3].click(); _app.processEvents()
+                      and len(_kn979) == 3
+                      and _kn979[0].text().strip() in ("Buy order", "Buy-Order"))
+                win._shopping_kaufart([_r973[_TE971]["id"]], "")
+                _app.processEvents()
                 _src979 = [(r.get("source") or "") for r in _ls973()
                            if r["type_id"] == _TE971]
                 _z979b = _zeile979(_TE971)
                 _kn979b = (win.sh_table.cellWidget(_z979b, 1).findChildren(_QPB979)
                            if _z979b >= 0 else [])
-                check(f"b979 Klick auf den Knopf stellt auf Sofortkauf um ({_src979}, "
-                      f"{[k.text().strip() for k in _kn979b][-1:]})",
-                      _src979 == [""] and len(_kn979b) == 4
-                      and _kn979b[3].text() in ("Instant", "Sofortkauf"))
+                check(f"b979 die Kaufart stellt der Rechtsklick-Weg um; die Knoepfe der "
+                      f"Zeile bleiben dieselben ({_src979}, "
+                      f"{[k.text().strip() for k in _kn979b]})",
+                      _src979 == [""] and len(_kn979b) == 3
+                      and _kn979b[0].text().strip() in ("Buy order", "Buy-Order"))
+                # (b1389) "BUY ORDER"-ZEILEN KOSTEN DEN KAUF-ORDER-PREIS (Nutzer
+                # 13.12.2026, Janice Sell 2,59 Mrd gegen "Total cost" 2,63 Mrd
+                # bei lauter Buy-Order-Zeilen: "Warum ists ueber Buy orders
+                # teurer ?macht nicht sinn" -> "ja umstellen").
+                import sys as _sys1389
+                from eve_trader import market as _mk1389
+                _isk1389 = _sys1389.modules["eve_trader.ui.main_window"].isk
+                _alt1389 = (win._sh_ladders, getattr(win, "_sh_sort", (None, True)),
+                            win.settings.get("broker_fee_pct"))
+                try:
+                    _sell1389 = [(100.0, 1), (500.0, 1000)]
+                    win._sh_ladders = {
+                        _TE971: {"sell": _sell1389, "buy": [(80.0, 50)]},
+                        _TD969: {"sell": [(10.0, 100000)], "buy": [(5.0, 10)]}}
+                    win._sh_sort = (None, True)
+                    win.settings["broker_fee_pct"] = 2.0
+                    _zl1389 = {r["type_id"]: r for r in _st967.list_shopping()}
+                    _qE1389 = int(_zl1389[_TE971]["qty"])
+                    _qD1389 = int(_zl1389[_TD969]["qty"])
+                    _sofE1389 = _mk1389.fill_buy(_sell1389, _qE1389)["cost"]
+                    _ord1389 = win._overbid_price(80.0)
+                    win._render_shopping(); _app.processEvents()
+                    _t1389a = win.sh_t_cost.text()
+                    win._shopping_kaufart([_zl1389[_TE971]["id"]], "daytrade")
+                    win._render_shopping(); _app.processEvents()
+                    _t1389b = win.sh_t_cost.text()
+                    _z1389 = _zeile979(_TE971)
+                    # Text und Daten SOFORT lesen: das naechste Rendern
+                    # loescht die Zelle (Qt-Objekt weg -> RuntimeError).
+                    _c1389 = win.sh_table.item(_z1389, 3)
+                    _ct1389 = (_c1389.text(), _c1389.data(Qt.UserRole)) if _c1389 else (None, None)
+                    _sv1389 = win._shopping_sort_value(
+                        dict(_zl1389[_TE971], source="daytrade"), 6, 0.0, 0.02)
+                    _kopf1389 = win.sh_table.horizontalHeaderItem(3).text()
+                    win._sh_ladders = {
+                        _TE971: {"sell": _sell1389, "buy": []},
+                        _TD969: {"sell": [(10.0, 100000)], "buy": [(5.0, 10)]}}
+                    win._render_shopping(); _app.processEvents()
+                    _t1389c = win.sh_t_cost.text()
+                finally:
+                    win._shopping_kaufart([_zl1389[_TE971]["id"]], "")
+                    win._sh_ladders, win._sh_sort = _alt1389[0], _alt1389[1]
+                    if _alt1389[2] is None:
+                        win.settings.pop("broker_fee_pct", None)
+                    else:
+                        win.settings["broker_fee_pct"] = _alt1389[2]
+                eq("b1389 Total cost: Sofortkauf-Zeilen ueber die Order-Tiefe; "
+                   "steht eine Zeile auf 'Buy order', zaehlt ihr Order-Preis x "
+                   "Menge + Broker; ohne Kauf-Order im Buch wieder der Sofortkauf",
+                   (_t1389a, _t1389b, _t1389c),
+                   (_isk1389(_sofE1389 + 10.0 * _qD1389),
+                    _isk1389(_ord1389 * _qE1389 * 1.02 + 10.0 * _qD1389),
+                    _isk1389(_sofE1389 + 10.0 * _qD1389)))
+                check("b1389 die Preis-Spalte der Buy-Order-Zeile zeigt und "
+                      "kopiert den Order-Preis, die Sortierung rechnet dieselben "
+                      f"Kosten ({_ct1389!r}, {_sv1389}, "
+                      f"{_kopf1389!r})",
+                      _ct1389[0] == _isk1389(_ord1389, suffix=False)
+                      and _ct1389[1] == _ord1389
+                      and abs(_sv1389 - _ord1389 * _qE1389 * 1.02) < 1e-6
+                      and _kopf1389 in ("Buy price", "Kaufpreis"))
                 # SUGGESTED QUANTITY SAGT, WARUM NICHTS PASSIERT: Tagesvolumen
                 # ist da (400/Tag -> Vorschlag 100), aber das Orderbuch des
                 # Hubs gibt nur 1 Stueck zum besten Preis her -> gedeckelt auf
@@ -36284,6 +40940,9 @@ try:
         _oim937 = win.open_ingame_market
         try:
             win._pf_char_cid = lambda: _C937
+            # datiert 13.12.2026 (emm1391): die Karte wohnt in "Order
+            # update" und folgt dem DORT gewaehlten Charakter.
+            win._ablauf_char_cid = lambda: _C937
             _st937.auslaufende_orders = (
                 lambda cid=None, tage=7, jetzt=None:
                 _echt937(cid, tage, jetzt=_J937))
@@ -36291,6 +40950,20 @@ try:
             win.pf_ablauf_cb.setCurrentIndex(win.pf_ablauf_cb.findData(7))
             win._pf_ablauf_fuellen(); _app.processEvents()
             _tb937 = win.pf_ablauf_tbl
+            # (b1399) EINE ZEILE WIE IN "BUY ORDERS" / "SELL ORDERS"
+            from PySide6.QtWidgets import QPushButton as _QPB1399
+            from eve_trader.sprache import t as _t1399
+            _kn1399 = [_k.text().strip() for _k in
+                       (_tb937.cellWidget(0, 7).findChildren(_QPB1399)
+                        if _tb937.rowCount() and _tb937.cellWidget(0, 7) is not None
+                        else [])]
+            check("b1399 die Zeile sieht aus wie in den Order-Listen: Knoepfe "
+                  f"'Price' und 'Open' ({_kn1399}), Zeile 44 px, Name fett, "
+                  "Spalte 'Your order'",
+                  _kn1399 == [_t1399("Price"), _t1399("Open")]
+                  and _tb937.rowHeight(0) == 44
+                  and _tb937.item(0, 0).font().bold()
+                  and _tb937.horizontalHeaderItem(3).text() == _t1399("Your order"))
             eq("b937 Karte bei 7 Tagen: zwei Zeilen, die dringendste oben",
                [_tb937.item(_r, 0).data(Qt.UserRole)
                 for _r in range(_tb937.rowCount())], [34, 35])
@@ -36336,10 +41009,15 @@ try:
                       f"startet die Pruefung ({_pa975})",
                       _tb937.item(0, 4).text() == "\u2013"
                       and _knoepfe974(0)[0].isEnabled() and _pa975 == [1])
-                check(f"b975 'Modify' ist so hoch wie der Markt-Knopf daneben "
-                      f"({_knoepfe974(0)[0].maximumHeight()}, {_knoepfe974(0)[-1].maximumHeight()})",
-                      _knoepfe974(0)[0].maximumHeight()
-                      == _knoepfe974(0)[-1].maximumHeight() == 24)
+                # datiert 13.12.2026 (emm1399): der Knopf heisst "Price" und ist
+                # nicht mehr auf 24 px gestutzt (Zeile 44 px wie in den
+                # Order-Listen) - gleich hoch wie "Open" daneben bleibt er.
+                check(f"b975 'Price' ist so hoch wie der Markt-Knopf daneben "
+                      f"({_knoepfe974(0)[0].sizeHint().height()}, {_knoepfe974(0)[-1].sizeHint().height()})",
+                      _knoepfe974(0)[0].sizeHint().height()
+                      == _knoepfe974(0)[-1].sizeHint().height()
+                      and _knoepfe974(0)[0].maximumHeight()
+                      == _knoepfe974(0)[-1].maximumHeight())
                 # Platz fuer die Knoepfe: GEMESSEN nimmt die Zellen-Regel des
                 # Themas 12 px in Hoehe und Breite.
                 check(f"b975 Zeile hoch genug und Knopf-Spalte breit genug fuer beide Knoepfe "
@@ -36417,7 +41095,11 @@ try:
                       # steht im Tooltip und im Sortierwert.
                       and "4.90" in _tb937.item(0, 4).toolTip()
                       and _tb937.item(1, 4).text().startswith("7")
-                      and _tb937.item(0, 4).text() != _tb937.item(0, 3).text()
+                      # datiert 13.12.2026 (emm1399): "Your order" zeigt den
+                      # Preis jetzt wie die Order-Listen (`isk`, ganze ISK) -
+                      # bei 5,00 gegen 4,90 stehen beide als "5" da; der
+                      # Unterschied steht im Sortierwert und im Tooltip.
+                      and getattr(_tb937.item(0, 4), "_value", 0) != getattr(_tb937.item(0, 3), "_value", 0)
                       and _knoepfe974(0)[0].isEnabled())
                 # Der Knopf geht DENSELBEN Weg wie Order update: Markt oeffnen,
                 # `_copy_order_price` mit den Warn-Angaben der Zeile.
@@ -36427,9 +41109,15 @@ try:
                 _st937.order_intervall_start = lambda oid, issued="": _uhr974.append(oid)
                 _oeff937.clear()
                 _knoepfe974(0)[0].click(); _app.processEvents()
-                eq("b974 'Modify': Markt offen, Preis mit Verlust-Warnung an den Order-update-Weg, Uhr gestartet",
-                   (_oeff937, _kop974, _uhr974),
-                   ([34], [(4.9, "b974 Sell", True, False)], [93701]))
+                # datiert 13.12.2026 (emm1399): "Price" KOPIERT nur (wie in den
+                # Order-Listen); den Markt oeffnet "Open" daneben - oder
+                # "Next", das beides tut.
+                _nur1399 = list(_oeff937)
+                _knoepfe974(0)[-1].click(); _app.processEvents()
+                eq("b974 'Price': Preis mit Verlust-Warnung an den Order-update-Weg, Uhr gestartet, "
+                   "Markt NICHT geoeffnet; 'Open' oeffnet ihn",
+                   (_nur1399, _oeff937, _kop974, _uhr974),
+                   ([], [34], [(4.9, "b974 Sell", True, False)], [93701]))
                 _oeff937.clear()
                 # ------------------------------------------------ (b976)
                 # "NEXT" geht nur die Orders durch, die sich LOHNEN (die rote
@@ -36501,6 +41189,7 @@ try:
                (3, 20))
         finally:
             win._pf_char_cid = _alt937[0]
+            win.__dict__.pop("_ablauf_char_cid", None)
             _st937.auslaufende_orders = _alt937[1]
             win.open_ingame_market = _oim937
             win.pf_ablauf_cb.blockSignals(True)
@@ -36515,6 +41204,187 @@ try:
             _c937.execute("DELETE FROM order_history WHERE character_id=?",
                           (_C937,))
         win._pf_ablauf_fuellen()
+    # ---- (b1391) "ORDERS RUNNING OUT" WOHNT IN "ORDER UPDATE" ----
+    # datiert 13.12.2026 (emm1397, Nutzer am Bild des Teilers: "bitte
+    # einfach als 3ten Tab neben Sell orders ... ohne diese vertikalen
+    # Striche"): die Zusage "rechts neben den Listen, Grenze ziehbar"
+    # (emm1391, selber Tag) ist ERSETZT - die Liste ist der dritte Reiter.
+    _k1391 = getattr(win, "_ord_ablauf_karte", None)
+    check("b1391 'Orders running out' ist der dritte Reiter von 'Order "
+          "update' (nicht mehr im Portfolio), mit Symbol; der eigene Titel "
+          "ist weg, den traegt der Reiter",
+          _k1391 is not None
+          and win._orders_inner.count() == 3
+          and win._orders_inner.indexOf(_k1391) == 2
+          and win._orders_inner.tabText(2).strip() in ("Orders running out",
+                                                       "Auslaufende Orders")
+          and not win._orders_inner.tabIcon(2).isNull()
+          and _k1391.isAncestorOf(win.pf_ablauf_tbl)
+          and win._pf_ablauf_titel.isHidden()
+          and not win._tab_widget["portfolio"].isAncestorOf(_k1391))
+    _nx1397 = []
+    _ix1397 = win._orders_inner.currentIndex()
+    try:
+        win._pf_ablauf_next = lambda: _nx1397.append(1)
+        win._orders_inner.setCurrentIndex(2)
+        win._ord_step_next()
+    finally:
+        win.__dict__.pop("_pf_ablauf_next", None)
+        win._orders_inner.setCurrentIndex(_ix1397)
+    check("b1397 die Liste sieht aus wie die Order-Listen (kein Gitter, "
+          "Icons 32 px); auf dem dritten Reiter geht 'Next' die auslaufenden "
+          f"Orders durch ({_nx1397})",
+          not win.pf_ablauf_tbl.showGrid()
+          and win.pf_ablauf_tbl.iconSize().width() == 32
+          and win.buyord_table.iconSize().width() == 32
+          and not win.buyord_table.showGrid()
+          and _nx1397 == [1])
+    # ---- (b1398) ORDER UPDATE: SPALTEN VERSCHIEBBAR, AUCH NACH DEM
+    #      WIEDERHERSTELLEN EINES ALTEN KOPF-ZUSTANDS ----
+    _k1398 = {_n: getattr(win, _n).horizontalHeader()
+              for _n in ("buyord_table", "sellord_table", "pf_ablauf_tbl")}
+    _vor1398 = [_h.sectionsMovable() for _h in _k1398.values()]
+    _alt1398 = (win.settings.get("ui_spalten"), win.settings.get("ui_spalten_n"))
+    _zu1398 = bytes(_k1398["buyord_table"].saveState().toBase64()).decode()
+    try:
+        _k1398["buyord_table"].setSectionsMovable(False)
+        _altblob1398 = bytes(_k1398["buyord_table"].saveState().toBase64()).decode()
+        _k1398["buyord_table"].setSectionsMovable(True)
+        win.settings["ui_spalten"] = {"buyord_table": _altblob1398}
+        win.settings["ui_spalten_n"] = {
+            "buyord_table": int(_k1398["buyord_table"].count())}
+        win._spalten_wiederherstellen(); _app.processEvents()
+        _nach1398 = _k1398["buyord_table"].sectionsMovable()
+        _k1398["buyord_table"].moveSection(1, 2)
+        _ord1398 = [_k1398["buyord_table"].logicalIndex(_v) for _v in range(3)]
+        _k1398["buyord_table"].moveSection(2, 1)
+    finally:
+        for _i1398, _key1398 in enumerate(("ui_spalten", "ui_spalten_n")):
+            if _alt1398[_i1398] is None:
+                win.settings.pop(_key1398, None)
+            else:
+                win.settings[_key1398] = _alt1398[_i1398]
+        from PySide6.QtCore import QByteArray as _QBA1398
+        _k1398["buyord_table"].restoreState(_QBA1398.fromBase64(_zu1398.encode()))
+        win._spalten_verschiebbar_setzen()
+    check("b1398 Order update: die Spalten aller drei Listen lassen sich "
+          f"verschieben ({_vor1398}, {_ord1398}); ein alter gemerkter "
+          "Kopf-Zustand ('nicht verschiebbar') stellt das beim Start nicht "
+          f"wieder ab ({_nach1398})",
+          # datiert 13.12.2026 (emm1411): an sichtbarer Stelle 1 steht bei
+          # Buy jetzt "For" (logisch Spalte 7); sie wandert auf Stelle 2.
+          _vor1398 == [True, True, True] and _ord1398 == [0, 1, 7]
+          and _nach1398 is True)
+    # ---- (b1399) DER DRITTE REITER WIRD VON DER LEISTE OBEN GESTEUERT ----
+    _pr1399, _ld1399 = [], []
+    _ix1399 = win._orders_inner.currentIndex()
+    try:
+        win._pf_ablauf_pruefen_alle = lambda: _pr1399.append(1) or 0
+        win._load_order_mods = lambda: _ld1399.append(1)
+        win._orders_inner.setCurrentIndex(2)
+        win._ord_load_btn.click(); _app.processEvents()
+        _auf3_1399 = (len(_pr1399), len(_ld1399))
+        win._orders_inner.setCurrentIndex(0)
+        win._ord_load_btn.click(); _app.processEvents()
+    finally:
+        win.__dict__.pop("_pf_ablauf_pruefen_alle", None)
+        win.__dict__.pop("_load_order_mods", None)
+        win._orders_inner.setCurrentIndex(_ix1399)
+    check("b1399 'Check orders' oben prueft auf dem dritten Reiter die "
+          "auslaufenden Orders, sonst wie bisher die Orders am Hub; die "
+          "eigenen Knoepfe des Reiters sind ausgeblendet "
+          f"({_auf3_1399}, {(len(_pr1399), len(_ld1399))})",
+          _auf3_1399 == (1, 0) and (len(_pr1399), len(_ld1399)) == (1, 1)
+          and win.pf_ablauf_pruefen.isHidden() and win.pf_ablauf_next.isHidden())
+    eq("b1391 die Karte folgt dem Charakter aus 'Order update'",
+       win._ablauf_char_cid(), win.ord_char.currentData())
+    # ---- (b1392) CONTAINER-KARTE: SPALTE "LOCATION" ----
+    _alt1392 = (getattr(win, "_assets_struct", None), win._prices)
+    try:
+        _c1392 = {"item_id": 913920001, "type_id": 913920002, "name": "b1392 Kiste",
+                  "qty": 1, "contents": {913920003: 5}}
+        _d1392 = {"item_id": 913920004, "type_id": 913920002, "name": "b1392 ohne Ort",
+                  "qty": 1, "contents": {913920003: 1}}
+        win._assets_struct = {913920009: {
+            "hangar": {}, "containers": [_c1392, _d1392],
+            "je_ort": {60003760: {"hangar": {}, "containers": [_c1392]}}}}
+        win._ort_namen = lambda: {60003760: "b1392 Jita"}
+        win._ort_namen_nachladen = lambda cfo: 0
+        win._sichtbare_container = lambda: [_c1392, _d1392]
+        win._render_containers(); _app.processEvents()
+        _tx1392 = {win.cont_tree.topLevelItem(_i).text(0):
+                   win.cont_tree.topLevelItem(_i).text(3)
+                   for _i in range(win.cont_tree.topLevelItemCount())}
+        eq("b1392 Container-Karte: vierte Spalte nennt die Station; ohne "
+           "bekannten Ort ein Strich",
+           (win.cont_tree.columnCount(), _tx1392),
+           (4, {"b1392 Kiste": "b1392 Jita", "b1392 ohne Ort": "\u2014"}))
+        # (b1396) Spalten der Container-Karte lassen sich verschieben,
+        # auch die erste; die Reihenfolge gehoert zum gemerkten Kopf.
+        _h1396 = win.cont_tree.header()
+        _h1396.moveSection(3, 1); _app.processEvents()
+        _vis1396 = [_h1396.logicalIndex(_v) for _v in range(4)]
+        _h1396.moveSection(1, 3); _app.processEvents()
+        check("b1396 Container-Karte: Spalten verschiebbar (auch die erste), "
+              f"'Location' laesst sich neben den Namen ziehen ({_vis1396}); "
+              "der Kopf wird mit den anderen Tabellen gemerkt",
+              _h1396.sectionsMovable() and _h1396.isFirstSectionMovable()
+              and _vis1396 == [0, 3, 1, 2]
+              and "cont_tree" in [_n for _n, _hv in win._tabellen_register()])
+    finally:
+        for _n1392 in ("_ort_namen", "_ort_namen_nachladen", "_sichtbare_container"):
+            win.__dict__.pop(_n1392, None)
+        win._assets_struct = _alt1392[0] if _alt1392[0] is not None else {}
+        win._render_containers()
+    # ---- (b1393) PORTFOLIO: HAKEN "SHOW ITEMS IN MARKET" ----
+    _alt1393 = win.settings.get("pf_markt_zeigen")
+    _rp1393 = []
+    try:
+        win._render_portfolio = lambda: _rp1393.append(1)
+        _vor1393 = win.pf_markt_zeigen.isChecked()
+        win.pf_markt_zeigen.setChecked(not _vor1393); _app.processEvents()
+        _mitte1393 = win.settings.get("pf_markt_zeigen")
+        win.pf_markt_zeigen.setChecked(_vor1393); _app.processEvents()
+        check("b1393 der Haken 'Show items in market' steht im Portfolio, "
+              "merkt sich seinen Stand und zeichnet die Liste neu "
+              f"({_vor1393}, {_mitte1393}, {len(_rp1393)})",
+              _mitte1393 is (not _vor1393) and len(_rp1393) == 2
+              and win.settings.get("pf_markt_zeigen") is _vor1393
+              and win.pf_markt_zeigen.text() in ("Show items in market",
+                                                 "Items am Markt zeigen"))
+    finally:
+        win.__dict__.pop("_render_portfolio", None)
+        if _alt1393 is None:
+            win.settings.pop("pf_markt_zeigen", None)
+        else:
+            win.settings["pf_markt_zeigen"] = _alt1393
+    # ---- (b1394) SELL-LIST-HILFE: "Settings" IST EIN KNOPF ----
+    try:
+        win._go_tab("sell")
+        win._tutorial_start("help:sell"); _app.processEvents()
+        _tu1394 = win._tutorial
+        _i1394 = next((_i for _i, _st in enumerate(_tu1394.schritte)
+                       if 'href="settings:s_margin"' in _st[2]), -1)
+        _tu1394.i = max(0, _i1394); _tu1394.zeigen(); _app.processEvents()
+        _ok1394 = _tu1394._link("settings:s_margin"); _app.processEvents()
+        _da1394 = (win.tabs.currentWidget() is win._tab_widget["settings"],
+                   list(getattr(_tu1394, "_hervor", []) or []) == [win.s_margin])
+        _tu1394.weiter(); _app.processEvents()
+        _zur1394 = win.tabs.currentWidget() is win._tab_widget["sell"]
+        check("b1394 Sell-list-Hilfe: ein Schritt nennt die Ziel-Marge; der "
+              "Klick auf 'Settings' schaltet in die Einstellungen und laesst "
+              "das Feld blinken, der naechste Schritt schaltet zurueck "
+              f"({_i1394}, {_ok1394}, {_da1394}, {_zur1394})",
+              _i1394 > 0 and _ok1394 is True and _da1394 == (True, True)
+              and _zur1394 and _tu1394._link("irgendwas:anderes") is False)
+    finally:
+        _t1394 = getattr(win, "_tutorial", None)
+        if _t1394 is not None:
+            try:
+                _t1394.abbrechen()
+            except Exception:
+                pass
+        _app.processEvents()
 except Exception as _e937:                               # pragma: no cover
     _fail.append(f"b937 Orders laufen aus: {type(_e937).__name__}: {_e937}")
 
@@ -37927,7 +42797,8 @@ try:
         check(f"b1245 beide Endprodukte stehen in der Liste, obwohl das "
               f"Portfolio sie nicht als verkaufsbereit fuehrt ({sorted(_z1245)})",
               set(_z1245) == {_TA1245, _TB1245, _TC1245}
-              and win.sell_table.columnCount() == 9)
+              # datiert 17.12.2026 (emm1475): 9 -> 13 Spalten
+              and win.sell_table.columnCount() == 13)
         _ra, _rb = _z1245.get(_TA1245, 0), _z1245.get(_TB1245, 0)
         _rc = _z1245.get(_TC1245, 0)
         check(f"b1245 Spalte 'Build plan' nennt den Plan - auch bei dem Item, "
@@ -38177,11 +43048,12 @@ try:
     try:
         win.tabs.setCurrentWidget(win._tab_widget["build"]); _app.processEvents()
         win._nav_sichtbarkeit(win.tabs.currentWidget())
+        # datiert 14.12.2026 (emm1435): auch das Portfolio steht dort.
         check("b1245 im Industry-Reiter stehen Sell list und Order update "
-              "links - das Portfolio weiter nicht",
+              "links - seit emm1435 auch das Portfolio",
               not win._nav_buttons["sell"].isHidden()
               and not win._nav_buttons["orders"].isHidden()
-              and win._nav_buttons["portfolio"].isHidden())
+              and not win._nav_buttons["portfolio"].isHidden())
     finally:
         win.tabs.setCurrentWidget(_tab1245); _app.processEvents()
 except Exception as _e1245:                              # pragma: no cover
@@ -40562,14 +45434,21 @@ except Exception as _e842:                               # pragma: no cover
 
 
 # ---------------------------------------------------------------- (b825)
-# TRANSAKTIONEN: "noch im Verkauf" + Open-Knopf (Discord 04.11.2026).
+# TRANSAKTIONEN: "Noch im Verkauf" + Open-Knopf (Discord 04.11.2026).
 try:
     from PySide6.QtWidgets import QPushButton as _KN825
     _tbl825 = win.tx_table
-    eq("b825 die Tabelle hat acht Spalten", _tbl825.columnCount(), 8)
+    # datiert 13.12.2026 (emm1423): 8 -> 9, Spalte "Still buying" kam dazu
+    # (logisch hinten, sichtbar gleich hinter "Still selling").
+    eq("b825 die Tabelle hat neun Spalten; 'Still buying' steht sichtbar "
+       "direkt hinter 'Still selling'",
+       (_tbl825.columnCount(), _tbl825.horizontalHeaderItem(8).text(),
+        _tbl825.horizontalHeader().visualIndex(8),
+        _tbl825.horizontalHeader().visualIndex(4)),
+       (9, "Still buying", 5, 4))
     eq("b825 'noch im Verkauf' steht direkt neben Qty",
        [_tbl825.horizontalHeaderItem(i).text() for i in (3, 4)],
-       ["Qty", "still selling"])
+       ["Qty", "Still selling"])
     check("b825 die Spalte erklaert sich im Tooltip",
           "still sitting in your own open SELL orders"
           in (_tbl825.horizontalHeaderItem(4).toolTip() or ""))
@@ -40646,7 +45525,7 @@ try:
                    _rufe914, [(34, 880088)])
         finally:
             win.open_ingame_market = _echt914
-        # NICHT nur auf "still selling" pruefen: dasselbe Wort steht
+        # NICHT nur auf "Still selling" pruefen: dasselbe Wort steht
         # auch im Satz "noch nie abgerufen" - damit blieb die Mutation
         # "_la825 = None" BLIND (Rotprobe 04.11.2026). Gefragt ist das
         # ALTER, denn das macht eine 0 erst lesbar.
@@ -40658,6 +45537,30 @@ try:
         check("b825 ... und nicht den 'noch nie abgerufen'-Satz",
               "until your orders have been fetched"
               not in win.tx_note.text())
+        # (b1423) JE SEITE EINE SPALTE (emm1423, Discord 13.12.2026: zwei
+        # Kauf-Orders ueber 10 Stueck, die Spalte zeigte "0"). Item 35
+        # bekommt eine Kauf-Order ueber 10: "Still buying" 10, "still
+        # selling" bleibt LEER (nie eine Verkaufs-Order). Gegenfall Item 34
+        # (nur Verkaufs-Order): 400 / leer.
+        _st825b.save_orders(880088, [
+            {"order_id": 11, "type_id": 34, "volume_remain": 400,
+             "volume_total": 500, "price": 5.0, "is_buy_order": False,
+             "issued": "2026-11-01T00:00:00Z", "duration": 90,
+             "location_id": 60003760},
+            {"order_id": 12, "type_id": 35, "volume_remain": 10,
+             "volume_total": 10, "price": 8.0, "is_buy_order": True,
+             "issued": "2026-11-01T00:00:00Z", "duration": 90,
+             "location_id": 60003760}], nur_offene=True)
+        win._render_transactions()
+        _z1423 = {_tbl825.item(_r, 2).text(): (
+            _tbl825.item(_r, 4).text().replace("'", ""),
+            _tbl825.item(_r, 8).text().replace("'", ""))
+            for _r in range(_tbl825.rowCount())}
+        eq("b1423 Transactions: je Seite eine Spalte - nur Kauf-Order: 'still "
+           "selling' leer, 'Still buying' 10; nur Verkaufs-Order: 400 / leer",
+           (_z1423.get(_namen825.get(35, "#35")),
+            _z1423.get(_namen825.get(34, "#34"))),
+           (("", "10"), ("400", "")))
         # Nach dem Verkauf der restlichen 400 ist die Order weg - die
         # Spalte muss das zeigen, nicht die alte Zahl festhalten.
         _st825b.save_orders(880088, [], nur_offene=True)
@@ -40767,6 +45670,37 @@ try:
         check("b1101 die drei Haken 'Track via ESI' gibt es nicht mehr",
               not any(_c.text() in ("Track via ESI", _t1101("Track via ESI"))
                       for _c in win._bd_dialog.findChildren(_QC1101)))
+        # (b1484) DIE SEITENLEISTE SCROLLT NICHT QUER (emm1484, Nutzer
+        # 18.12.2026: "ist zum scrollen nach links und rechts, und dabei ist
+        # immer ein Teil abgeschnitten"). Feste Pixel taugen hier nicht - die
+        # Schrift im Testfenster ist rund doppelt so breit wie im Programm
+        # (gemessen: die Beschriftung 372 px statt ~180). Geprueft wird die
+        # BAUART: nichts steht mehr NEBENEINANDER, was zusammen breiter ist
+        # als das breiteste Einzelteil. Vorher: Beschriftung + Auswahl in
+        # einer Zeile.
+        from PySide6.QtCore import Qt as _Qt1484
+        from PySide6.QtWidgets import QLabel as _QL1484, QFrame as _QF1484
+        _sc1484, _in1484 = getattr(win, "_bd_bp_seite", (None, None))
+        _ka1484 = _mcb1101.parentWidget()
+        _lb1484 = max((_l.minimumSizeHint().width()
+                       for _l in _ka1484.findChildren(_QL1484)), default=0)
+        _ch1484 = [_f for _f in _ka1484.findChildren(_QF1484)
+                   if _f.objectName() == "CatChip"]
+        _cb1484 = max((_f.minimumSizeHint().width() for _f in _ch1484),
+                      default=0)
+        _kb1484 = _ka1484.minimumSizeHint().width()
+        check(f"b1484 Blueprints, rechte Leiste: die Karte braucht nur so "
+              f"viel Breite wie ihr breitestes Einzelteil ({_kb1484} px; "
+              f"Beschriftung {_lb1484}, Kasten {_cb1484}), vier Kaesten, und "
+              "einen Querbalken gibt es nicht",
+              _sc1484 is not None and len(_ch1484) == 4
+              and 0 < _kb1484 <= max(_lb1484, _cb1484)
+              and _sc1484.horizontalScrollBarPolicy()
+              == _Qt1484.ScrollBarAlwaysOff)
+        check("b1484 ... und nur die Kaesten tragen Rahmen und Flaeche, nicht "
+              "jede Beschriftung darin (ME und TE sahen aus wie Felder)",
+              bool(_ch1484) and all("QFrame#CatChip{" in _f.styleSheet()
+                                    for _f in _ch1484))
     finally:
         if _alt1101 == "_fehlt":
             win.settings.pop("bau_me_aus_esi", None)
@@ -42490,8 +47424,11 @@ try:
         for _r in range(win.pf_table.rowCount()):
             _c = win.pf_table.item(_r, 0)
             if _c is not None and _c.data(Qt.UserRole) == _tid:
-                return (win.pf_table.item(_r, 2).text(),
-                        win.pf_table.item(_r, 2).toolTip(),
+                # datiert 17.12.2026 (emm1474): die Baukosten stehen in der
+                # eigenen Spalte 14 "Build", nicht mehr im Einkauf.
+                _sp = 2 if win.pf_table.item(_r, 2).text() != "\u2014" else 14
+                return (win.pf_table.item(_r, _sp).text(),
+                        win.pf_table.item(_r, _sp).toolTip(),
                         win.pf_table.item(_r, 6).text())
         return None
     try:
@@ -42552,6 +47489,82 @@ try:
               and _anz1293 == {_X1293: 50.0, _Y1293: 30.0}
               and _char1293 == {_X1293: 50.0, _Y1293: 0.0}
               and _roh1293 == {_X1293: 50.0, _Y1293: 0.0})
+        # (b1417) SELBSTGEBAUTES STEHT VON SELBST IN DER SELL LIST (emm1417,
+        # Nutzer 13.12.2026: "rutschen auch selbst gebaute sachen ...
+        # automatisch in die Sell list" - "falls die margin es zulaesst").
+        # Y: nie gekauft, Baukosten 30 aus einem erledigten Plan, 2 Stueck am
+        # Hub, Sell 60. Gegenfaelle: Ziel-Marge unerreichbar -> nicht in der
+        # Liste; ohne Baukosten -> nicht in der Liste (wie vor emm1417).
+        _m1417 = {"pq": win.__dict__.get("_pf_price_source_ok", "<weg>"),
+                  "sb": win.__dict__.get("_sell_bau_zeilen", "<weg>"),
+                  "tm": win.settings.get("target_margin", "<weg>"),
+                  "bk": win.__dict__.get("_pf_bau_kosten", "<weg>"),
+                  "hi": getattr(win, "_sell_hidden_ids", "<weg>"),
+                  "zm": getattr(win, "_sell_target_mode", "<weg>"),
+                  "ho": win.__dict__.get("_hat_order", "<weg>"),
+                  "ao": win.__dict__.get("_assets_ok", "<weg>")}
+        _mit1422 = _ohne1422 = None
+        try:
+            win._pf_price_source_ok = lambda *_: True
+            win._sell_bau_zeilen = lambda: ({}, {})   # nichts von Hand geschickt
+            win._sell_hidden_ids = set()
+            win._sell_target_mode = False
+            win.settings["target_margin"] = 12.0
+            win._render_sell_list(); _app.processEvents()
+            _in1417 = {h.type_id: (h.avg_buy, int(h.quantity))
+                       for h in win._sell_rows}
+            _info1417 = dict((getattr(win, "_sell_bau_info", None) or {})
+                             .get(_Y1293) or {})
+            # (b1422) EINE LAUFENDE SELL-ORDER SPERRT DEN HANGAR-BESTAND NICHT
+            # (emm1422): mit Inventar ist die Zeile, was NICHT im Markt
+            # steht. Gegenfall ohne Inventar: dort sperrt die Order weiter.
+            _h1422 = next(h for h in win._sell_halter() if h.type_id == _Y1293)
+            win._hat_order = lambda art, tid, cid=None: (
+                art == "sell" and tid == _Y1293)
+            _mit1422 = win._sell_ready(_h1422, True)
+            win._assets_ok = False
+            _ohne1422 = win._sell_ready(_h1422, True)
+            win._assets_ok = True
+            win.__dict__.pop("_hat_order", None)
+            win.settings["target_margin"] = 5000.0
+            win._render_sell_list(); _app.processEvents()
+            _hoch1417 = [h.type_id for h in win._sell_rows]
+            win.settings["target_margin"] = 12.0
+            win._pf_bau_kosten = {}
+            win._render_sell_list(); _app.processEvents()
+            _ohne1417 = [h.type_id for h in win._sell_rows
+                         if h.type_id == _Y1293]
+        finally:
+            for _k1417, _a1417 in (("pq", "_pf_price_source_ok"),
+                                   ("sb", "_sell_bau_zeilen"),
+                                   ("bk", "_pf_bau_kosten"),
+                                   ("hi", "_sell_hidden_ids"),
+                                   ("zm", "_sell_target_mode"),
+                                   ("ho", "_hat_order"),
+                                   ("ao", "_assets_ok")):
+                if _m1417[_k1417] == "<weg>":
+                    win.__dict__.pop(_a1417, None)
+                else:
+                    setattr(win, _a1417, _m1417[_k1417])
+            if _m1417["tm"] == "<weg>":
+                win.settings.pop("target_margin", None)
+            else:
+                win.settings["target_margin"] = _m1417["tm"]
+        check("b1417 Sell list: ein nur GEBAUTES Item (nie gekauft, Baukosten 30 "
+              "aus einem erledigten Plan, 2 Stueck am Hub) steht von selbst in "
+              "der Liste, mit den Baukosten als Einkauf und dem Plan in der "
+              "Spalte 'Build plan'; ist die Ziel-Marge nicht erreicht, steht es "
+              "nicht da; ohne Baukosten auch nicht "
+              f"({_in1417}, {_info1417}, {_hoch1417}, {_ohne1417})",
+              _in1417.get(_Y1293) == (30.0, 2)
+              and _info1417.get("auto") is True
+              and _info1417.get("plaene") == ["b1293 Plan"]
+              and _info1417.get("bau_kosten") == 30.0
+              and _Y1293 not in _hoch1417 and _ohne1417 == [])
+        eq("b1422 laeuft fuer dasselbe Item schon eine Sell-Order, bleibt der "
+           "Hangar-Bestand mit Inventar-Import verkaufsbereit; OHNE Inventar "
+           "(Bestand aus den Transaktionen) sperrt die Order wie bisher",
+           (_mit1422, _ohne1422), (True, False))
         # (b1330) GEKAUFT UND GEBAUT IN EINER ZEILE, am echten Portfolio
         # (emm1330): Z liegt mit 10 im Hangar, der Charakter hat 2 davon
         # selbst zu 50 gekauft, gebaut wurde zu 30 -> (2 x 50 + 8 x 30) /
@@ -42581,16 +47594,181 @@ try:
         win._assets_ort_by_char = {_C1293: {60003760: {
             _X1293: 4, _Y1293: 2, _Z1330: 10}}}
         win._recompute(); _app.processEvents()
-        _zz1330 = _zelle1293(_Z1330)
         _cz1330 = {h.type_id: h.avg_buy for h in
                    win._holdings_by_char.get(_C1293, [])}.get(_Z1330)
+        # datiert 18.12.2026 (emm1478) - SICHTBAR GEAENDERT: die eine Zeile
+        # "8 built + 2 bought" (Schnitt 34, Hammer) sind jetzt ZWEI Zeilen
+        # (Nutzer: "kann man die nicht separieren"). Gerechnet wird weiter
+        # mit 34 fuer das Item als Ganzes; die Summe bleibt 2 x 50 + 8 x 30.
+        _SRC1478 = {"Gebaut": "Built", "Gekauft": "Bought"}
+
+        def _zeilen1478():
+            return sorted(
+                (_SRC1478.get(win.pf_table.item(_r, 13).text(),
+                              win.pf_table.item(_r, 13).text()),
+                 win.pf_table.item(_r, 1).text(),
+                 win.pf_table.item(_r, 2).text(),
+                 win.pf_table.item(_r, 14).text(),
+                 not win.pf_table.item(_r, 14).icon().isNull(),
+                 "b1293 Plan" in win.pf_table.item(_r, 14).toolTip())
+                for _r in range(win.pf_table.rowCount())
+                if win.pf_table.item(_r, 0) is not None
+                and win.pf_table.item(_r, 0).data(Qt.UserRole) == _Z1330)
+        _zz1330 = _zeilen1478()
+        win._pf_wahl = None                       # nur Handelsware
+        win._render_portfolio(); _app.processEvents()
+        _hd1478 = _zeilen1478()
+        win._pf_wahl = {"all": True}
+        win._render_portfolio(); _app.processEvents()
         check(f"b1330 Portfolio: 10 Stueck, 2 davon selbst zu 50 gekauft, "
-              f"gebaut zu 30 - die Zeile rechnet mit 34.0 ({_cz1330}), "
-              f"ohne Tilde, und der Tooltip nennt den Bauplan {_zz1330}",
-              _zz1330 is not None and _cz1330 is not None
-              and abs(float(_cz1330) - 34.0) < 1e-9
-              and not _zz1330[0].startswith("~")
-              and "b1293 Plan" in _zz1330[1])
+              f"gebaut zu 30 - das Item rechnet mit 34.0 ({_cz1330}); gezeigt "
+              f"werden zwei Zeilen: 2 gekauft zu 50, 8 gebaut zu 30 mit "
+              f"Hammer und Plan-Namen {_zz1330}",
+              _cz1330 is not None and abs(float(_cz1330) - 34.0) < 1e-9
+              and _zz1330 == [("Bought", "2", "50", "\u2014", False, False),
+                              ("Built", "8", "\u2014", "30", True, True)])
+        check(f"b1478 'Only trade items' zeigt von dem gemischten Item nur noch "
+              f"die gekauften Stueck, ohne Hammer ({_hd1478})",
+              _hd1478 == [("Bought", "2", "50", "\u2014", False, False)])
+        # (b1478b) GEGENFALL: das Item liegt an ZWEI Orten und gekauft wurde
+        # woanders - wo die gekauften Stueck liegen, weiss niemand. Dann wird
+        # nichts erfunden: die Zeilen bleiben gemischt.
+        _ao1478 = win._assets_ort_by_char
+        _ov1478 = set(win._ort_namen_versucht)
+        try:
+            win._ort_namen_versucht = _ov1478 | {60008494, 60004588}
+            win._assets_ort_by_char = {_C1293: {
+                60008494: {_X1293: 4, _Y1293: 2, _Z1330: 6},
+                60004588: {_Z1330: 4}}}
+            win._assets_gen = int(getattr(win, "_assets_gen", 0) or 0) + 1
+            win._recompute(); _app.processEvents()
+            _un1478 = _zeilen1478()
+        finally:
+            win._assets_ort_by_char = _ao1478
+            win._ort_namen_versucht = _ov1478
+            win._assets_gen = int(getattr(win, "_assets_gen", 0) or 0) + 1
+            win._recompute(); _app.processEvents()
+        check(f"b1478b an zwei Orten, Kaufort unbekannt: die Zeilen bleiben "
+              f"gemischt, nichts wird erfunden verteilt ({_un1478})",
+              [(_z[0], _z[1]) for _z in _un1478] in (
+                  [("8 built + 2 bought", "4"), ("8 built + 2 bought", "6")],
+                  [("8 gebaut + 2 gekauft", "4"), ("8 gebaut + 2 gekauft", "6")]))
+        # (b1426) EIN KAUF GEHOERT ZU DEM ORT, AN DEM GEKAUFT WURDE (emm1426),
+        # am echten Portfolio ueber `_recompute`: Z, 10 Stueck - 2 liegen am
+        # Hub (dort selbst zu 110 gekauft), 8 an einem ZWEITEN Ort (gebaut zu
+        # 30). Vorher trugen beide Zeilen den Schnitt 46, "8 built + 2
+        # bought" und den Hammer, und das Stueck am Hub galt als
+        # verkaufsbereit (Sell 100) - obwohl es 110 gekostet hat. Sein Fall:
+        # Retribution, 1 gekauft in RD-G2R zu 24,01 Mio neben 75 gebauten.
+        _ORT1426 = 60008494
+        _tx1426 = [dict(_t, unit_price=110.0)
+                   if _t.get("type_id") == _Z1330 else _t for _t in _tx1330]
+        _gt1426 = _st1293.get_transactions
+        _ao1426 = win._assets_ort_by_char
+        _nh1426 = win.settings.get("pf_nur_hub", "<weg>")
+        _mz1426 = win.settings.get("pf_markt_zeigen", "<weg>")
+        try:
+            from eve_trader.ui.mw_helpers import hub_ort_id as _ho1426
+            _hub1426 = _ho1426(win.g_hub.currentData())
+            _st1293.get_transactions = lambda cid=None, *a, **k: (
+                [_t for _t in _tx1426 if _t["character_id"] == _C1293]
+                if cid == _C1293 else list(_tx1426))
+            win._assets_ort_by_char = {_C1293: {
+                _hub1426: {_X1293: 4, _Y1293: 2, _Z1330: 2},
+                _ORT1426: {_Z1330: 8}}}
+            win._assets_gen = int(getattr(win, "_assets_gen", 0) or 0) + 1
+            win.settings["pf_nur_hub"] = False
+            win.settings["pf_markt_zeigen"] = True
+            win._recompute(); _app.processEvents()
+            _oe1426 = win._pf_ort_einkauf().get(_Z1330) or {}
+            _or1426 = _oe1426.get("orte") or {}
+            _zz1426 = sorted(
+                (win.pf_table.item(_r, 13).text(),
+                 # datiert 17.12.2026 (emm1474): der Hammer steht in "Build"
+                 not win.pf_table.item(_r, 14).icon().isNull())
+                for _r in range(win.pf_table.rowCount())
+                if win.pf_table.item(_r, 0) is not None
+                and win.pf_table.item(_r, 0).data(Qt.UserRole) == _Z1330)
+            # (b1477) AUSWAHL "ITEMS FROM" im Portfolio: X gekauft, Y gebaut,
+            # Z an einem Ort gekauft, am anderen gebaut.
+            def _sicht1477(_w):
+                win._pf_wahl = _w
+                win._render_portfolio(); _app.processEvents()
+                return (sorted(
+                    (win.pf_table.item(_r, 0).data(Qt.UserRole),
+                     {"Gebaut": "Built", "Gekauft": "Bought"}.get(
+                         win.pf_table.item(_r, 13).text(),
+                         win.pf_table.item(_r, 13).text()))
+                    for _r in range(win.pf_table.rowCount())
+                    if win.pf_table.item(_r, 0).data(Qt.UserRole)
+                    in (_X1293, _Y1293, _Z1330)), win.k_value.text())
+            _s1477 = [_sicht1477(_w) for _w in (
+                {"all": True}, None,
+                {"trading": False, "plaene": ["b1293 Plan"]},
+                {"trading": False, "plaene": ["gibt es nicht"]})]
+            _e1477 = [(_e["key"], _e.get("zahl"), _e["label"])
+                      for _e in win._pf_listen_eintraege()]
+            win._pf_wahl = {"all": True}
+            win._render_portfolio(); _app.processEvents()
+            _sp1474 = sorted(
+                tuple(win.pf_table.item(_r, _c).text() for _c in (13, 2, 14))
+                for _r in range(win.pf_table.rowCount())
+                if win.pf_table.item(_r, 0) is not None
+                and win.pf_table.item(_r, 0).data(Qt.UserRole) == _Z1330)
+            _hz1426 = next(h for h in win._filtered_holdings()
+                           if h.type_id == _Z1330)
+            _roh1426 = (round(float(_hz1426.avg_buy), 6),
+                        _hz1426.margin_pct >= 12.0,
+                        win._sell_ready(_hz1426, True),
+                        [round(float(h.avg_buy), 6) for h in win._sell_halter()
+                         if h.type_id == _Z1330])
+            _sum1426 = sum(float(_e["preis"]) * _e["menge"]
+                           for _e in _or1426.values())
+        finally:
+            _st1293.get_transactions = _gt1426
+            win._assets_ort_by_char = _ao1426
+            win._assets_gen = int(getattr(win, "_assets_gen", 0) or 0) + 1
+            for _k1426, _v1426 in (("pf_nur_hub", _nh1426),
+                                   ("pf_markt_zeigen", _mz1426)):
+                if _v1426 == "<weg>":
+                    win.settings.pop(_k1426, None)
+                else:
+                    win.settings[_k1426] = _v1426
+            win._recompute(); _app.processEvents()
+        _al1477 = [(_X1293, ""), (_Y1293, "Built"), (_Z1330, "Bought"),
+                   (_Z1330, "Built")]
+        check("b1477 Portfolio, 'Items from': alles / nur Handel / nur der "
+              "Bauplan - ein Item, das an einem Ort gekauft und am anderen "
+              "gebaut ist, steht mit der richtigen Zeile da; die Kennzahlen "
+              "zaehlen immer alles "
+              f"({_s1477}, {_e1477})",
+              _s1477[0][0] == sorted(_al1477)
+              and _s1477[1][0] == sorted([_al1477[0], _al1477[2]])
+              and _s1477[2][0] == sorted([_al1477[1], _al1477[3]])
+              and _s1477[3][0] == []
+              and len({_x[1] for _x in _s1477}) == 1
+              and [_x[0] for _x in _e1477][0] == "trading"
+              and ("b1293 Plan", None, "b1293 Plan (2)") in _e1477)
+        check("b1474 Portfolio: der Kaufpreis steht nur unter 'Ø buy', die "
+              "Baukosten nur unter 'Build' - zwei Orte, zwei Zeilen "
+              f"({_sp1474})",
+              [_x[1:] for _x in _sp1474] == [("110", "\u2014"),
+                                             ("\u2014", "30")])
+        check("b1426 Portfolio, gekauft UND gebaut an zwei Orten: die Zeile am "
+              "Kauf-Ort traegt den Kaufpreis 110 ('Bought', kein Hammer), die "
+              "andere die Baukosten 30 ('Built', Hammer); die Summe bleibt 10 x "
+              "46; das Stueck am Hub gilt NICHT mehr als verkaufsbereit, und "
+              "die Sell list rechnet mit demselben Preis "
+              f"({_or1426}, {_zz1426}, {_roh1426}, {_sum1426}, Hub {_hub1426})",
+              bool(_hub1426)
+              and (_or1426.get(_hub1426) or {}).get("preis") == 110.0
+              and (_or1426.get(_hub1426) or {}).get("n_buy") == 2
+              and abs(float((_or1426.get(_ORT1426) or {}).get("preis") or 0)
+                      - 30.0) < 1e-9
+              and _zz1426 in ([("Bought", False), ("Built", True)],
+                              [("Gebaut", True), ("Gekauft", False)])
+              and _roh1426 == (46.0, True, False, [110.0])
+              and abs(_sum1426 - 460.0) < 1e-6)
         # (b1334) "GEBAUT" FUER DAS ORDER UPDATE (emm1334): Y traegt im
         # Portfolio die Baukosten (keine Zeile mit Kaufpreis) - dort gilt
         # im Order update kein alter Kauf-Schnitt. X (von einem anderen
@@ -42714,15 +47892,21 @@ try:
               f"stellt es beim Sortieren zusammen - {_q1332}; sie ist "
               f"sichtbar und steht gleich hinter dem Durchschnittskauf "
               f"({_hv1332.visualIndex(13)} nach {_hv1332.visualIndex(2)})",
-              [_t for _t, _ in _q1332] == [_Y1293, _Z1330, _X1293]
-              and _q1332[0][1] in ("Built", "Gebaut")
-              # datiert 10.12.2026 (emm1333): die Zelle nennt die Stueck -
-              # Z liegt mit 10 da, 2 gekauft, 8 gebaut.
-              and _q1332[1][1] in ("8 built + 2 bought",
-                                   "8 gebaut + 2 gekauft")
-              and _q1332[2][1] == ""
+              # datiert 18.12.2026 (emm1478): Z (2 gekauft, 8 gebaut) sind
+              # zwei Zeilen - oben steht Gebautes (Y und Z), darunter das
+              # Gekaufte (Z) und X (emm1333 nannte die Stueck in EINER Zelle).
+              sorted((_t, {"Gebaut": "Built", "Gekauft": "Bought"}.get(_q, _q))
+                     for _t, _q in _q1332[:2])
+              == sorted([(_Y1293, "Built"), (_Z1330, "Built")])
+              and sorted((_t, {"Gebaut": "Built", "Gekauft": "Bought"}.get(_q, _q))
+                         for _t, _q in _q1332[2:])
+              == sorted([(_Z1330, "Bought"), (_X1293, "")])
               and not win.pf_table.isColumnHidden(13)
-              and _hv1332.visualIndex(13) == _hv1332.visualIndex(2) + 1)
+              # datiert 17.12.2026 (emm1474): dazwischen steht "Build",
+              # und "Sell price" gleich vor der Marge.
+              and _hv1332.visualIndex(14) == _hv1332.visualIndex(2) + 1
+              and _hv1332.visualIndex(13) == _hv1332.visualIndex(2) + 2
+              and _hv1332.visualIndex(15) == _hv1332.visualIndex(6) - 1)
         # (b1331) DIE SUCHE UEBERLEBT DAS NEUZEICHNEN (Nutzer 09.12.2026:
         # nach dem Charakterwechsel stand "stork" noch im Feld, die Liste
         # zeigte aber alles).
@@ -42837,8 +48021,20 @@ try:
     for _k1291 in _attr1291:
         _alt1291[_k1291] = win.__dict__.get(_k1291, "<weg>")
 
-    def _zeile1291(_tid):
-        for _r in range(win.pf_table.rowCount()):
+    def _zeile1291(_tid, _art1373=None):
+        # (datiert 12.12.2026, emm1373) Ein Item hat jetzt je Ort und Art
+        # eine eigene Zeile. Ohne Angabe gilt die MARKT-Zeile, wenn es eine
+        # gibt (die bisherigen Pruefungen meinen die Zeile mit der Order),
+        # sonst die erste.
+        _treffer1373 = [_r for _r in range(win.pf_table.rowCount())
+                        if win.pf_table.item(_r, 0) is not None
+                        and win.pf_table.item(_r, 0).data(Qt.UserRole) == _tid]
+        _wahl1373 = [_r for _r in _treffer1373
+                     if win.pf_table.item(_r, 0).data(Qt.UserRole + 7)
+                     == (_art1373 or "market")]
+        if _art1373 is not None and not _wahl1373:
+            return None
+        for _r in (_wahl1373 or _treffer1373)[:1]:
             _c = win.pf_table.item(_r, 0)
             if _c is not None and _c.data(Qt.UserRole) == _tid:
                 return (win.pf_table.item(_r, 1).text(),
@@ -42928,9 +48124,17 @@ try:
               f"{[(h.type_id, h.quantity) for h in win._holdings]}",
               _vor1291[0] is not None and _vor1291[0][0] == "10"
               and _vor1291[1] is None
-              and _za1291 is not None and _za1291[0] == "15"
-              and "10" in _za1291[1] and "5" in _za1291[1]
-              and _za1291[2] == "Jita +1"
+              # datiert 12.12.2026 (emm1373, Nutzer: "du musst schon
+              # unterscheiden zischen im markt und auf der statin liegen"):
+              # A hat ZWEI Zeilen - 10 im Hangar in Jita, 5 am Markt in der
+              # Struktur. Vorher: eine Zeile "15", Ort "Jita +1".
+              and _za1291 is not None and _za1291[0] == "5"
+              and "5" in _za1291[1]
+              and "b1291 Festung" in _za1291[2]
+              and (_zeile1291(_A1291, "hangar") or ("",) * 6)[0] == "10"
+              and (_zeile1291(_A1291, "hangar") or ("",) * 6)[2] == "Jita"
+              and (_zeile1291(_A1291, "hangar") or ("",) * 6)[4]
+              == _vor1291[0][4]
               and "b1291 Festung: 5 (" in _za1291[3]
               and _zb1291 is not None and _zb1291[0] == "3"
               and _zb1291[2] == "Jita" and ": 3 (" in _zb1291[3]
@@ -42941,6 +48145,51 @@ try:
               and "120" in _za1291[5] and _vor1291[0][4] in _za1291[5]
               and [(h.type_id, h.quantity) for h in win._holdings]
               == [(_A1291, 10)])
+        # ---- (b1373) EINE ZEILE JE ORT UND ART + "Only at hub" ----
+        def _zeilen1373(_tid):
+            return sorted(
+                (str(win.pf_table.item(_r, 0).data(Qt.UserRole + 7)),
+                 win.pf_table.item(_r, 1).text(),
+                 win.pf_table.item(_r, 7).text())
+                for _r in range(win.pf_table.rowCount())
+                if win.pf_table.item(_r, 0) is not None
+                and win.pf_table.item(_r, 0).data(Qt.UserRole) == _tid)
+
+        def _markt1373(_s):
+            return ("on market" in _s) or ("im Markt" in _s)
+        _alle1373 = (_zeilen1373(_A1291), _zeilen1373(_B1291))
+        from eve_trader.ui.mw_helpers import hub_ort_id as _ho1373
+        _hub1373 = _ho1373(win.g_hub.currentData())
+        _alt_nh1373 = win.settings.get("pf_nur_hub", "<weg>")
+        win.pf_nur_hub.setChecked(True); _app.processEvents()
+        _nur1373 = (_zeilen1373(_A1291), _zeilen1373(_B1291))
+        win.pf_nur_hub.setChecked(False); _app.processEvents()
+        _wieder1373 = (_zeilen1373(_A1291), _zeilen1373(_B1291))
+        if _alt_nh1373 == "<weg>":
+            win.settings.pop("pf_nur_hub", None)
+        else:
+            win.settings["pf_nur_hub"] = _alt_nh1373
+        # Wo die Zeilen liegen: A-Hangar und B-Order in Jita, A-Order in
+        # der Struktur. Ohne Ort-Nummer des Hubs filtert der Schalter nicht.
+        _sollA1373 = [(_a, _q) for _a, _q, _o in (
+            ("hangar", "10", 60003760), ("market", "5", _S1291))
+            if _hub1373 is None or _o == _hub1373]
+        _sollB1373 = [(_a, _q) for _a, _q, _o in (("market", "3", 60003760),)
+                      if _hub1373 is None or _o == _hub1373]
+        check("b1373 Portfolio: A hat zwei Zeilen (10 im Hangar, 5 am Markt) "
+              f"{_alle1373[0]}, nur die Markt-Zeile sagt 'on market'; mit "
+              f"'Only at hub' (Hub-Ort {_hub1373}) bleibt, was dort liegt "
+              f"{_nur1373}; Schalter aus: alles wieder da",
+              [(_z[0], _z[1]) for _z in _alle1373[0]]
+              == [("hangar", "10"), ("market", "5")]
+              and all(_markt1373(_z[2]) for _z in _alle1373[0]
+                      if _z[0] == "market")
+              and not any(_markt1373(_z[2]) for _z in _alle1373[0]
+                          if _z[0] == "hangar")
+              and _hub1373 is not None
+              and [(_z[0], _z[1]) for _z in _nur1373[0]] == _sollA1373
+              and [(_z[0], _z[1]) for _z in _nur1373[1]] == _sollB1373
+              and _wieder1373 == _alle1373)
         _zA1321 = (getattr(win, "_pf_order_zahlen", None) or {}).get(_A1291) or {}
         _zB1321 = (getattr(win, "_pf_order_zahlen", None) or {}).get(_B1291) or {}
         check(f"b1321 Portfolio: die Order in der STRUKTUR rechnet mit der "
@@ -43275,17 +48524,29 @@ try:
         win._assets_ort_by_char = {1: {60003760: {_T1290: 5},
                                        _S1290: {_T1290: 2}}}
         win._recompute(); _app.processEvents()
-        _mit1290 = _zelle1290()
+        # datiert 12.12.2026 (emm1373, Nutzer: "wenn es an zwei
+        # verschiedenen Orten liegt, dann soll es auch 2 verschiedene
+        # [Zeilen] geben"): jeder Ort hat seine eigene Zeile. Vorher: EINE
+        # Zeile "Jita +1" mit beiden Orten im Tooltip.
+        _mit1290 = sorted(
+            (win.pf_table.item(_r, 12).text(),
+             win.pf_table.item(_r, 12).toolTip(),
+             win.pf_table.item(_r, 1).text())
+            for _r in range(win.pf_table.rowCount())
+            if win.pf_table.item(_r, 0) is not None
+            and win.pf_table.item(_r, 0).data(Qt.UserRole) == _T1290)
         check(f"b1290 Portfolio-Spalte Location: ohne Inventar ein Strich "
-              f"{_ohne1290}; mit Inventar der Ort mit den meisten Stueck kurz "
-              f"als System plus '+1', beide Orte mit Menge im Tooltip "
+              f"{_ohne1290}; mit Inventar je Ort eine Zeile - die NPC-Station "
+              f"kurz als System, die Struktur mit vollem Namen, jede mit "
+              f"ihrer Menge "
               f"{_mit1290}; die Spalte steht im Spalten-Menue und ist "
               f"sichtbar ({12 in win._pf_col_acts}, "
               f"{not win.pf_table.isColumnHidden(12)})",
               _ohne1290 is not None and _ohne1290[0] == "\u2014"
-              and _mit1290 is not None and _mit1290[0] == "Jita +1"
-              and "Jita: 5" in _mit1290[1]
-              and "TEST-1 - b1290 Festung: 2" in _mit1290[1]
+              and [(_z[0], _z[2]) for _z in _mit1290]
+              == [("Jita", "5"), ("TEST-1 - b1290 Festung", "2")]
+              and "Jita: 5" in _mit1290[0][1]
+              and "TEST-1 - b1290 Festung: 2" in _mit1290[1][1]
               and 12 in win._pf_col_acts
               and not win.pf_table.isColumnHidden(12))
         # KARTE "Orders running out": eine Order in der Struktur.
@@ -43501,6 +48762,65 @@ try:
             else:
                 setattr(win, _k1288, _alt1288[_s1288])
         win._recompute(); _app.processEvents()
+    # ---- (b1395) "HIDE ALL CONTAINERS" NACHGESTELLT (Discord, Spaceballs 2,
+    # 12.12.2026: "the checkbox on 'Hide all containers' doesn't hide all
+    # the items which are being listed in the big window, but it
+    # recalculates the total assets in ISK"; Nutzer 13.12.2026: "ja
+    # nachschauen was passiert (frueher hat das aber wunderbar
+    # funktioniert)"). Der ECHTE Weg: `_apply_toggle_all`.
+    _T1395, _C1395 = 991395001, 991395002
+    _alt1395 = {_k: win.__dict__.get(_k, "<weg>")
+                for _k in ("_assets_struct", "_assets_ok", "_name_fix_attempted")}
+    _ua1395 = win.settings.get("use_assets")
+    _gt1395 = _st1288.get_transactions
+
+    def _da1395():
+        return (_T1395 in {h.type_id for h in (win._holdings or [])},
+                len([_z for _z in (getattr(win, "_pf_anzeige_zeilen", None) or [])
+                     if int(_z["h"].type_id) == _T1395]))
+    try:
+        win._name_fix_attempted = set(getattr(
+            win, "_name_fix_attempted", set())) | {_T1395}
+        _st1288.get_transactions = lambda *a, **k: [
+            {"transaction_id": 13950001, "character_id": 1, "type_id": _T1395,
+             "date": "2026-11-01T10:00:00Z", "quantity": 5,
+             "unit_price": 50.0, "is_buy": 1, "location_id": 60003760,
+             "eigen": 0}]
+        win.settings["use_assets"] = True
+        win._assets_ok = True
+        win._assets_struct = {1: {"hangar": {}, "containers": [
+            {"item_id": _C1395, "type_id": 991395003, "name": "b1395 Kiste",
+             "qty": 1, "contents": {_T1395: 5}}]}}
+        _st1288.set_container_ignored(_C1395, False)
+        win._rebuild_asset_totals(); win._recompute(); _app.processEvents()
+        _vor1395 = _da1395()
+        win._apply_toggle_all(True); _app.processEvents()
+        _aus1395 = _da1395()
+        win._apply_toggle_all(False); _app.processEvents()
+        _an1395 = _da1395()
+        win.settings["use_assets"] = False
+        win._apply_toggle_all(True); _app.processEvents()
+        _ohne1395 = _da1395()
+        check("b1395 'Hide all containers' mit Inventar-Import: was NUR in "
+              "einem Container liegt, steht vorher in der Liste, faellt mit "
+              "dem Haken heraus und kommt ohne ihn zurueck "
+              f"(vor {_vor1395}, Haken an {_aus1395}, Haken aus {_an1395}; "
+              f"OHNE Inventar-Import mit Haken: {_ohne1395})",
+              _vor1395[0] is True and _vor1395[1] >= 1
+              and _aus1395 == (False, 0) and _an1395[0] is True)
+    finally:
+        _st1288.set_container_ignored(_C1395, False)
+        _st1288.get_transactions = _gt1395
+        if _ua1395 is None:
+            win.settings.pop("use_assets", None)
+        else:
+            win.settings["use_assets"] = _ua1395
+        for _k1395, _w1395 in _alt1395.items():
+            if _w1395 == "<weg>":
+                win.__dict__.pop(_k1395, None)
+            else:
+                setattr(win, _k1395, _w1395)
+        win._rebuild_asset_totals(); win._recompute(); _app.processEvents()
     # SETTINGS-RASTER: die zwei Karten einer Zeile sind gleich hoch und
     # liegen auf einer Linie; links und rechts sind buendig.
     win._go_tab("settings")
@@ -43841,6 +49161,201 @@ except Exception as _e1283:                              # pragma: no cover
     _fail.append(f"b1283 Order update, ein Topf: "
                  f"{type(_e1283).__name__}: {_e1283} | "
                  + _tb1283.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (b1471)
+# KAUF-ORDER IN EINER SPIELER-STRUKTUR (emm1471, Discord Spaceballs 2): zwei
+# eigene Orders auf dasselbe Item in "Perimeter" - eine mit 1 Sprung
+# Reichweite (deckt Jita ab), eine nur in der Station. Durch den ganzen
+# Ladeweg bis zur Tabelle.
+try:
+    import eve_trader.ui.main_window as _mw1471
+    _T1471, _S1471, _J1471 = 991471001, 1044752365771, 60003760
+    _st1471 = {"structure_id": _S1471, "region_id": 10000002,
+               "character_id": 8, "name": "b1471 Perimeter"}
+    _a1471 = (_mw1471.store.list_characters, _mw1471.esi.fetch_character_orders,
+              _mw1471.esi.resolve_names, _mw1471.esi.resolve_structure,
+              _mw1471.esi._get_with_retry, _mw1471.hubs.spruenge_viele)
+    _ah1471, _cid1471 = getattr(win, "_active_hub"), win.settings.get("client_id")
+
+    class _R1471:
+        headers = {"X-Pages": "1"}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            def _o(i, p, ort, sysid, rg):
+                return {"order_id": i, "price": p, "volume_remain": 1,
+                        "is_buy_order": True, "location_id": ort,
+                        "system_id": sysid, "range": rg}
+            return [_o(14711, 601000.0, _J1471, 10, "station"),
+                    _o(14712, 550000.0, 777, 30, "region"),
+                    _o(14719, 900000.0, _J1471, 10, "station"),   # eigene
+                    _o(14713, 990000.0, 777, 30, "station")]
+    try:
+        _mw1471.store.list_characters = lambda: [{"character_id": 8}]
+        win._active_hub = lambda: (10000002, None, _st1471)
+
+        def _eig1471(i, preis, ort, rg):
+            return {"type_id": _T1471, "price": preis, "is_buy_order": True,
+                    "order_id": i, "volume_remain": 7, "volume_total": 7,
+                    "location_id": ort, "range": rg,
+                    "issued": "2026-12-17T06:00:00Z"}
+        _mw1471.esi.fetch_character_orders = lambda _c, _ch: [
+            _eig1471(14701, 398000.0, _S1471, "1"),
+            _eig1471(14702, 397000.0, _S1471, "station"),
+            _eig1471(14719, 900000.0, _J1471, "station")]
+        _mw1471.esi.resolve_names = lambda ids: {}
+        _mw1471.esi.resolve_structure = lambda _c, _ch, _sid: {
+            "solar_system_id": 20}
+        _mw1471.esi._get_with_retry = lambda *a, **k: _R1471()
+        _mw1471.hubs.spruenge_viele = lambda s, z, holen=None: {
+            x: 1 for x in s}
+
+        def _buch1471(_s, _ids, max_age=300):
+            return {_t: {"sell": [(716000.0, 1)],
+                         "buy": [(500300.0, 31), (398000.0, 7), (397000.0, 7)],
+                         "ids": {14701: 398000.0, 14702: 397000.0,
+                                 1: 500300.0}} for _t in _ids}
+        win._structure_books = _buch1471
+        win.settings["client_id"] = "test"
+        win._run = lambda w, done, fail_cb=None, **_k: done(w._fn())
+        win._load_order_mods(); _app.processEvents()
+        _z1471 = {_r["order_id"]: (_r["best"], _r["newp"], _r["best_fremd"])
+                  for _r in (getattr(win, "_ordmod_buy", None) or [])
+                  if _r.get("tid") == _T1471}
+        _tip1471 = [win.buyord_table.item(_i, 2).toolTip()
+                    for _i in range(win.buyord_table.rowCount())
+                    if win.buyord_table.item(_i, 2) is not None]
+        _sh1471 = _buch1471(None, [_T1471])
+        win._struktur_kauf_regional(_st1471, _sh1471, [_T1471])
+        _or1471 = _buch1471(None, [_T1471])
+        win._struktur_kauf_regional(dict(_st1471, region_id=None), _or1471,
+                                    [_T1471])
+        eq("b1471 Order update in einer Spieler-Struktur: mit 1 Sprung "
+           "Reichweite wird Jita ueberboten (601'000), nur in der Station "
+           "die Region-Order (550'000); die eigene Order in Jita und die "
+           "abgelegene Station zaehlen nie; die Zelle erklaert es",
+           (_z1471, sum(bool(_x) for _x in _tip1471)),
+           ({14701: (601000.0, win._overbid_price(601000.0), True),
+             14702: (550000.0, win._overbid_price(550000.0), True)}, 2))
+        # (b1472) MARKT-SCAN UND BAUPLAN ("Buy orders" am Kauf-Hub): auch
+        # hier die Order, die bis zur Struktur reicht (emm1472).
+        _a1472 = (_mw1471.esi.fetch_structure_orders_full,
+                  _mw1471.hubs.region_kauforders, _mw1471.store.save_snapshot,
+                  _mw1471.store.set_scan_label)
+        _bd1472 = {_k: win.__dict__.get(_k, "<weg>") for _k in (
+            "_bd_buy_hub_locs", "_bd_plan_ref", "_bd_me_ids", "_bd_opts",
+            "_bd_hub_seite", "_fees_for_hub", "_bd_mh_stand", "_struct_cache",
+            "_bd_mh_scan_seit", "_scan_struct_id")}
+        _sn1472 = []
+        try:
+            _mw1471.esi.fetch_structure_orders_full = lambda *a, **k: {
+                _T1471: {"sell": [(716000.0, 1)], "buy": [(500300.0, 31)],
+                         "ids": {}, "sell_min": 716000.0, "buy_max": 500300.0,
+                         "sell_qty": 1, "buy_qty": 31, "sell_orders": 1,
+                         "buy_orders": 1}}
+            _mw1471.store.save_snapshot = (
+                lambda rows, region=None, source=None, hub_id=None:
+                _sn1472.append((dict(rows[0]), region, source)))
+            _mw1471.store.set_scan_label = lambda *_a: None
+            _mw1471.hubs.region_kauforders = lambda _r: [
+                dict(_x, type_id=_T1471) for _x in _R1471().json()]
+            win._do_structure_scan(_st1471, "b1472")
+            _merk1472 = win._struct_cache[_S1471][1][_T1471]["buy_max"]
+
+            def _kaputt1472(_r):
+                raise RuntimeError("b1472 kein Netz")
+            _mw1471.hubs.region_kauforders = _kaputt1472
+            win._do_structure_scan(_st1471, "b1472")
+            _sagt1472 = win.statusBar().currentMessage()
+            eq("b1472 Markt-Scan einer Struktur: gespeichert wird der hoechste "
+               "Kaufpreis, der bis hierher reicht (550'000); das Buch der "
+               "Struktur im Merker bleibt unveraendert; faellt die Region "
+               "aus, gilt die Struktur allein - und MoMa sagt es",
+               ([_x[0]["buy_max"] for _x in _sn1472], _merk1472,
+                "this structure only" in _sagt1472
+                or "nur aus dieser Struktur" in _sagt1472),
+               ([550000.0, 500300.0], 500300.0, True))
+            win._bd_buy_hub_locs = lambda: [
+                (("struct", _S1471), {"kind": "structure",
+                                      "structure": _st1471})]
+            win._bd_plan_ref = {"plan": {"buy": {_T1471: 1}}}
+            win._bd_me_ids, win._bd_opts = (), {}
+            win._fees_for_hub = lambda *_a: (0.0, 0.01, "")
+            _pr1472 = []
+            for _se1472 in ("buy", "sell"):
+                win._bd_hub_seite = lambda _k, _s=_se1472: _s
+                win._bd_multihub_scan()
+                _bu1472 = list((win._bd_mh_stand.get("books") or {}
+                                ).values())[0][_T1471]
+                _pr1472.append(round(_bu1472[0][0], 2))
+            eq("b1472 Bauplan, Kauf-Hub = Struktur: 'Buy orders' rechnet mit "
+               "der Order, die bis hierher reicht, plus Broker (550'000 x "
+               "1,01); 'Sell orders' bleibt beim Sell der Struktur",
+               _pr1472, [555500.0, 716000.0])
+            # (b1473) MIT EIGENER KAUF-ORDER AM ORT (1 Sprung): auch die
+            # Stations-Orders in Jita (601'000) sind zu schlagen - in der
+            # Shopping list, im Bauplan und im Schnappschuss des Scans. Als
+            # Erloes (buy_max) bleibt es bei 550'000.
+            _rw1473 = (_mw1471.store.kauf_reichweite_am_ort,
+                       _mw1471.store.eigene_offene_order_ids)
+            try:
+                _mw1471.store.kauf_reichweite_am_ort = (
+                    lambda _o: "1" if int(_o) == _S1471 else None)
+                _mw1471.store.eigene_offene_order_ids = lambda: {14719}
+                win._bd_hub_seite = lambda _k: "buy"
+                win._bd_multihub_scan()
+                _p1473 = round(list((win._bd_mh_stand.get("books") or {}
+                                     ).values())[0][_T1471][0][0], 2)
+                _b1473 = _buch1471(None, [_T1471])
+                win._struktur_kauf_regional(_st1471, _b1473, [_T1471],
+                                            ueberbieten=True)
+                _mw1471.hubs.region_kauforders = lambda _r: [
+                    dict(_x, type_id=_T1471) for _x in _R1471().json()]
+                win._do_structure_scan(_st1471, "b1473")
+                _s1473 = _sn1472[-1][0]
+            finally:
+                (_mw1471.store.kauf_reichweite_am_ort,
+                 _mw1471.store.eigene_offene_order_ids) = _rw1473
+            eq("b1473 mit eigener Kauf-Order am Ort (1 Sprung): Bauplan "
+               "601'000 x 1,01, Shopping list 601'000, Scan: zu schlagen "
+               "601'000, Erloes 550'000 - die eigene Order in Jita (900'000) "
+               "nie",
+               (_p1473, _b1473[_T1471]["buy"][0][0], _s1473["buy_konk"],
+                _s1473["buy_max"]),
+               (607010.0, 601000.0, 601000.0, 550000.0))
+        finally:
+            (_mw1471.esi.fetch_structure_orders_full,
+             _mw1471.hubs.region_kauforders, _mw1471.store.save_snapshot,
+             _mw1471.store.set_scan_label) = _a1472
+            for _k, _v in _bd1472.items():
+                if _v == "<weg>":
+                    win.__dict__.pop(_k, None)
+                else:
+                    win.__dict__[_k] = _v
+        eq("b1471 Shopping list in einer Struktur: die Kauf-Seite beginnt mit "
+           "der Order, die bis hierher reicht; ohne bekannte Region bleibt "
+           "das Buch der Struktur unveraendert",
+           (_sh1471[_T1471]["buy"][0], _or1471), ((550000.0, 1),
+                                                 _buch1471(None, [_T1471])))
+    finally:
+        (_mw1471.store.list_characters, _mw1471.esi.fetch_character_orders,
+         _mw1471.esi.resolve_names, _mw1471.esi.resolve_structure,
+         _mw1471.esi._get_with_retry, _mw1471.hubs.spruenge_viele) = _a1471
+        win._active_hub = _ah1471
+        for _n1471 in ("_run", "_structure_books"):
+            win.__dict__.pop(_n1471, None)
+        if _cid1471 is None:
+            win.settings.pop("client_id", None)
+        else:
+            win.settings["client_id"] = _cid1471
+        win._ord_laeuft = False
+except Exception as _e1471:                              # pragma: no cover
+    import traceback as _tb1471
+    _fail.append(f"b1471 Order update in Strukturen: "
+                 f"{type(_e1471).__name__}: {_e1471} | "
+                 + " / ".join(_tb1471.format_exc().splitlines()[-4:]))
 
 # ---------------------------------------------------------------- (b1282)
 # JEDER DURCHGANG EINZELN (emm1282), am echten Fenster mit dem echten
@@ -44914,7 +50429,8 @@ try:
     _FEHLT1267 = object()
     _K1267 = ("char_fees", "fees_from_skills", "sales_tax_pct",
               "broker_fee_pct", "hub_standings", "structure_broker_pct")
-    _bak1267 = {k: _cp1267.deepcopy(win.settings.get(k, _FEHLT1267))
+    _bak1267 = {k: (_cp1267.deepcopy(win.settings[k]) if k in win.settings
+                    else _FEHLT1267)   # emm1370: Marke nie kopieren
                 for k in _K1267}
     _V1267 = 99126701
     _amarr1267 = [h for h in _hb1267.NPC_HUBS if h[0] == "amarr"][0]
@@ -44992,7 +50508,8 @@ try:
     _K1264 = ("char_fees", "fees_char_id", "skill_accounting",
               "skill_broker_relations", "hub_standings", "sales_tax_pct",
               "broker_fee_pct", "fees_from_skills")
-    _bak1264 = {k: _cp1264.deepcopy(win.settings.get(k, _FEHLT1264))
+    _bak1264 = {k: (_cp1264.deepcopy(win.settings[k]) if k in win.settings
+                    else _FEHLT1264)   # emm1370: Marke nie kopieren
                 for k in _K1264}
     _alt1264 = {"save": _cfg1264.save_settings,
                 "lc": _st1264.list_characters,
@@ -45164,7 +50681,8 @@ try:
               "skill_broker_relations", "hub_standings", "sales_tax_pct",
               "broker_fee_pct", "skill_adv_broker_relations",
               "skill_adv_broker_geholt", "fees_from_skills", "client_id")
-    _bak1262 = {k: _cp1262.deepcopy(win.settings.get(k, _FEHLT1262))
+    _bak1262 = {k: (_cp1262.deepcopy(win.settings[k]) if k in win.settings
+                    else _FEHLT1262)   # emm1370: Marke nie kopieren
                 for k in _K1262}
     _alt1262 = {"run": win._run, "save": _cfg1262.save_settings,
                 "lc": _st1262.list_characters, "fs": _esi1262.fetch_skills,
@@ -45420,6 +50938,13 @@ try:
     def _rc900():
         _neu900["n"] += 1
 
+    # datiert 18.12.2026 (emm1491): der Nachlauf zeichnet nur noch das
+    # PORTFOLIO neu, er rechnet nicht mehr alles (`_recompute` hielt das
+    # Fenster nach dem Start ein zweites Mal rund 3 s an).
+    _pf1491 = {"n": 0}
+    _alt1491pf = win.__dict__.get("_render_portfolio")
+    win._render_portfolio = lambda *_a, **_k: _pf1491.__setitem__(
+        "n", _pf1491["n"] + 1)
     _sc900.history_cached = _hc900
     _sc900.trend_stats = _ts900
     win._recompute = _rc900
@@ -45454,8 +50979,9 @@ try:
         eq("b900 beide Historien wurden geholt", sorted(_geholt900), [5, 7])
         eq("b900 die Normalpreise sind nachgetragen",
            win._normal_levels, {1: 11.0, 5: 105.0, 7: 107.0})
-        eq("b900 die Tabelle wurde genau einmal neu gerechnet",
-           _neu900["n"], 1)
+        eq("b900 die Tabelle wurde genau einmal neu gezeichnet - nur das "
+           "Portfolio, OHNE alles neu zu rechnen (emm1491)",
+           (_pf1491["n"], _neu900["n"]), (1, 0))
         check("b900 die Anzeige ist danach wieder weg - vom Job selbst, "
               "nicht erst beim naechsten Sekundenschlag",
               not win.g_lade_lbl.isVisible())
@@ -45480,6 +51006,7 @@ try:
         # Sonst schriebe ein alter Job dem neuen seine Zahlen hinein.
         win._normal_levels = {}
         _neu900["n"] = 0
+        _pf1491["n"] = 0
         del _geholt900[:]
         win._normals_nachladen900([9])
         win._gen900 += 1              # als haette der Nutzer neu geladen
@@ -45490,13 +51017,18 @@ try:
             _zeit900.sleep(0.02)
         eq("b900 das veraltete Ergebnis wird VERWORFEN",
            win._normal_levels, {})
-        eq("b900 ... und die Tabelle NICHT neu gerechnet", _neu900["n"], 0)
+        eq("b900 ... und die Tabelle NICHT neu gerechnet oder gezeichnet",
+           (_neu900["n"], _pf1491["n"]), (0, 0))
         check("b900 geholt wurde es trotzdem (der Cache ist jetzt warm)",
               _geholt900 == [9])
     finally:
         _sc900.history_cached = _alt900hc
         _sc900.trend_stats = _alt900ts
         win._recompute = _alt900rc
+        if _alt1491pf is None:
+            win.__dict__.pop("_render_portfolio", None)
+        else:
+            win._render_portfolio = _alt1491pf
         win._hintergrund_laden_zeigen(False)
         _app.processEvents()
 except Exception as _e900:                               # pragma: no cover
@@ -45601,6 +51133,855 @@ try:
 except Exception as _e892:                               # pragma: no cover
     _fail.append(f"b892 Lade-Phase am Fenster: "
                  f"{type(_e892).__name__}: {_e892}")
+
+# --------------------------------------------------------------- (b1370)
+# FRACHTER AUFFUELLEN AM ECHTEN BAUPLAN-FENSTER (emm1370). Ein Buendel mit
+# einem erfundenen T2-Ende (10 Runs je Kopie), einem T1-Ende und einem Ende
+# mit Verlust. Regel 7b: die Vorhersage wird am ECHTEN Weg gemessen - nach
+# dem Uebernehmen rechnet das Fenster selbst neu, und seine Transport-Zahl
+# muss die Vorschau treffen. Mit Material-Puffer (10 %), damit eine Messung
+# ohne Puffer auffaellt.
+try:
+    from PySide6.QtTest import QTest as _QT1370
+    from PySide6.QtWidgets import QSpinBox as _SB1370
+    from eve_trader import config as _cfg1370
+    _A1370, _B1370, _C1370, _M1370 = 987101, 987102, 987103, 987104
+    _BPA1370, _BPB1370, _BPC1370 = 988101, 988102, 988103
+
+    class _Rec1370:
+        product_to_bp = {_A1370: (_BPA1370, I.MANUFACTURING, 1),
+                         _B1370: (_BPB1370, I.MANUFACTURING, 1),
+                         _C1370: (_BPC1370, I.MANUFACTURING, 1)}
+        bp_materials = {(_BPA1370, I.MANUFACTURING): [(_M1370, 100)],
+                        (_BPB1370, I.MANUFACTURING): [(_M1370, 40)],
+                        (_BPC1370, I.MANUFACTURING): [(_M1370, 100)]}
+        activity_time = {(_BPA1370, I.MANUFACTURING): 60,
+                         (_BPB1370, I.MANUFACTURING): 60,
+                         (_BPC1370, I.MANUFACTURING): 60}
+        activity_max_runs = {}
+        reaction_products = set()
+        invention_for_bpc = {_BPA1370: (989101, 10, 0.5, [])}
+        bp_products = {}
+        item_cat = {}
+
+    _pm1370 = {_M1370: 100.0, _A1370: 50000.0, _B1370: 20000.0, _C1370: 1.0}
+    _en1370 = [(_A1370, 17), (_B1370, 10), (_C1370, 2)]
+    _rb1370 = I.buendel_rezepte(_Rec1370(), _en1370)
+    _o1370 = {"invention": True, "job_pct": 0, "build_reactions": True,
+              "me": 0, "me_map": {}, "adjusted_prices": dict(_pm1370),
+              "tree_depth": 4, "inv_datacore_free": True}
+    _sell1370 = sum(_pm1370[_t] * _q for _t, _q in _en1370)
+    _alt1370 = {_k: win.settings.get(_k) for _k in
+                ("bau_transport_m3", "bau_transport_rate", "bau_buy_surplus",
+                 "bau_fill_cap_pct", "bau_fill_min_marge")}
+    # datiert 12.12.2026 (emm1386): die Mindest-Marge (Vorgabe 20 %) ist in
+    # diesem Block AUS - seine Pruefungen gelten dem Auffuellen selbst; die
+    # Marge prueft b1386 weiter unten.
+    win.settings["bau_fill_min_marge"] = 0
+    _ss1370, _sa1370 = _cfg1370.save_settings, _cfg1370.save_settings_async
+    _hin1370, _tips1370 = [], []
+    try:
+        _cfg1370.save_settings = lambda *a, **k: None
+        _cfg1370.save_settings_async = lambda *a, **k: None
+        win.settings["bau_transport_m3"] = 1000
+        win.settings["bau_transport_rate"] = 0.0
+        win.settings["bau_buy_surplus"] = 10
+        win._item_volumes_with_esi_fix = lambda ids: (
+            {int(_i): (1.0 if int(_i) == _M1370 else 10.0) for _i in ids}, set())
+        win._bd_frachter_hinweis = lambda z: _hin1370.append(list(z))
+        win._flash_tip = lambda *a, **k: _tips1370.append(a[0] if a else "")
+        win._bd_frozen = None
+        win._bd_buy_hub_a = None; win._bd_multi_hub_an = False
+        win._bd_pricemap = {**_pm1370, I.BUENDEL_ID: _sell1370}
+        win._bd_recipes = _rb1370; win._bd_recipes_basis = _rb1370
+        win._bd_opts = dict(_o1370); win._bd_type = I.BUENDEL_ID; win._bd_qty = 1
+        win._bd_buendel_enden = list(_en1370)
+        win._bd_buendel_quellen = []
+        win._bd_me_je_ende = {}; win._bd_te_je_ende = {}
+        win._bd_own_bpc_je_ende = {}; win._bd_own_bpc_runs_je_ende = {}
+        _plan1370 = I.production_plan(I.BUENDEL_ID, 1, _pm1370.get, _rb1370,
+                                      dict(_o1370))
+        _tree1370 = I.build_tree(I.BUENDEL_ID, _pm1370.get, _rb1370, dict(_o1370))
+        win._show_build_detail(I.BUENDEL_ID, "Multi 1370", {
+            "tree": _tree1370, "sell": _sell1370, "sell_is_contract": False,
+            "plan": _plan1370,
+            "names": {_A1370: "A1370", _B1370: "B1370", _C1370: "C1370",
+                      _M1370: "M1370", I.BUENDEL_ID: "Multi 1370"}})
+        _app.processEvents()
+        _d1370 = getattr(win, "_bd_dialog", None)
+        _ti0 = dict(getattr(win, "_bd_tinfo", None) or {})
+        _e0 = dict(win._bd_buendel_enden)
+        check("b1370 Vorbedingung: das Fenster hat Volumen und Fahrten der "
+              f"Einkaufsliste gerechnet ({_ti0.get('volume')} m3, "
+              f"{_ti0.get('trips')} Fahrten) und die Zutaten der Kette gemerkt",
+              _d1370 is not None and _ti0.get("volume", 0) > 0
+              and _ti0.get("trips", 0) >= 2
+              and bool(getattr(win, "_bd_ketten_eingang", None)))
+        check("b1370 der Tools-Eintrag ist da",
+              "fill" in (getattr(win, "_bd_tools_actions", None) or {}))
+        _m0 = win._bd_frachter_messen(_e0)
+        check("b1370 die Messung trifft fuer die HEUTIGEN Mengen genau die "
+              f"Zahl des Fensters ({_m0['vol']} = {_ti0.get('volume')})",
+              abs(_m0["vol"] - _ti0.get("volume", -1)) < 1e-6)
+        eq("b1370 Schritte: erfundenes T2-Ende in ganzen Kopien (10 Runs), "
+           "T1-Ende je Run",
+           win._bd_frachter_schritte([_A1370, _B1370]),
+           {_A1370: 10, _B1370: 1})
+        check("b1370 Vorbedingung: Netto-Gewinn je Ende steht bereit - A und "
+              f"B im Plus, C im Minus ({getattr(win, '_bd_multi_gewinn_je', None)})",
+              (getattr(win, "_bd_multi_gewinn_je", None) or {}).get(_A1370, 0) > 0
+              and (win._bd_multi_gewinn_je or {}).get(_B1370, 0) > 0
+              and (win._bd_multi_gewinn_je or {}).get(_C1370, 0) < 0)
+        # ---- Voraussetzungen: Popup statt Aenderung ----
+        win._bd_frozen = {"x": 1}
+        eq("b1370 eingefrorener Plan: Popup, nichts wird gerechnet oder gesetzt",
+           (win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0),
+            len(_hin1370), dict(win._bd_buendel_enden)), (False, 1, _e0))
+        win._bd_frozen = None
+        win.settings["bau_transport_m3"] = 0
+        eq("b1370 Frachtraum 0: Popup",
+           (win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0),
+            len(_hin1370)), (False, 2))
+        win.settings["bau_transport_m3"] = 1000
+        win._bd_buy_hub_locs = lambda: [("a", {}), ("b", {})]
+        eq("b1370 mehrere Kauf-Hubs: Popup (noch nicht verfuegbar)",
+           (win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0),
+            len(_hin1370)), (False, 3))
+        del win._bd_buy_hub_locs
+        check("b1370 jedes Popup nennt Ueberschrift UND Grund",
+              len(_hin1370) == 3 and all(len(_z) == 2 for _z in _hin1370))
+        # ---- Vorschau abgelehnt ----
+        eq("b1370 Vorschau abgelehnt: nichts geaendert, kein weiteres Popup",
+           (win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0),
+            dict(win._bd_buendel_enden), len(_hin1370)), (False, _e0, 3))
+        _erg1370 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        _dv1370 = win._bd_frachter_vorschau_bauen(
+            _erg1370, {_A1370: "A1370", _B1370: "B1370", _C1370: "C1370"},
+            win._bd_frachter_schritte(list(_e0)))
+        eq("b1370 die Vorschau ist eine normale Tabelle: eine Zeile je "
+           "geaendertem Ende, fuenf Spalten",
+           (_dv1370._tab.rowCount(), _dv1370._tab.columnCount()),
+           (len(_erg1370.get("geaendert") or {}), 5))
+        _dv1370.close(); _dv1370.deleteLater()
+        # ---- (b1371) MARKT-DECKEL ----
+        _h1371 = {_A1370: {"vol": 90 * 20}, _B1370: {"vol": 90 * 12}}
+        eq("b1371 Markt-Deckel, Vorschau abgelehnt: nichts geaendert",
+           (win._bd_frachter_fuellen(bestaetigen=lambda e: False,
+                                     deckel_pct=100, handel=_h1371),
+            dict(win._bd_buendel_enden)), (False, _e0))
+        _ed1371 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        _md1371 = _ed1371.get("mengen") or {}
+        check("b1371 Markt-Deckel 100 %: kein Ende waechst ueber sein "
+              f"Tagesvolumen (A <= 20, B <= 12: {_md1371}); ohne Deckel "
+              f"waere mindestens eines weiter gewachsen ({_erg1370.get('mengen')}); "
+              f"wer am Deckel steht, wird genannt ({_ed1371.get('gedeckelt')})",
+              _ed1371.get("deckel_pct") == 100
+              and _md1371.get(_A1370, 99) <= 20 and _md1371.get(_B1370, 99) <= 12
+              and ((_erg1370.get("mengen") or {}).get(_A1370, 0) > 20
+                   or (_erg1370.get("mengen") or {}).get(_B1370, 0) > 12)
+              and all(_t in (_ed1371.get("gedeckelt") or [])
+                      for _t, _c in ((_A1370, 20), (_B1370, 12))
+                      if _md1371.get(_t) == _c))
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=100,
+                                 handel={_A1370: {"vol": 90 * 1000}})
+        _eh1371 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        check("b1371 ein Ende ohne Handelshistorie waechst mit Deckel nicht "
+              f"und wird genannt ({_eh1371.get('mengen')}, "
+              f"{_eh1371.get('ohne_historie')})",
+              (_eh1371.get("mengen") or {}).get(_B1370) == _e0[_B1370]
+              and _B1370 in (_eh1371.get("ohne_historie") or []))
+        # ---- (b1372) DER DECKEL REICHT NICHT: der Knopf rechnet den
+        #      kleinsten Deckel mit, der den Frachter fuellt ----
+        from eve_trader.ui.mw_helpers import menge_aus_volumen as _mav1372
+        _h1372 = {_A1370: {"vol": 90 * 18}, _B1370: {"vol": 90 * 11}}
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=100,
+                                 handel=_h1372)
+        _ef1372 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        _ev1372 = dict(getattr(win, "_bd_frachter_voll", None) or {})
+        _pv1372 = int(_ev1372.get("deckel_pct") or 0)
+        check("b1372 der Deckel reicht nicht (100 %: "
+              f"{_ef1372.get('fuell_neu')}): der zweite Weg ist voller "
+              f"({_ev1372.get('fuell_neu')} bei {_pv1372} %), faengt keine "
+              "neue Fahrt an, und kein Ende waechst ueber DIESEN Deckel "
+              f"({_ev1372.get('mengen')})",
+              bool(_ev1372) and _pv1372 > 100
+              and _ev1372.get("fuell_neu", 0) > _ef1372.get("fuell_neu", 1)
+              and _ev1372.get("vol_neu", 9e9) <= _ti0.get("trips", 0) * 1000
+              and dict(win._bd_buendel_enden) == _e0
+              and all((_ev1372.get("mengen") or {}).get(_t, 9e9)
+                      <= max(_e0[_t], _mav1372(_v["vol"], 90, _pv1372) or 0)
+                      for _t, _v in _h1372.items()))
+        if _ev1372:
+            _dv1372 = win._bd_frachter_vorschau_bauen(
+                _ef1372, {_A1370: "A1370", _B1370: "B1370", _C1370: "C1370"},
+                win._bd_frachter_schritte(list(_e0)), None, _ev1372)
+            _w1372a = _dv1372._wahl
+            _dv1372._radios["voll"].setChecked(True); _app.processEvents()
+            eq("b1372 die Vorschau zeigt beide Wege: 'Deckel lassen' zuerst, "
+               "nach dem Umschalten 'Deckel anheben'",
+               (sorted(_dv1372._radios), _w1372a, _dv1372._wahl,
+                _dv1372._tab.rowCount()),
+               (["fill", "voll"], "fill", "voll",
+                len(_ev1372.get("geaendert") or {})))
+            _dv1372.close(); _dv1372.deleteLater()
+        # datiert 13.12.2026 (emm1390, Nutzer: "fill up freigheter egal lass
+        # das mite dedm Volumen , einfach frachter fuellen fertig"): die
+        # Zusage b1371 "der Deckel wird beim Klick gefragt: Vorgabe 100 %"
+        # ist UMGEDREHT - beim Klick wird KEIN Markt-Deckel mehr gefragt
+        # oder gerechnet. Gefragt wird nur noch die Mindest-Marge (Buendel);
+        # ein gemerkter Deckel rechnet nichts mehr (Regel 7a).
+        _fr1371 = {"antwort": None, "n": 0}
+        win._bd_frachter_marge_fragen = lambda: (
+            _fr1371.__setitem__("n", _fr1371["n"] + 1), _fr1371["antwort"])[1]
+        win.settings["bau_fill_cap_pct"] = 100
+        _r1371a = win._bd_frachter_fuellen(bestaetigen=lambda e: False)
+        _fr1371["antwort"] = True
+        win._bd_frachter_letzte = None
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False)
+        _e1390 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        eq("b1390 der Klick fragt nur noch die Mindest-Marge: Abbrechen "
+           "aendert nichts; mit OK wird OHNE Markt-Deckel gerechnet, auch "
+           "wenn noch ein Deckel (100 %) gemerkt ist",
+           (_r1371a, _fr1371["n"], _e1390.get("deckel_pct"),
+            list(_e1390.get("gedeckelt") or []), dict(win._bd_buendel_enden)),
+           (False, 2, 0, [], _e0))
+        # ---- (b1371) KUERZEN wird mitgerechnet, wenn die letzte Fahrt
+        #      fast leer ist ----
+        _capk1371 = int(_ti0.get("volume", 0) / 2.1)
+        win.settings["bau_transport_m3"] = _capk1371
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0)
+        _ek1371 = dict(getattr(win, "_bd_frachter_kurz", None) or {})
+        win.settings["bau_transport_m3"] = 1000
+        check("b1371 letzte Fahrt fast leer: das Kuerzen wird mitgerechnet - "
+              "eine Fahrt weniger, kein Ende waechst, keines faellt unter "
+              f"eine Kopie ({_ek1371.get('mengen')}, {_ek1371.get('vol_neu')} "
+              f"<= {2 * _capk1371})",
+              _ek1371.get("fahrten_alt") == 3 and _ek1371.get("fahrten") == 2
+              and _ek1371.get("vol_neu", 9e9) <= 2 * _capk1371
+              and bool(_ek1371.get("geaendert"))
+              and all(1 <= (_ek1371.get("mengen") or {}).get(_k, 0) <= _v
+                      for _k, _v in _e0.items()))
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0)
+        check("b1371 Gegenprobe: bei einer halb vollen letzten Fahrt wird "
+              "kein Kuerzen angeboten",
+              getattr(win, "_bd_frachter_kurz", 1) is None)
+        # ---- (b1386) MINDEST-MARGE: das Ende mit der kleineren Marge bleibt
+        #      stehen und steht mit seinem Grund im Ergebnis ----
+        _mg1386 = dict(getattr(win, "_bd_multi_marge_je", None) or {})
+        _zwei1386 = sorted((_mg1386.get(_t, 0.0), _t) for _t in (_A1370, _B1370))
+        check("b1386 Vorbedingung: die Marge je Ende steht bereit und A / B "
+              f"unterscheiden sich ({_mg1386})",
+              _A1370 in _mg1386 and _B1370 in _mg1386
+              and _zwei1386[1][0] - _zwei1386[0][0] > 0.5
+              and _zwei1386[0][0] > 0)
+        win.settings["bau_fill_min_marge"] = (
+            int(_zwei1386[0][0]) + 1 if int(_zwei1386[0][0]) + 1 <= _zwei1386[1][0]
+            else _zwei1386[1][0])
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0)
+        _e1386 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        win.settings["bau_fill_min_marge"] = 0
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False, deckel_pct=0)
+        _e1386b = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        check("b1386 Mindest-Marge zwischen den beiden Enden: das schwaechere "
+              "wird nicht erhoeht und steht unter 'unter_marge' (nicht unter "
+              "'ohne_gewinn'); ohne Mindest-Marge (0) ist die Liste leer "
+              f"({_e1386.get('unter_marge')}, {_e1386.get('geaendert')})",
+              _e1386.get("unter_marge") == [_zwei1386[0][1]]
+              and _zwei1386[0][1] not in (_e1386.get("geaendert") or {})
+              and _zwei1386[0][1] not in (_e1386.get("ohne_gewinn") or [])
+              and _e1386b.get("unter_marge") == [])
+        # (b1388) ALLE UEBRIGEN AM DECKEL, EINES UNTER DER MINDEST-MARGE: der
+        # Hinweis nennt das zurueckgehaltene Ende (vorher nur "at its cap").
+        _hin1388 = len(_hin1370)
+        win.settings["bau_fill_min_marge"] = (
+            int(_zwei1386[0][0]) + 1 if int(_zwei1386[0][0]) + 1 <= _zwei1386[1][0]
+            else _zwei1386[1][0])
+        win._bd_frachter_fuellen(
+            bestaetigen=lambda e: False, deckel_pct=100,
+            handel={_A1370: {"vol": 90 * 1}, _B1370: {"vol": 90 * 1}})
+        win.settings["bau_fill_min_marge"] = 0
+        _neu1388 = [" ".join(_z) for _z in _hin1370[_hin1388:]]
+        check("b1388 alle am Deckel, eines unter der Mindest-Marge: der "
+              "Hinweis nennt die Mindest-Marge und das zurueckgehaltene Ende "
+              f"({_neu1388})",
+              len(_neu1388) == 1
+              and any(_s in _neu1388[0] for _s in ("minimum margin of",
+                                                   "Mindest-Marge von"))
+              and ("A1370" in _neu1388[0] or "B1370" in _neu1388[0]))
+        # datiert 13.12.2026 (emm1390): das Fenster fragt KEINEN Markt-Deckel
+        # mehr - genau ein Zahlenfeld, die Mindest-Marge.
+        from PySide6.QtWidgets import QSpinBox as _QSB1390
+        _fd1386 = win._bd_frachter_frage_bauen()
+        check("b1386 das Fenster vor dem Auffuellen fragt die Mindest-Marge "
+              "(hier 0 gemerkt; ohne gemerkten Wert 20 %) - und seit emm1390 "
+              "keinen Markt-Deckel mehr",
+              not hasattr(_fd1386, "_cap")
+              and len(_fd1386.findChildren(_QSB1390)) == 1
+              and _fd1386._marge.value() == 0)
+        _fd1386.deleteLater()
+        win.settings.pop("bau_fill_min_marge", None)
+        _fd1386b = win._bd_frachter_frage_bauen()
+        eq("b1386 ... Vorgabe der Mindest-Marge", _fd1386b._marge.value(), 20)
+        _fd1386b.deleteLater()
+        win.settings["bau_fill_min_marge"] = 0
+        # ---- Uebernehmen: der ECHTE Weg ----
+        _ok1370 = win._bd_frachter_fuellen(bestaetigen=lambda e: True, deckel_pct=0)
+        _erg2 = dict(getattr(win, "_bd_frachter_letzte", None) or {})
+        _QT1370.qWait(900); _app.processEvents()
+        _e1 = dict(win._bd_buendel_enden)
+        _ti1 = dict(getattr(win, "_bd_tinfo", None) or {})
+        check(f"b1370 uebernommen: die neuen Mengen stehen im Buendel ({_e1})",
+              _ok1370 is True and _e1 == _erg2.get("mengen") and _e1 != _e0)
+        check("b1370 ganze Kopien beim T2-Ende, das Verlust-Ende bleibt, "
+              "nichts wird kleiner",
+              _e1.get(_A1370, 1) % 10 == 0 and _e1.get(_C1370) == _e0[_C1370]
+              and all(_e1.get(_k, 0) >= _v for _k, _v in _e0.items()))
+        check("b1370 DER ECHTE WEG: nach dem Neurechnen zeigt das Fenster "
+              f"genau das vorhergesagte Volumen ({_ti1.get('volume')} = "
+              f"{_erg2.get('vol_neu')}) und keine Fahrt mehr "
+              f"({_ti1.get('trips')})",
+              abs(_ti1.get("volume", -1) - _erg2.get("vol_neu", -2)) < 1e-6
+              and _ti1.get("trips") == _erg2.get("fahrten") == _ti0.get("trips"))
+        check("b1370 die letzte Fahrt ist voller als vorher "
+              f"({_erg2.get('fuell_alt')} -> {_erg2.get('fuell_neu')})",
+              _erg2.get("fuell_neu", 0) > _erg2.get("fuell_alt", 1)
+              and _ti1.get("volume", 0) > _ti0.get("volume", 0))
+        # ---- (b1371) FUELLSTAND IN DEN DETAILS ----
+        # Nach dem Neurechnen gelesen: die Zeile wird in rebuild() gefuellt,
+        # und beim allerersten Lauf gibt es das Label noch nicht.
+        from eve_trader.ui.mw_helpers import frachter_fuellstand as _ff1371b
+        _lb1371 = getattr(win, "_bd_vol_buy_lbl", None)
+        _fs1371 = getattr(win, "_bd_fuellstand", None)
+        _lt1371 = _lb1371.text() if _lb1371 is not None else ""
+        check(f"b1371 die Details zeigen Fahrten und Fuellstand der letzten "
+              f"Fahrt ({_lt1371!r}, {_fs1371})",
+              _fs1371 == _ff1371b(_ti1.get("volume"), 1000)
+              and _fs1371[0] == _ti1.get("trips")
+              and ("%d %%" % int(_fs1371[1] * 100)) in _lt1371
+              and any(_w in _lt1371 for _w in ("trip(s)", "Fahrt(en)")))
+        _nt1370 = len(_tips1370)
+        eq("b1370 Gegenpruefung nach dem Neurechnen: stimmt -> still; braucht "
+           "der Plan MEHR Fahrten als zugesagt -> Meldung",
+           (win._bd_frachter_nachpruefen(_erg2), len(_tips1370) - _nt1370,
+            win._bd_frachter_nachpruefen(
+                dict(_erg2, fahrten=int(_erg2.get("fahrten") or 0) - 1)),
+            len(_tips1370) - _nt1370), (True, 0, False, 1))
+        try:
+            _d1370.close(); _app.processEvents()
+        except Exception:
+            pass
+        # ---- EINZELPLAN: dieselbe Methode, ein Ende ----
+        _f1370 = _SB1370(); _f1370.setRange(1, 100000000); _f1370.setValue(10)
+        win._bd_buendel_enden = None
+        win._bd_type = _B1370
+        win._bd_recipes = _Rec1370()
+        win._bd_qty_spin = _f1370
+        win._bd_bp = {"end": {"copies": 0, "runs": 0, "bpo": True}}
+        win._bd_ketten_eingang = {"type_id": _B1370, "qty": 10,
+                                  "pfn": _pm1370.get, "mh": None, "namen": {},
+                                  "opts": dict(_o1370)}
+        win.settings["bau_buy_surplus"] = 0
+        _ok1370e = win._bd_frachter_fuellen(bestaetigen=lambda e: True, deckel_pct=0)
+        eq("b1370 Einzelplan: 10 Stk x 40 m3 in einem 1'000-m3-Frachter -> "
+           "25 Stk fuellen ihn genau",
+           (_ok1370e, _f1370.value()), (True, 25))
+        # ---- (b1371) EINZELPLAN KUERZEN: 30 Stk = 1'200 m3 -> zweite
+        #      Fahrt zu 20 % voll; "cut" setzt 25 Stk = eine volle Fahrt ----
+        _f1370.setValue(30)
+        _ok1371k = win._bd_frachter_fuellen(bestaetigen=lambda e: "cut",
+                                            deckel_pct=0)
+        _kz1371 = dict(getattr(win, "_bd_frachter_kurz", None) or {})
+        eq("b1371 Einzelplan, Wahl 'cut': 30 -> 25 Stk, eine Fahrt statt zwei",
+           (_ok1371k, _f1370.value(), _kz1371.get("fahrten_alt"),
+            _kz1371.get("fahrten")), (True, 25, 2, 1))
+        _dk1371 = win._bd_frachter_vorschau_bauen(
+            dict(win._bd_frachter_letzte), {_B1370: "B1370"}, {_B1370: 1},
+            _kz1371)
+        _w1371a = _dk1371._wahl
+        _dk1371._radios["cut"].setChecked(True); _app.processEvents()
+        eq("b1371 die Vorschau bietet beide Wege an: zuerst 'erhoehen', nach "
+           "dem Umschalten 'kuerzen' mit der neuen Menge in der Tabelle",
+           (sorted(_dk1371._radios), _w1371a, _dk1371._wahl,
+            _dk1371._tab.item(0, 2).text()),
+           (["cut", "fill"], "fill", "cut", "25"))
+        _dk1371.close(); _dk1371.deleteLater()
+        # ---- (b1372) EINZELPLAN, Wahl "voll": 12 Stk/Tag als Markt, der
+        #      Frachter fasst 25 -> der Deckel wird so weit angehoben ----
+        _f1370.setValue(10)
+        _ok1372 = win._bd_frachter_fuellen(
+            bestaetigen=lambda e: "voll", deckel_pct=100,
+            handel={_B1370: {"vol": 90 * 12}})
+        _vz1372 = dict(getattr(win, "_bd_frachter_voll", None) or {})
+        eq("b1372 Einzelplan, Wahl 'voll': der Frachter wird voll (25 Stk), "
+           "obwohl der eingegebene Deckel bei 12 Stk endet",
+           (_ok1372, _f1370.value(),
+            (dict(win._bd_frachter_letzte).get("mengen") or {}).get(_B1370),
+            int(_vz1372.get("deckel_pct") or 0) > 100), (True, 25, 12, True))
+        # (b1390) EINZELPLAN: gar keine Frage - die Mindest-Marge gilt nur
+        # unter mehreren Enden.
+        _n1390 = _fr1371["n"]
+        win._bd_frachter_fuellen(bestaetigen=lambda e: False)
+        eq("b1390 Einzelplan: der Klick fragt gar nichts und rechnet ohne "
+           "Deckel",
+           (_fr1371["n"] - _n1390,
+            dict(getattr(win, "_bd_frachter_letzte", None) or {}).get("deckel_pct")),
+           (0, 0))
+        win._bd_tinfo = {}
+    finally:
+        _cfg1370.save_settings, _cfg1370.save_settings_async = _ss1370, _sa1370
+        for _k1370, _w1370 in _alt1370.items():
+            if _w1370 is None:
+                win.settings.pop(_k1370, None)
+            else:
+                win.settings[_k1370] = _w1370
+        for _n1370 in ("_item_volumes_with_esi_fix", "_bd_frachter_hinweis",
+                       "_bd_frachter_marge_fragen",
+                       "_flash_tip", "_bd_buy_hub_locs"):
+            try:
+                delattr(win, _n1370)
+            except AttributeError:
+                pass
+        win._bd_frozen = None
+except Exception as _e1370:                              # pragma: no cover
+    import traceback as _tb1370
+    _fail.append(f"b1370 Frachter auffuellen: {type(_e1370).__name__}: "
+                 f"{_e1370} | " + _tb1370.format_exc().splitlines()[-3].strip())
+
+# --------------------------------------------------------------- (b1374)
+# "MY SKILLS": KNOPF ZUM BAUPLAN (emm1374, Nutzer 12.12.2026: "einen knopf
+# einblenden show needed skills for this Buildplan"). Der Knopf oeffnet das
+# Fenster von Tools -> Skills - hier gedrueckt, der Aufruf gezaehlt.
+try:
+    _ruf1374 = []
+    win._plan_skills_fenster = lambda: _ruf1374.append(1)
+    try:
+        _d1374 = win._skills_fenster(); _app.processEvents()
+        _b1374 = getattr(_d1374, "_plan_btn", None)
+        if _b1374 is not None:
+            _b1374.click(); _app.processEvents()
+        check("b1374 'My skills' traegt den Knopf zum Bauplan (mit Symbol und "
+              "Tooltip); ein Klick oeffnet das Skills-Fenster des Plans "
+              f"({_ruf1374})",
+              _b1374 is not None and not _b1374.icon().isNull()
+              and bool(_b1374.toolTip()) and _ruf1374 == [1])
+        _d1374.close(); _d1374.deleteLater()
+    finally:
+        try:
+            del win._plan_skills_fenster
+        except AttributeError:
+            pass
+except Exception as _e1374:                              # pragma: no cover
+    _fail.append(f"b1374 My skills: {type(_e1374).__name__}: {_e1374}")
+
+# --------------------------------------------------------------- (b1375)
+# FENSTER "WORAUS BESTEHT DIE BAUZEIT" (emm1375): aus dem gemerkten
+# Planer-Ergebnis eine normale Tabelle, die laengste Stufe fett.
+try:
+    _alt1375 = {_k: win.__dict__.get(_k, "<weg>") for _k in
+                ("_bd_sched_roh", "_bd_gesamtzeit_s", "_bd_science_warte_s",
+                 # datiert 12.12.2026 (emm1378): ohne Planer-Eingabe startet
+                 # das Fenster hier keine Hintergrund-Rechnung
+                 "_bd_bp_mehr_eingabe")}
+    win._bd_bp_mehr_eingabe = None
+    _tips1375 = []
+    win._flash_tip = lambda *a, **k: _tips1375.append(a[0] if a else "")
+    try:
+        win._bd_sched_roh = None
+        eq("b1375 ohne Planer-Lauf: kein Fenster, ein Hinweis",
+           (win._bd_bauzeit_fenster(), len(_tips1375)), (None, 1))
+        win._bd_sched_roh = {
+            "assignments": [
+                {"stage": "component", "name": "b1375 Platte", "tid": 3,
+                 "runs": 372186, "jobs": 1, "char_name": "b1375 Elrasier",
+                 "char_id": 7, "seconds": 2000.0},
+                {"stage": "end", "name": "b1375 Schiff", "tid": 4, "runs": 225,
+                 "jobs": 75, "char_name": "b1375 Peanut", "char_id": 9,
+                 "seconds": 400.0}],
+            "stage_times": {"component": 2000.0, "end": 400.0}}
+        win._bd_gesamtzeit_s = 2400.0
+        win._bd_science_warte_s = 0
+        _d1375 = win._bd_bauzeit_fenster(); _app.processEvents()
+        _t1375 = _d1375._tab
+        check("b1375 Fenster: eine Zeile je Stufe, sieben Spalten; die "
+              "laengste Stufe (Komponenten) ist fett und nennt ihren "
+              f"laengsten Job mit Runs und Charakter "
+              f"({[_t1375.item(0, _c).text() for _c in range(7)]})",
+              # datiert 12.12.2026 (emm1376): unten die Zeile "Total"
+              (_t1375.rowCount(), _t1375.columnCount()) == (3, 7)
+              and _t1375.item(0, 3).text() == "b1375 Platte"
+              and _t1375.item(0, 4).text() == "372'186"
+              and _t1375.item(0, 5).text() == "b1375 Elrasier"
+              and _t1375.item(0, 2).text() == "83 %"
+              and _t1375.item(0, 0).font().bold()
+              and not _t1375.item(1, 0).font().bold())
+        _d1375.close(); _d1375.deleteLater()
+        # (b1376) DIE TABELLE GEHT AUF: mit 600 s Warten auf Copying +
+        # Invention stehen unten das Warten und die Summe der Karte.
+        win._bd_science_warte_s = 600.0
+        win._bd_gesamtzeit_s = 3000.0
+        _d1376 = win._bd_bauzeit_fenster(); _app.processEvents()
+        _t1376 = _d1376._tab
+        eq("b1376 Bauzeit-Fenster: unter den Stufen das Warten auf Copying + "
+           "Invention und fett die Summe - Stufen (2'000 + 400 s) + Warten "
+           "(600 s) = die Zahl der Karte (3'000 s)",
+           (_t1376.rowCount(), _t1376.item(2, 1).text(),
+            _t1376.item(3, 1).text(), _t1376.item(3, 0).font().bold(),
+            _t1376.item(2, 0).font().bold(),
+            _t1376.item(3, 0).text() in ("Total", "Summe")),
+           (4, win._fmt_dur(600.0), win._fmt_dur(3000.0), True, False, True))
+        _d1376.close(); _d1376.deleteLater()
+    finally:
+        for _k1375, _w1375 in _alt1375.items():
+            if _w1375 == "<weg>":
+                win.__dict__.pop(_k1375, None)
+            else:
+                setattr(win, _k1375, _w1375)
+        try:
+            del win._flash_tip
+        except AttributeError:
+            pass
+except Exception as _e1375:                              # pragma: no cover
+    import traceback as _tb1375
+    _fail.append(f"b1375 Bauzeit-Fenster: {type(_e1375).__name__}: "
+                 f"{_e1375} | " + _tb1375.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (b1377)
+# MY BLUEPRINTS: "HIDE PLANNED" (emm1377, Nutzer 12.12.2026). Am echten
+# Fenster: der Haken blendet die Zeile aus, deren Produkt ein OFFENER Plan
+# baut (auch die Inventable-Zeile), die eines ABGESCHLOSSENEN Plans bleibt.
+try:
+    from PySide6.QtWidgets import QTableWidgetItem as _TWI1377
+    _t1377 = win.bp_table
+    _cb1377 = getattr(win, "bp_cb_frei", None)
+    check("b1377 der Haken steht in My blueprints, traegt ein Symbol, ist "
+          "in der Vorgabe AUS und wird mit den anderen Filtern gemerkt",
+          _cb1377 is not None and not _cb1377.icon().isNull()
+          and not _cb1377.isChecked()
+          and "bp_cb_frei" in win._FILTER_WIDGETS)
+    _cbs1377 = [win.bp_cb_end, win.bp_cb_bpo, win.bp_cb_bpc, win.bp_cb_invent,
+                win.bp_cb_profit, win.bp_cb_missing]
+    _combos1377 = [getattr(win, _n) for _n in (
+        "bp_myb_group", "bp_myb_tech", "bp_myb_race", "bp_myb_char")
+        if hasattr(win, _n)]
+    for _b1377k in (_a1377k.defaultWidget()
+                    for _a1377k in win.bp_myb_cat.menu().actions()
+                    if getattr(_a1377k, "defaultWidget", lambda: None)()
+                    is not None):
+        _b1377k.setChecked(True)
+    _alt1377 = {"rows": _t1377.rowCount(),
+                "cbs": [w.isChecked() for w in _cbs1377],
+                "combos": [w.currentIndex() for w in _combos1377],
+                "such": win.bp_search.currentText(),
+                "plaene": win.settings.get("bau_saved_plans"),
+                "seite": win.b_stack.currentIndex()}
+    try:
+        _r1377 = _t1377.rowCount()
+        _t1377.setSortingEnabled(False)
+        _t1377.setRowCount(_r1377 + 3)
+        for _i1377, (_nm1377, _pid1377, _inv1377) in enumerate([
+                ("b1377 im offenen Plan", 990001, False),
+                ("b1377 im erledigten Plan", 990002, False),
+                ("b1377 Inventable im offenen Plan", 990001, True)]):
+            _it1377 = _TWI1377(_nm1377)
+            _it1377.setData(Qt.UserRole + 2, _pid1377)
+            _it1377.setData(Qt.UserRole + 9, False)
+            if _inv1377:
+                _it1377.setData(Qt.UserRole + 12, True)
+            _t1377.setItem(_r1377 + _i1377, 0, _it1377)
+        for _w in (win.bp_cb_end, win.bp_cb_bpo, win.bp_cb_bpc,
+                   win.bp_cb_invent):
+            _w.blockSignals(True); _w.setChecked(True); _w.blockSignals(False)
+        for _w in (win.bp_cb_profit, win.bp_cb_missing):
+            _w.blockSignals(True); _w.setChecked(False); _w.blockSignals(False)
+        for _w in _combos1377:
+            _w.blockSignals(True); _w.setCurrentIndex(0); _w.blockSignals(False)
+        win.bp_search.blockSignals(True); win.bp_search.setCurrentText("")
+        win.bp_search.blockSignals(False)
+        win.settings["bau_saved_plans"] = [
+            {"id": "b1377a", "label": "b1377 offen", "frozen": {
+                "ts": 1, "plan_snapshot": {"build_runs": {"990001": 4}}}},
+            {"id": "b1377b", "label": "b1377 fertig", "done_manual": True,
+             "frozen": {"ts": 1, "plan_snapshot": {
+                 "build_runs": {"990002": 4}}}}]
+        win._apply_bp_filter()
+        eq("b1377 Haken AUS: alle drei Zeilen sichtbar",
+           [_t1377.isRowHidden(_r1377 + _k) for _k in range(3)],
+           [False, False, False])
+        _cb1377.setChecked(True)        # das echte Signal -> _apply_bp_filter
+        _app.processEvents()
+        eq("b1377 Haken AN: die Zeile des offenen Plans und ihre "
+           "Inventable-Zeile sind weg, die des abgeschlossenen Plans bleibt",
+           [_t1377.isRowHidden(_r1377 + _k) for _k in range(3)],
+           [True, False, True])
+        check("b1377 die Statuszeile nennt, wie viele der Haken ausblendet "
+              f"({win.bp_status.text()[-60:]!r})",
+              any(_s in win.bp_status.text() for _s in (
+                  "2 hidden (in build plans)",
+                  "2 ausgeblendet (in Baupl\u00e4nen)")))
+        # der Plan wird abgeschlossen -> beim Oeffnen der Seite liest der
+        # Filter neu, die Zeile ist wieder da
+        win.settings["bau_saved_plans"][0]["done_manual"] = True
+        win._bau_nav(1); _app.processEvents()
+        eq("b1377 Plan abgeschlossen, Seite geoeffnet: die Zeilen sind "
+           "wieder sichtbar",
+           [_t1377.isRowHidden(_r1377 + _k) for _k in range(3)],
+           [False, False, False])
+    finally:
+        win.settings["bau_saved_plans"] = _alt1377["plaene"]
+        win.b_stack.setCurrentIndex(_alt1377["seite"])
+        if _cb1377 is not None:
+            _cb1377.blockSignals(True); _cb1377.setChecked(False)
+            _cb1377.blockSignals(False)
+        _t1377.setRowCount(_alt1377["rows"])
+        _t1377.setSortingEnabled(True)
+        for _w, _v in zip(_cbs1377, _alt1377["cbs"]):
+            _w.blockSignals(True); _w.setChecked(_v); _w.blockSignals(False)
+        for _w, _v in zip(_combos1377, _alt1377["combos"]):
+            _w.blockSignals(True); _w.setCurrentIndex(_v); _w.blockSignals(False)
+        win.bp_search.blockSignals(True)
+        win.bp_search.setCurrentText(_alt1377["such"])
+        win.bp_search.blockSignals(False)
+        win._apply_bp_filter()
+except Exception as _e1377:                              # pragma: no cover
+    import traceback as _tb1377
+    _fail.append(f"b1377 Hide planned: {type(_e1377).__name__}: {_e1377} | "
+                 + _tb1377.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (b1378)
+# BAUZEIT-FENSTER: "WAS BRAECHTE EINE BLAUPAUSE MEHR?" (emm1378). Das echte
+# Fenster mit einer kleinen echten Planer-Eingabe: die Rechnung laeuft im
+# Hintergrund, die Tabelle fuellt sich, ein zweites Oeffnen rechnet nicht neu.
+try:
+    import time as _zeit1378
+    _alt1378 = {_k: win.__dict__.get(_k, "<weg>") for _k in
+                ("_bd_sched_roh", "_bd_gesamtzeit_s", "_bd_science_warte_s",
+                 "_bd_bp_mehr_eingabe", "_bd_bp_mehr_cache",
+                 "_bd_runplan_ziel", "_bd_science_dauer")}
+    try:
+        win._bd_sched_roh = {
+            "assignments": [
+                {"stage": "component", "name": "b1378 Platte", "tid": 1,
+                 "runs": 40, "jobs": 1, "char_name": "A", "char_id": 7,
+                 "seconds": 144000.0},
+                {"stage": "end", "name": "b1378 Schiff", "tid": 4, "runs": 2,
+                 "jobs": 2, "char_name": "A", "char_id": 7,
+                 "seconds": 7200.0}],
+            "stage_times": {"reaction_1": 36000.0, "component": 144000.0,
+                            "end": 7200.0}}
+        win._bd_gesamtzeit_s = 187200.0
+        win._bd_science_warte_s = 0
+        win._bd_science_dauer = {}
+        win._bd_runplan_ziel = {"std": 0, "stufen": {}}
+        win._bd_bp_mehr_cache = None
+        win._bd_bp_mehr_eingabe = {
+            "jobs": [
+                {"tid": 1, "name": "b1378 Platte", "runs": 40, "activity": 1,
+                 "base_time": 3600.0, "is_end": False},
+                {"tid": 2, "name": "b1378 Niete", "runs": 4, "activity": 1,
+                 "base_time": 3600.0, "is_end": False},
+                {"tid": 3, "name": "b1378 Gas", "runs": 10, "activity": 11,
+                 "base_time": 3600.0, "is_end": False, "reaction_tier": 1},
+                {"tid": 4, "name": "b1378 Schiff", "runs": 2, "activity": 1,
+                 "base_time": 7200.0, "is_end": True}],
+            "chars": [{"id": 7, "name": "A", "mfg_slots": 5,
+                       "reaction_slots": 5, "can_mfg": True,
+                       "can_react": True, "can_end": True}],
+            "cap": {1: 1, 2: 1},
+            "kw": {"te_factor": 1.0, "mfg_bp": 1, "react_bp": 1,
+                   "end_bp": 999999, "fuel_ids": set(),
+                   "per_item_chars": None, "per_item_runs_cap": {}},
+            "fest": False}
+        _d1378 = win._bd_bauzeit_fenster(); _app.processEvents()
+        _ende1378 = _zeit1378.time() + 60
+        while (not getattr(_d1378, "_mehr_fertig", True)
+               and _zeit1378.time() < _ende1378):
+            _app.processEvents(); _zeit1378.sleep(0.02)
+        _m1378 = _d1378._mehr_tab
+        # datiert 18.12.2026 (emm1486): sieben statt fuenf Spalten - dazu
+        # "Worth up to" (Stueckzahl, bis zu der es sich lohnt), "Saves
+        # then"; "Build time then" gilt jetzt fuer DIESE Stueckzahl (vorher
+        # fuer eine mehr: 115'200 / 169'200 s).
+        _zl1378 = [[_m1378.item(_r, _c).text()
+                    for _c in range(_m1378.columnCount())]
+                   for _r in range(_m1378.rowCount())]
+        eq("b1378 Bauzeit-Fenster: die Hintergrund-Rechnung fuellt die "
+           "Tabelle - Platte (Blaupause) vor Gas (Formel), mit Stueckzahl, "
+           "Ersparnis fuer eine mehr, 'sinnvoll bis' samt Ersparnis und "
+           "Bauzeit damit; die Niete fehlt",
+           (_d1378._mehr_fertig, _zl1378, _m1378.isHidden()),
+           (True,
+            [["b1378 Platte Blueprint", win._bd_stufen_name("component"),
+              "1", win._fmt_dur(72000.0), "4 (+3)", win._fmt_dur(108000.0),
+              win._fmt_dur(79200.0)],
+             ["b1378 Gas Reaction Formula", win._bd_stufen_name("reaction_1"),
+              "1", win._fmt_dur(18000.0), "5 (+4)", win._fmt_dur(28800.0),
+              win._fmt_dur(158400.0)]],
+            False))
+        check("b1378 darunter steht, was unbegrenzt viele Blaupausen "
+              "braechten, und KEIN Hinweis auf eine abweichende Rechnung "
+              "(die Messung trifft die Zahl der Karte) "
+              f"({_d1378._mehr_lbl.text()[-120:]!r})",
+              win._fmt_dur(50400.0) in _d1378._mehr_lbl.text()
+              and "Note:" not in _d1378._mehr_lbl.text()
+              and "Hinweis:" not in _d1378._mehr_lbl.text())
+        _d1378.close(); _d1378.deleteLater()
+        # ZWEITES OEFFNEN: derselbe Planer-Lauf -> kein neuer Hintergrund-
+        # Lauf, das Ergebnis steht sofort. Die Karte zeigt jetzt eine andere
+        # Zahl -> die Selbstpruefung sagt es.
+        win._bd_gesamtzeit_s = 187200.0 + 7200.0
+        _d1378b = win._bd_bauzeit_fenster()
+        check("b1378 zweites Oeffnen: das Ergebnis steht sofort (kein neuer "
+              "Lauf), und weicht die Karte von der Messung ab, steht der "
+              "Hinweis da",
+              _d1378b._mehr_fertig is True
+              and getattr(_d1378b, "_mehr_worker", None) is None
+              and _d1378b._mehr_tab.rowCount() == 2
+              and any(_s in _d1378b._mehr_lbl.text()
+                      for _s in ("Note:", "Hinweis:")))
+        _d1378b.close(); _d1378b.deleteLater()
+    finally:
+        for _k1378, _w1378 in _alt1378.items():
+            if _w1378 == "<weg>":
+                win.__dict__.pop(_k1378, None)
+            else:
+                setattr(win, _k1378, _w1378)
+except Exception as _e1378:                              # pragma: no cover
+    import traceback as _tb1378
+    _fail.append(f"b1378 Blaupausen mehr: {type(_e1378).__name__}: {_e1378} | "
+                 + _tb1378.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (b1380)
+# "SKILLS FOR THIS BUILD PLAN" ZEIGT NUR, WER MITBAUT (emm1380, Nutzer
+# 12.12.2026: "Fredy und Lezaar kommen in der Liste vor obwohl sie nichts
+# an dem Bauplan machen"). Echtes Fenster; drei gestellte Charaktere, zwei
+# mit einer Rolle in "Build characters".
+try:
+    import eve_trader.industry as _I1380
+    from eve_trader import store as _st1380
+    _rk1380 = [_k for _k, _l in win._ROSTER_ROLES]
+    _alt1380 = {_k: win.settings.get(_k, "<weg>")
+                for _k in _rk1380 + ["bau_char_skills"]}
+    _lc1380, _bj1380 = _st1380.list_characters, _I1380.bp_job_skills_map
+    try:
+        _st1380.list_characters = lambda: [
+            {"character_id": 9001380, "character_name": "A1380"},
+            {"character_id": 9002380, "character_name": "B1380"},
+            {"character_id": 9003380, "character_name": "C1380"}]
+        _I1380.bp_job_skills_map = lambda: {}
+
+        def _spalten1380():
+            _d = win._plan_skills_fenster(); _app.processEvents()
+            _tb = win._plan_skills_tbl
+            _sp = [_tb.horizontalHeaderItem(_i).text().upper()
+                   for _i in range(_tb.columnCount())]
+            _txt = win._plan_skills_info.text()
+            _d.close(); _d.deleteLater()
+            return _sp, _txt
+        for _k in _rk1380:
+            win.settings[_k] = []
+        win.settings["bau_build_chars"] = [9001380]
+        win.settings["bau_copy_chars"] = [9003380]
+        _sp1380, _tx1380 = _spalten1380()
+        check("b1380 Skills-Fenster: nur die zwei Charaktere mit einer Rolle "
+              "stehen als Spalte da, und der Text nennt den weggelassenen "
+              f"({_sp1380}, {_tx1380[-80:]!r})",
+              _sp1380 == ["A1380", "C1380"]
+              and any(_s in _tx1380 for _s in (
+                  "1 character(s) without a role",
+                  "1 Charakter(e) ohne Rolle")))
+        for _k in _rk1380:
+            win.settings[_k] = []
+        _sp1380b, _tx1380b = _spalten1380()
+        check("b1380 Gegenprobe: hat keiner eine Rolle, stehen alle drei da "
+              f"und nichts wird als weggelassen gemeldet ({_sp1380b})",
+              _sp1380b == ["A1380", "B1380", "C1380"]
+              and "without a role" not in _tx1380b
+              and "ohne Rolle" not in _tx1380b)
+    finally:
+        _st1380.list_characters = _lc1380
+        _I1380.bp_job_skills_map = _bj1380
+        for _k1380, _w1380 in _alt1380.items():
+            if _w1380 == "<weg>":
+                win.settings.pop(_k1380, None)
+            else:
+                win.settings[_k1380] = _w1380
+except Exception as _e1380:                              # pragma: no cover
+    import traceback as _tb1380
+    _fail.append(f"b1380 Skills nur mit Rolle: {type(_e1380).__name__}: "
+                 f"{_e1380} | " + _tb1380.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (b1381)
+# INVENTION-MATERIAL IM MATERIALIEN-REITER (emm1381): der ECHTE Fueller des
+# Reiters mit einem eingefrorenen Plan - 156 Versuche geplant, 111 gefahren,
+# Karte plant noch 39. Bestand laut Einfrier-Merge 98 / echt 0.
+try:
+    from PySide6.QtWidgets import QTreeWidget as _QT1381
+    from eve_trader.ui.mw_helpers import inv_kaufmenge as _ikm1381
+    _PAR1381, _EE1381 = 990381, 990382
+    _vor1381 = dict(win.__dict__)
+    _plaene1381 = win.settings.get("bau_saved_plans")
+    try:
+        win.settings["bau_saved_plans"] = [
+            {"id": "b1381", "label": "b1381", "frozen": {"ts": 100.0}}]
+        win._bd_open_plan_id = "b1381"
+        win._bd_frozen = {"ts": 100.0}
+        win._bd_invention_needs = {990400: {
+            "attempts": 39, "datacores": [(_EE1381, 78)],
+            "decryptor_id": _PAR1381}}
+        win._bd_active_jobs_alle = {}
+        win._bd_delivered_jobs = [{
+            "job_id": 13811, "activity_id": 8, "product_type_id": 990400,
+            "runs": 111, "start_date": "2026-12-01T10:00:00Z",
+            "completed_date": "2026-12-02T10:00:00Z"}]
+        _opts1381 = dict(getattr(win, "_bd_opts", None) or {})
+        _st1381 = dict(_opts1381.get("stock") or {})
+        _st1381.update({_PAR1381: 52, _EE1381: 231})
+        _opts1381["stock"] = _st1381
+        win._bd_opts = _opts1381
+        win._bd_echter_bestand = lambda: {_PAR1381: 52, _EE1381: 0}
+        _p1381 = {"buy": {}, "stock_used": {}, "build_runs": {},
+                  "build_mats": {}, "surplus": {},
+                  "inv_buy": {_PAR1381: 156, _EE1381: 241},
+                  "inv_stock_used": {_EE1381: 231}}
+        _nm1381 = {_PAR1381: "b1381 Parity", _EE1381: "b1381 Datacore"}
+
+        def _zeilen1381():
+            win._fill_material_tab(_p1381, _nm1381, _QT1381())
+            return {int(_r["tid"]): _r for _r in (win._bd_mat_rows or [])}
+        win._bd_inv_plan1381 = {"je": {990400: {_PAR1381: 1, _EE1381: 2}},
+                                "versuche": {990400: 156}}
+        _z1381 = _zeilen1381()
+        eq("b1381 Materialien-Reiter, eingefrorener Plan: Bedarf = 45 offene "
+           "Versuche des PLANS (45 Parity, 90 Datacores), Bestand = der ECHTE "
+           "(52 / 0, nicht die 231 vom Einfriertag) -> zu kaufen 0 Parity "
+           "und 90 Datacores",
+           [(_z1381[_m]["total"], _z1381[_m]["owned"],
+             _ikm1381(_z1381[_m]["missing"], _z1381[_m]["total"],
+                      _z1381[_m]["owned"]), _z1381[_m]["inv_esi"])
+            for _m in (_PAR1381, _EE1381)],
+           [(45, 52, 0, 111), (90, 0, 90, 382)])
+        # GEGENPROBE: ohne die Versuche des Plans der alte Weg - mit genau
+        # dem Fehlbild des Nutzers (Deckel = 39 Versuche der Karte, Bestand
+        # aus dem Einfrier-Merge).
+        win._bd_inv_plan1381 = None
+        _z1381b = _zeilen1381()
+        eq("b1381 Gegenprobe ohne Plan-Versuche: der alte Weg (156 - 39 = "
+           "117 Parity, 472 - 78 = 394 Datacores gegen 231 vom Einfriertag)",
+           [(_z1381b[_m]["total"], _z1381b[_m]["owned"])
+            for _m in (_PAR1381, _EE1381)],
+           [(117, 52), (394, 231)])
+    finally:
+        win.settings["bau_saved_plans"] = _plaene1381
+        for _k1381 in list(win.__dict__):
+            if _k1381 not in _vor1381:
+                win.__dict__.pop(_k1381, None)
+        for _k1381, _w1381 in _vor1381.items():
+            if win.__dict__.get(_k1381, "<weg>") is not _w1381:
+                win.__dict__[_k1381] = _w1381
+except Exception as _e1381:                              # pragma: no cover
+    import traceback as _tb1381
+    _fail.append(f"b1381 Invention-Restbedarf: {type(_e1381).__name__}: "
+                 f"{_e1381} | " + _tb1381.format_exc().splitlines()[-3].strip())
 
 print(f"(b) Bauplan-Aufbau: {_ok}/{_ok + len(_fail)} gruen")
 for f in _fail:

@@ -448,8 +448,28 @@ class Optimizer:
             _busy_tick()
             _busy_timer.start()
 
+            # (emm1494) DIE HUB-BUECHER VOR DEM JOB LESEN, im Oberflaechen-
+            # Faden: `_bd_buy_hub_locs` fragt ueber `_active_hub` die
+            # Hub-Auswahl oben (`g_hub.currentData()`). Das stand im Job -
+            # ein Qt-Feld darf nie aus einem Hintergrund-Faden gelesen
+            # werden (emm1432). Dieselben Werte, nur einen Augenblick frueher.
+            _mh_vor1494 = ({}, {})
+            try:
+                if (getattr(self, "_bd_multi_hub_an", False)
+                        and len(self._bd_buy_hub_locs() or ()) > 1):
+                    _mh_vor1494 = (
+                        self._bd_multihub_books() or {},
+                        (getattr(self, "_bd_buy_hub_fracht", None) or {}))
+            except Exception:
+                _mh_vor1494 = ({}, {})
+
             def job():
                 opts = dict(self._bd_opts)
+                # (emm1447) Dieses Werkzeug rechnet fuer den SOFORTKAUF: die
+                # Buy-Preisfunktion des Buy-Modus darf nicht als
+                # Bestandspreis darin stehen bleiben (gemischte Preise).
+                if "stock_price_fn" in opts:
+                    opts["stock_price_fn"] = self._bd_pricemap.get
 
                 def plan_fn(n):
                     return industry.production_plan(cur_tid, n, self._bd_pricemap.get,
@@ -462,17 +482,8 @@ class Optimizer:
                 # nicht in voller Tiefe verfuegbar") fuer Material, das
                 # ueber die Hubs zusammen reichlich da ist, und wuerde die
                 # empfohlene Menge dadurch kuenstlich klein rechnen.
-                _mh_books_opt = {}
-                _mh_fracht_opt = {}
+                _mh_books_opt, _mh_fracht_opt = _mh_vor1494   # emm1494
                 _mh_vols_opt = {}
-                try:
-                    if (getattr(self, "_bd_multi_hub_an", False)
-                            and len(self._bd_buy_hub_locs() or ()) > 1):
-                        _mh_books_opt = self._bd_multihub_books() or {}
-                        _mh_fracht_opt = (getattr(self, "_bd_buy_hub_fracht",
-                                                  None) or {})
-                except Exception:
-                    _mh_books_opt = {}
 
                 def orderbook_fn(mtid):
                     if _mh_books_opt:
@@ -996,8 +1007,7 @@ class Optimizer:
         Bauplan-Berechnung \u2013 sonst w\u00e4re jede Mengen\u00e4nderung durch viele
         ESI-Abrufe langsam."""
         if getattr(self, "_bd_frozen", None):
-            self._flash_tip(t("Prices are frozen \u2013 unfreeze first "
-                              "( button at the top)"))
+            self._flash_tip(t("Prices are frozen \u2013 unfreeze first (button \u201ePlan frozen \u2026\u201c at the top)"))
             return
         recipes = getattr(self, "_bd_recipes", None)
         tid = getattr(self, "_bd_type", None)
@@ -1182,6 +1192,9 @@ class Optimizer:
             summary.setText(t("Calculating \u2026 (\u00d7{qty}, one live fetch per material, "
                               "please wait)").format(qty=f"{cur_qty:,}".replace(",", "'")))
             opts = dict(self._bd_opts)
+            # (emm1494) wie oben: die Hub-Buecher im Oberflaechen-Faden lesen.
+            _books_vor1494 = ((self._bd_multihub_books() or {})
+                              if _mh_spalten else {})
 
             def job():
                 plan = industry.production_plan(cur_tid, cur_qty,
@@ -1201,7 +1214,7 @@ class Optimizer:
                 # im Bauplan-Fenster: multihub_leiter + multihub_split.
                 mh_split = {}
                 if _mh_spalten:
-                    _books = self._bd_multihub_books() or {}
+                    _books = _books_vor1494                 # emm1494
                     _fracht = getattr(self, "_bd_buy_hub_fracht", None) or {}
                     try:
                         _vols, _ = self._item_volumes_with_esi_fix(

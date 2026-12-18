@@ -580,7 +580,31 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
         # WAS DIESER PLAN SELBST BAUT, MELDET ER NICHT (emm527 (a)+(b)):
         # je Plan, nicht mehr global ueber alle. Ein Plan, der dasselbe Teil
         # ZUKAUFT, meldet seinen Bedarf weiter - genau sein R.A.M.-Fall.
+        # (emm1442) AUSSER DEM KAUF-TEIL: ein Item, das der Plan TEILS
+        # KAUFT (emm1441, `teil_kauf`), meldet, was seine eigenen offenen
+        # Runs NICHT liefern - sonst fiele der geplante Einkauf (30 von 100)
+        # aus Stock Locations und der grossen Einkaufsliste.
+        _tk1442 = {}
+        for _t1442, _q1442 in (plan.get("teil_kauf") or {}).items():
+            try:
+                if float(_q1442 or 0) > 0:
+                    _tk1442[int(_t1442)] = float(_q1442)
+            except (TypeError, ValueError):
+                continue
+        _made1442 = plan.get("build_made") or {}
         for _sb in list(summe):
+            if int(_sb) in _tk1442:
+                _r1442 = int(_runs.get(int(_sb), 0) or 0)
+                try:
+                    _je1442 = max(1, int(_made1442.get(int(_sb), 0) or 0)
+                                  // max(1, _r1442))
+                except (TypeError, ValueError):
+                    _je1442 = 1
+                _rest1442 = (int(summe[_sb])
+                             - int(rem.get(int(_sb), 0) or 0) * _je1442)
+                if _rest1442 > 0:
+                    summe[_sb] = _rest1442
+                    continue
             if int(_runs.get(int(_sb), 0) or 0) > 0:
                 summe.pop(_sb, None)
         # OHNE Run-Zahl kein Anteil: ein alter Schnappschuss ohne
@@ -947,18 +971,27 @@ def einkaufsliste(items):
     da wird nix verschoben, sonst wuerde ich ja zbsp Jita einschalten wenn
     ich von da material nehmen wollte"). Ein abgeschalteter Ort existiert
     fuer Eve MoMa nicht - er senkt den Einkauf also auch nicht."""
+    return [(_n, _q) for _t, _n, _q in einkauf_posten_tid(items)]
+
+
+def einkauf_posten_tid(items):
+    """Dieselbe Auswahl wie `einkaufsliste`, aber MIT type_id:
+    [(type_id, Name, Menge)] (emm1400) - die Plan-Zeilen der Shopping list
+    brauchen die ID fuer Orderbuch und Kaufart. EINE Stelle fuer die Regel
+    "nur was fehlt, nur mit aufgeloestem Namen, groesster Fehlbetrag
+    zuerst"; `einkaufsliste` ruft sie."""
     out = []
     for it in items or []:
         try:
-            int(it.get("tid"))      # kaputte Zeile faellt hier heraus
+            tid = int(it.get("tid"))      # kaputte Zeile faellt hier heraus
             n = int(it.get("short") or 0)
         except (TypeError, ValueError):
             continue
         name = str(it.get("name") or "")
         if n <= 0 or not name or name.startswith("#"):
             continue
-        out.append((name, n))
-    out.sort(key=lambda x: (-x[1], x[0]))
+        out.append((tid, name, n))
+    out.sort(key=lambda p: (-p[2], p[1]))
     return out
 
 

@@ -272,6 +272,11 @@ class MultiBauplan:
             label = self._multi_standard_name(quellen)
         return {"label": label, "type_id": industry.BUENDEL_ID,
                 "item_name": label, "qty": 1, "multi": True,
+                # (emm1447) Einkaufsart wie beim Zusammenlegen: Buy nur,
+                # wenn ALLE Quellen Buy sind.
+                "kauf_modus": ("buy" if quellen and all(
+                    str(p.get("kauf_modus") or "") == "buy"
+                    for p in quellen) else ""),
                 "enden": [[tid, q] for tid, q in sorted(enden.items())],
                 "quellen": [p["id"] for p in quellen],
                 "quellen_stand": stand,
@@ -595,7 +600,7 @@ class MultiBauplan:
         `_bd_dec_bestaetigt`). Nutzer 26.09.2026: "eine Warnung, wenn man noch
         keinen Decryptor gewaehlt hat oder keine eigene BPC ME/TE eingegeben -
         das ist wichtig beim Bauen von T2". Dieselbe Bedingung wie die
-        Warnzeile der Invention-Karte (dort mit gesperrter Combo = Own BPC)."""
+        Warnzeile der Invention-Karte (dort mit gesperrter Combo = Own T2 BPC)."""
         from ..config import KEIN_DECRYPTOR
         rec = getattr(self, "_bd_recipes", None)
         enden = self._bd_enden(industry.BUENDEL_ID, rec) \
@@ -716,6 +721,11 @@ class MultiBauplan:
             self._bd_manual_meta_pending = None
             self._bd_bp_type = None
             self._bd_open_plan_id = None
+            # (emm1446) die Einkaufsart des Eintrags (s.
+            # `_multi_offenen_plan_eintrag`) - ohne gespeicherten Plan laeuft
+            # `_open_saved_plan_zustand` nicht, das sie sonst bereitlegt.
+            self._bd_restore_buy = (str(eintrag.get("kauf_modus") or "")
+                                    == "buy")
             self._bd_runplan_ziel = {"std": 0, "stufen": {}}   # emm563
             for _pk, _sk in (("blacklist_names", "bau_blacklist_names"),
                              ("blacklist_gruppen", "bau_blacklist_gruppen")):
@@ -888,6 +898,13 @@ class MultiBauplan:
         summe = snapshot_summe(
             [self._plan_snapshot_unpack(f["plan_snapshot"]) for f in fz])
         neu = {"ts": min(float(f["ts"]) for f in fz), "qty": 1}
+        # (emm1445) Sind ALLE Plaene im Buy-Modus eingefroren, ist es der
+        # grosse auch (seine Kosten sind die Summe der Schnappschuesse -
+        # alle mit Buy-Order-Preisen gerechnet). Gemischt: kein Modus.
+        if all(isinstance(f.get("buy_modus"), dict) for f in fz):
+            neu["buy_modus"] = {"mit_order": [], "sell_preis": [],
+                                "ohne_preis": [], "n": 0, "weit": [],
+                                "broker": 0.0, "quelle": ""}
         for k in ("prices", "adjusted", "cost_idx"):
             d = {}
             for f in reversed(fz):
@@ -1018,6 +1035,10 @@ class MultiBauplan:
         e = self._multi_kopie_von(quellen[0])
         for _k in self.MERGE_WEG:
             e.pop(_k, None)
+        # (emm1446) EINKAUFSART: Buy nur, wenn ALLE Plaene Buy sind - sonst
+        # erbte der grosse Plan still die des ersten.
+        e["kauf_modus"] = ("buy" if all(
+            str(q.get("kauf_modus") or "") == "buy" for q in quellen) else "")
         for q in quellen[1:]:
             for tid, qty, me, te, ob, obr in self._merge_enden(q):
                 e = self._multi_ende_anhaengen(e, tid, qty, me, te, ob, obr)
@@ -1046,7 +1067,7 @@ class MultiBauplan:
                 elif e.get(_k) is None and isinstance(q.get(_k), list):
                     e[_k] = list(q[_k])
             for _k in ("inv_split", "erz_bestand_stand", "struct_override",
-                       "auto_wahl"):
+                       "auto_wahl", "t1_eigen"):
                 if isinstance(q.get(_k), dict):
                     _d = dict(e.get(_k) or {})
                     for a, b in q[_k].items():
@@ -1982,6 +2003,11 @@ class MultiBauplan:
         e["force"] = bool(getattr(self, "_bd_force", False))
         e["prefer_build_if_owned"] = bool(getattr(self, "_bd_prefer_owned", False))
         e["stock_paid"] = bool(self._bestand_bezahlt())          # emm1199
+        # (emm1446) DIE EINKAUFSART DES OFFENEN FENSTERS: "Add end product"
+        # schliesst und oeffnet das Fenster neu - ohne das Feld kam ein
+        # Buy-Plan still als Sofortkauf zurueck.
+        e["kauf_modus"] = ("buy" if getattr(self, "_bd_buy_ansicht", False)
+                           else "")
         if not e.get("label"):
             _d = self._offener_bauplan()
             _titel = str(_d.windowTitle() if _d is not None else "")
@@ -3032,7 +3058,7 @@ class MultiBauplan:
                       "own_bpc_runs_je_ende")
 
     def _multi_je_ende_merken(self):
-        """ME, TE, Own BPC und Runs/BPC je Ende SOFORT in den gespeicherten
+        """ME, TE, Own T2 BPC und Runs/BPC je Ende SOFORT in den gespeicherten
         Buendel-Plan schreiben (Nutzer 28.09.2026: "es speichert nicht, wenn
         ich die ME/TE oben veraendere ... beim Schliessen und wieder Oeffnen
         ist der Own-Haken weg und die Ametat II Copy wieder auf 2/4").
@@ -3189,7 +3215,7 @@ class MultiBauplan:
             # "Profit/Unit, Cop..., Cost/uni abgeschnitten"): die Ueberschrift
             # ist zweizeilig, die laengste ZEILE davon passt neben die Zahl,
             # ohne die neun Spalten ueber das Fenster zu treiben - das taten
-            # nur die Bedienfeld-Spalten (Quantity/ME/TE/Own BPC/Runs/BPC),
+            # nur die Bedienfeld-Spalten (Quantity/ME/TE/Own T2 BPC/Runs/BPC),
             # und die bleiben bei der Breite ihres Feldes (Kopf kuerzt,
             # Tooltip traegt den Text).
             if _nur_text:
@@ -3487,12 +3513,12 @@ class MultiBauplan:
         self._bd_kauf_cbs = (_kb_billig, _kb_faction)       # b-Suite
         # KEIN ERKLAERTEXT MEHR IN DER KARTE (emm391, Nutzer 04.10.2026:
         # "dieser Text oben im Bauplan ist unnoetiger Reizueberfluss, weg
-        # damit"). Die Erklaerung (Menge/ME/TE/Own BPC gelten je Ende, T2
+        # damit"). Die Erklaerung (Menge/ME/TE/Own T2 BPC gelten je Ende, T2
         # nimmt ME/TE vom Decryptor) steht jetzt NUR im Tooltip der
         # Tabelle (gesetzt unten, sobald es sie gibt).
         # WARNUNG, WENN UNKLAR IST, OB ERFUNDEN WIRD (Nutzer 26.09.2026:
         # "Warnmeldung wenn nicht klar ist, ob man T2 noch baut ueber
-        # Decryptoren oder alle Own BPC sind"): ein T2-Ende OHNE Haken
+        # Decryptoren oder alle Own T2 BPC sind"): ein T2-Ende OHNE Haken
         # "Eigene BPC", fuer das der Blaupausen-Cache eigene Kopien kennt -
         # der Plan erfindet dann (Datacores, Versuche), obwohl Kopien im
         # Hangar liegen. Versteckt, solange nichts unklar ist.
@@ -3535,9 +3561,9 @@ class MultiBauplan:
         tbl = QTableWidget(0, len(SPALTEN))
         tbl.setHorizontalHeaderLabels(SPALTEN)
         tbl.setToolTip(t(
-            "Quantity, ME/TE and \u201eOwn BPC\u201c belong to EACH end product here. "
+            "Quantity, ME/TE and \u201eOwn T2 BPC\u201c belong to EACH end product here. "
             "T2 ends take ME/TE from their decryptor (Invention tab); tick "
-            "\u201eOwn BPC\u201c to build from your own copy with its own values."))
+            "\u201eOwn T2 BPC\u201c to build from your own copy with its own values."))
         tbl.verticalHeader().setVisible(False)
         tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         tbl.setSelectionMode(QTableWidget.NoSelection)
@@ -3793,7 +3819,7 @@ class MultiBauplan:
         _anstoss = QTimer(tbl); _anstoss.setSingleShot(True); _anstoss.setInterval(250)
 
         def _neu_rechnen():
-            # ME/TE/Own BPC/Runs je Ende SOFORT im gespeicherten Plan merken
+            # ME/TE/Own T2 BPC/Runs je Ende SOFORT im gespeicherten Plan merken
             # (Nutzer 28.09.2026) - vor dem Neurechnen, damit ein Fehler dort
             # die Eingabe nicht verliert.
             try:
@@ -3835,7 +3861,8 @@ class MultiBauplan:
                 "ME/TE below are yours to set, and invention is left out of the "
                 "calculation for THIS product (no invention cost). Off: the ME "
                 "comes from the invention (2 % base plus decryptor) and cannot "
-                "be edited."))
+                "be edited. A T1 copy for the invention does NOT belong here "
+                "\u2013 the plan finds it by itself."))
             runs = _SB(); runs.setRange(1, 9999)
             runs.setToolTip(t(
                 "How many runs does ONE of your own BPCs of this product have? "
@@ -3949,7 +3976,7 @@ class MultiBauplan:
                 if not _frei:
                     me.setToolTip(t(
                         "Comes from the invention (2 % base plus decryptor) \u2013 an "
-                        "invented copy has no researched ME. Tick \u201eOwn BPC\u201c to "
+                        "invented copy has no researched ME. Tick \u201eOwn T2 BPC\u201c to "
                         "enter your own copy's value."))
                     te.setToolTip(me.toolTip())
                 else:
@@ -3961,8 +3988,7 @@ class MultiBauplan:
                     # Das rote X bleibt frei (emm333): Entfernen fragt selbst
                     # und laesst die uebrigen Runs unangetastet.
                     self._frost_widgets((menge, me, te, obpc, runs), True, t(
-                        "Plan frozen \u2013 this would change the plan. "
-                        "Unfreeze first ( button)."))
+                        "Plan frozen \u2013 this would change the plan. Unfreeze first (button \u201ePlan frozen \u2026\u201c at the top)."))
             w["sperren"] = _sperren
 
             def _menge_geaendert(v, _tid=tid):
@@ -4156,14 +4182,14 @@ class MultiBauplan:
                         "\u26a0 No decryptor chosen yet for: {items}. Invention tab: "
                         "pick one or press \u201eAuto-Decryptor\u201c; "
                         "building from your own copy? Tick "
-                        "\u201eOwn BPC\u201c and enter its ME/TE.").format(
+                        "\u201eOwn T2 BPC\u201c and enter its ME/TE.").format(
                             items=", ".join(names.get(tid, f"#{tid}")
                                             for tid in _ohne_dec)))
                 if _unklar:
                     _warn_teile.append(t(
                         "\u26a0 Unclear whether you invent or build from your own "
                         "copies: {items}. The plan INVENTS these (datacores, "
-                        "attempts) \u2013 tick \u201eOwn BPC\u201c if you build "
+                        "attempts) \u2013 tick \u201eOwn T2 BPC\u201c if you build "
                         "from the copies in your hangar.").format(
                             items=", ".join(
                                 t("{name} ({n} own copies)").format(
@@ -4273,6 +4299,8 @@ class MultiBauplan:
             _skala = ((float(gesamt) / _kges) if (gesamt is not None and _kges > 0
                                                    and float(gesamt) > 0) else 1.0)
             summe, fehlt = 0.0, 0
+            _gje1370 = {}          # emm1370: Netto-Gewinn je Stueck, je Ende
+            _mje1386 = {}          # emm1386: Marge je Ende (Prozent)
             for r, tid in enumerate(reihen):
                 k = je.get(tid) or je.get(int(tid)) or {}
                 if r >= tbl.rowCount():
@@ -4295,6 +4323,7 @@ class MultiBauplan:
                      - (_zuschlag * anteil / menge)
                      - _fe_st)
                 summe += g * menge
+                _gje1370[int(tid)] = float(g)
                 it = NumericItem(isk(g, suffix=False), g)
                 it.setForeground(QColor(theme.GREEN if g >= 0 else theme.RED))
                 it.setToolTip(_txt(
@@ -4311,6 +4340,7 @@ class MultiBauplan:
                 _kost_st = _je_st + (_zuschlag * anteil / menge) + _fe_st
                 if _kost_st > 0:
                     _mg = g / _kost_st * 100.0
+                    _mje1386[int(tid)] = float(_mg)
                     it_m = NumericItem(f"{_mg:+.1f} %", _mg)
                     it_m.setForeground(QColor(theme.GREEN if _mg >= 0 else theme.RED))
                     it_m.setToolTip(_txt(
@@ -4320,6 +4350,12 @@ class MultiBauplan:
                 else:
                     it_m = NumericItem("\u2014", 0.0)
                 tbl.setItem(r, 10, it_m)
+            # (emm1370) DIESELBE Zahl wie die Spalte - "Fill up freighter"
+            # reiht die Enden danach. Enden ohne Verkaufspreis fehlen.
+            self._bd_multi_gewinn_je = _gje1370
+            # (emm1386) dieselbe Marge wie die Spalte - "Fill up freighter"
+            # laesst Enden unter der Mindest-Marge stehen.
+            self._bd_multi_marge_je = _mje1386
             if lbl is not None:
                 if fehlt:
                     lbl.setText(_txt(
@@ -4500,6 +4536,594 @@ class MultiBauplan:
                                     "pct": pct, "region": region}
         from .. import workers as _wk987
         self._run(_wk987.Worker(job), done, overlay=False)
+        return True
+
+    # ------------------------------------ Frachter auffuellen (emm1370)
+    def _bd_frachter_messen(self, mengen):
+        """Volumen der Einkaufsliste (m3, MIT Puffer) und Plan-Kosten fuer
+        ANDERE Endprodukt-Mengen - ueber DIESELBE Rechenkette wie der
+        offene Plan (`_bd_plan_kette`, Zutaten aus dem letzten rebuild:
+        `_bd_ketten_eingang`) und dieselben drei Schritte wie dessen
+        Transport-Zeile (Puffer, Volumen, `transport_estimate`). Wirft, wenn
+        kein Plan entsteht - ein Rechenfehler ist nie "0 m3, passt"."""
+        from .. import reprocess
+        ein = getattr(self, "_bd_ketten_eingang", None) or {}
+        tid0 = int(ein["type_id"])
+        if tid0 == industry.BUENDEL_ID:
+            enden = [(int(a), int(mengen.get(int(a), b)))
+                     for a, b in (getattr(self, "_bd_buendel_enden", None) or [])]
+            rec = industry.buendel_rezepte(
+                getattr(self, "_bd_recipes_basis", None) or self._bd_recipes,
+                enden)
+            # Dieselbe Unrefined-Wahl wie im offenen Plan (sie haengt an den
+            # Preisen je Stueck, nicht an der Menge).
+            rec = reprocess.rezepte_mit_unrefined(
+                rec, getattr(self, "_bd_unrefined", None) or {})
+            menge = 1
+        else:
+            rec = self._bd_recipes
+            menge = int(mengen[tid0])
+        plan, _p1370, _m1370 = self._bd_plan_kette(
+            tid0, menge, ein["pfn"], rec, dict(ein["opts"]), ein.get("mh"),
+            ein.get("namen") or {})
+        if not isinstance(plan, dict) or "buy" not in plan:
+            raise RuntimeError("no plan for these quantities")
+        kauf = {x: self._buy_surplus_qty(m) for x, m in (plan.get("buy") or {}).items()}
+        vols, _u1370 = self._item_volumes_with_esi_fix(kauf.keys())
+        ti = industry.transport_estimate(
+            kauf, vols,
+            capacity_m3=float(self.settings.get("bau_transport_m3", 0) or 0))
+        return {"vol": float(ti["volume"]),
+                "kosten": float(plan.get("total_cost") or 0.0)}
+
+    def _bd_frachter_schritte(self, tids):
+        """{tid: Stueck je Schritt} = EINE ganze Blaupausen-Kopie (Runs je
+        Kopie x Stueck je Run). Buendel: die Kopien-Lage der Endprodukte-
+        Karte (`_multi_bp_je_ende`); ohne Eintrag (T1 mit Original) ein Run.
+        Einzelplan: erfundene Kopie oder getippte "Runs/BPC", sonst ein Run."""
+        rec = getattr(self, "_bd_recipes", None)
+        p2b = getattr(rec, "product_to_bp", None) or {}
+        buendel = bool(getattr(self, "_bd_buendel_enden", None))
+        lage = self._multi_bp_je_ende() if buendel else {}
+        aus = {}
+        for tid in tids:
+            tid = int(tid)
+            bp = p2b.get(tid)
+            je_run = max(1, int((bp[2] if bp else 1) or 1))
+            if buendel:
+                runs = int((lage.get(tid) or {}).get("runs") or 1)
+            else:
+                e = (getattr(self, "_bd_bp", None) or {}).get("end") or {}
+                runs = 1
+                if e.get("runs_known") and not e.get("bpo") and (
+                        e.get("erfunden")
+                        or int(getattr(self, "_bd_own_bpc_runs", 0) or 0) > 0):
+                    runs = int(e.get("runs") or 1)
+            aus[tid] = je_run * max(1, runs)
+        return aus
+
+    def _bd_frachter_hindernisse(self):
+        """[Text] - was fehlt, bevor "Fill up freighter" rechnen kann
+        (Nutzer 11.12.2026: "die voraussetzungen dafuer muessen aber erfuellt
+        sein, sind sie es nicht, kommt ein popup und sagt einem was man noch
+        tun muss")."""
+        aus = []
+        if getattr(self, "_bd_frozen", None):
+            aus.append(t("The plan is frozen \u2013 unfreeze it first."))
+        try:
+            cap = float(self.settings.get("bau_transport_m3", 0) or 0)
+        except (TypeError, ValueError):
+            cap = 0.0
+        if cap <= 0:
+            aus.append(t("\u201eCargo hold\u201c (m\u00b3 per trip) is 0 \u2013 enter the size of one freighter first."))
+        try:
+            hubs = len(self._bd_buy_hub_locs() or [])
+        except Exception:
+            hubs = 0
+        if hubs > 1:
+            aus.append(t("Not available yet with several buy hubs \u2013 every hub has its own last freighter."))
+        ein = getattr(self, "_bd_ketten_eingang", None)
+        if (not ein or int(ein.get("type_id") or 0)
+                != int(getattr(self, "_bd_type", 0) or 0)):
+            aus.append(t("The plan is not calculated yet \u2013 wait a moment and try again."))
+        return aus
+
+    def _bd_frachter_hinweis(self, zeilen):
+        """Das Popup. Eigene Methode, damit die Pruefung sie ersetzen kann
+        (kein modales Fenster im Testlauf)."""
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(self._tool_parent(), t("Fill up freighter"),
+                                "\n\n".join(str(z) for z in zeilen))
+
+    def _bd_frachter_grund_text(self, erg):
+        """Der Satz zu einem Ergebnis OHNE Aenderung."""
+        g = erg.get("grund")
+
+        def _z(x):
+            return f"{int(round(float(x or 0))):,}".replace(",", "'")
+        if g == "kein_frachtraum":
+            return t("\u201eCargo hold\u201c (m\u00b3 per trip) is 0 \u2013 enter the size of one freighter first.")
+        if g == "leer":
+            return t("The shopping list is empty \u2013 there is nothing to haul.")
+        if g == "voll":
+            return t("The last freighter is already {pct} % full \u2013 nothing to add.").format(
+                pct=int(float(erg.get("fuell_alt") or 0) * 100))
+        if g == "kein_gewinn":
+            if erg.get("unter_marge"):
+                return t("Every end product with a profit is below the minimum margin of {pct} % \u2013 nothing is raised.").format(
+                    pct=int(erg.get("min_marge") or 0))
+            return t("No end product with a sale price and a profit \u2013 nothing is raised.")
+        if g == "kein_volumen":
+            return t("More of the profitable end products adds no freight volume (your stock covers it) \u2013 nothing is raised.")
+        if g == "gedeckelt":
+            return t("Every profitable end product is already at its cap ({pct} % of the daily trade volume) or has no trade history \u2013 nothing is raised.").format(pct=int(erg.get("deckel_pct") or 0))
+        if g == "kein_platz":
+            return t("The free space in the last freighter ({v} m\u00b3) is smaller than one more blueprint copy of any profitable end product.").format(v=_z(erg.get("frei")))
+        return t("The plan could not be calculated for other quantities \u2013 nothing was changed.")
+
+    def _bd_frachter_marge_fragen(self):
+        """Das Fenster vor "Fill up freighter": nur noch die Mindest-Marge
+        (emm1390 - der Markt-Deckel wird nicht mehr gefragt). -> True oder
+        None (abgebrochen). Eigene Methode, damit die Pruefung sie ersetzen
+        kann."""
+        from PySide6.QtWidgets import QDialog
+        dlg = self._bd_frachter_frage_bauen()
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        _mm = int(dlg._marge.value())
+        if self.settings.get("bau_fill_min_marge") != _mm:
+            self.settings["bau_fill_min_marge"] = _mm
+            config.save_settings_async(self.settings)
+        return True
+
+    def _bd_frachter_frage_bauen(self):
+        """Das Fenster vor "Fill up freighter" (emm1386/emm1390): die
+        Mindest-Marge - und KEIN Markt-Deckel mehr. -> QDialog (nicht
+        gezeigt) mit `_marge`."""
+        from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout,
+                                       QLabel, QSpinBox, QDialogButtonBox)
+        from .mw_helpers import FRACHTER_MIN_MARGE
+        dlg = QDialog(self._tool_parent())
+        dlg.setWindowTitle(t("Fill up freighter"))
+        lay = QVBoxLayout(dlg)
+        kopf = QLabel(t("Raises the end products until the last freighter is full.\nEnd products below the minimum margin keep their quantity (0 = off)."))
+        kopf.setWordWrap(True)
+        lay.addWidget(kopf)
+        form = QFormLayout()
+        marge = QSpinBox()
+        marge.setRange(0, 1000)
+        marge.setSingleStep(5)
+        marge.setSuffix(" %")
+        _mm = self.settings.get("bau_fill_min_marge")
+        marge.setValue(FRACHTER_MIN_MARGE if _mm is None else int(_mm))
+        form.addRow(t("Minimum margin:"), marge)
+        lay.addLayout(form)
+        bb = QDialogButtonBox()
+        bb.addButton(t("OK"), QDialogButtonBox.AcceptRole)
+        bb.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        bb.accepted.connect(lambda: dlg.accept())
+        bb.rejected.connect(lambda: dlg.reject())
+        lay.addWidget(bb)
+        dlg._marge = marge
+        return dlg
+
+    def _bd_frachter_vorschau_bauen(self, erg, namen, schritte, kurz=None,
+                                    voll=None):
+        """Die Vorschau als normale Tabelle (alt -> neu je Ende), darunter
+        Fuellstand, Volumen und Kosten. Geaendert ist noch NICHTS.
+        Bis zu drei Wege, `dlg._wahl` sagt, welcher beim Uebernehmen gilt:
+        "fill" (erhoehen mit dem eingegebenen Deckel), "voll" (emm1372: mit
+        dem kleinsten Deckel, der den Frachter fuellt) und "cut" (emm1371:
+        auf volle Frachter kuerzen)."""
+        from PySide6.QtWidgets import (QDialog, QVBoxLayout, QTableWidget,
+                                       QTableWidgetItem, QDialogButtonBox,
+                                       QHeaderView, QRadioButton)
+        from .mw_basis import NumericItem
+
+        def _z(x):
+            return f"{int(round(float(x or 0))):,}".replace(",", "'")
+
+        def _zs(x):
+            return ("\u2212" if float(x or 0) < 0 else "+") + _z(abs(float(x or 0)))
+
+        def _pz(e):
+            return int(float(e.get("fuell_neu") or 0) * 100)
+
+        def _liste(tids):
+            nn = [str(namen.get(x) or f"#{x}") for x in tids]
+            return ", ".join(nn[:6]) + (" \u2026" if len(nn) > 6 else "")
+        varianten = {}
+        if not erg.get("grund"):
+            varianten["fill"] = erg
+        if voll and not voll.get("grund"):
+            varianten["voll"] = voll
+        if kurz and not kurz.get("grund"):
+            varianten["cut"] = kurz
+        dlg = QDialog(self._tool_parent())
+        dlg.setWindowTitle(t("Fill up freighter"))
+        v = QVBoxLayout(dlg)
+        radios = {}
+        if "cut" in varianten or "voll" in varianten:
+            _n_f = int(erg.get("fahrten") or 0)
+            if "voll" in varianten and "fill" in varianten:
+                radios["fill"] = QRadioButton(t("Keep the cap at {pct} %: freighter {n} gets {b} % full").format(
+                    pct=int(erg.get("deckel_pct") or 0), n=_n_f, b=_pz(erg)))
+            else:
+                radios["fill"] = QRadioButton(t("Raise: fill up freighter {n}").format(n=_n_f))
+            if "voll" in varianten:
+                radios["voll"] = QRadioButton(t("Raise the cap to {pct} % of the daily volume: freighter {n} gets {b} % full").format(
+                    pct=int(voll.get("deckel_pct") or 0),
+                    n=int(voll.get("fahrten") or 0), b=_pz(voll)))
+            if "cut" in varianten:
+                radios["cut"] = QRadioButton(t("Cut down: {n} full freighter(s) instead of {m}").format(
+                    n=int(kurz.get("fahrten") or 0),
+                    m=int(kurz.get("fahrten_alt") or 0)))
+            for _rb in radios.values():
+                v.addWidget(_rb)
+            if "fill" not in varianten:
+                # Mit dem eingegebenen Deckel geht nichts - der Grund steht
+                # dabei.
+                radios["fill"].setEnabled(False)
+                radios["fill"].setToolTip(self._bd_frachter_grund_text(erg))
+        kopf = QLabel("")
+        kopf.setStyleSheet(f"font-weight:700; color:{theme.AMBER};")
+        v.addWidget(kopf)
+        tbl = QTableWidget(0, 5)
+        tbl.setHorizontalHeaderLabels([t("End product"), t("Now"), t("New"), t("Change"),
+                                       t("One copy")])
+        tbl.verticalHeader().setVisible(False)
+        tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+        tbl.setSelectionMode(QTableWidget.NoSelection)
+        tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for c in (1, 2, 3, 4):
+            tbl.horizontalHeader().setSectionResizeMode(
+                c, QHeaderView.ResizeToContents)
+        from .mw_basis import kopier_menue as _kop1375
+        _kop1375(tbl)                # Rechtsklick -> Copy, wie jede Tabelle
+        v.addWidget(tbl, 1)
+        info = QLabel("")
+        info.setWordWrap(True)
+        v.addWidget(info)
+        neben = QLabel("")
+        neben.setWordWrap(True)
+        neben.setObjectName("Muted")
+        v.addWidget(neben)
+
+        def _zeigen(key):
+            e = varianten[key]
+            dlg._wahl = key
+            if key == "cut":
+                kopf.setText(t("{a} \u2192 {b} freighter(s), the last one {p} % full").format(
+                    a=int(e.get("fahrten_alt") or 0),
+                    b=int(e.get("fahrten") or 0), p=_pz(e)))
+            else:
+                kopf.setText(t("Freighter {n} of {n}: {a} % \u2192 {b} % full").format(
+                    n=int(e.get("fahrten") or 0),
+                    a=int(float(e.get("fuell_alt") or 0) * 100), b=_pz(e)))
+            zeilen = sorted((e.get("geaendert") or {}).items(),
+                            key=lambda kv: str(namen.get(kv[0]) or kv[0]).lower())
+            tbl.setRowCount(len(zeilen))
+            for r, (tid, (alt, neu)) in enumerate(zeilen):
+                tbl.setItem(r, 0, QTableWidgetItem(
+                    str(namen.get(tid) or f"#{tid}")))
+                for c, w in ((1, alt), (2, neu), (3, neu - alt),
+                             (4, (schritte or {}).get(tid) or 1)):
+                    it = NumericItem(_zs(w) if c == 3 else _z(w), float(w))
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    tbl.setItem(r, c, it)
+            info.setText("\n".join([
+                t("Shopping list volume: {a} \u2192 {b} m\u00b3 ({cap} m\u00b3 per trip)").format(a=_z(e.get("vol_alt")), b=_z(e.get("vol_neu")),
+                               cap=_z(e.get("cap"))),
+                t("Build cost of the plan: {d} ISK").format(d=_zs(float(e.get("kosten_neu") or 0)
+                                      - float(e.get("kosten_alt") or 0)))]))
+            zusatz = []
+            if key != "cut":
+                if e.get("ohne_gewinn"):
+                    zusatz.append(t("Not raised (no profit or no sale price): {liste}").format(liste=_liste(e["ohne_gewinn"])))
+                if e.get("ohne_volumen"):
+                    zusatz.append(t("Not raised (more of it adds no freight volume): {liste}").format(liste=_liste(e["ohne_volumen"])))
+                if e.get("gedeckelt"):
+                    zusatz.append(t("At the cap of {pct} % of the daily trade volume: {liste}").format(
+                        pct=int(e.get("deckel_pct") or 0),
+                        liste=_liste(e["gedeckelt"])))
+                if e.get("ohne_historie"):
+                    zusatz.append(t("Not raised (no trade history): {liste}").format(liste=_liste(e["ohne_historie"])))
+                if e.get("unter_marge"):
+                    zusatz.append(t("Not raised (margin below {pct} %): {liste}").format(
+                        pct=int(e.get("min_marge") or 0),
+                        liste=_liste(e["unter_marge"])))
+                zusatz.append(t("Quantities grow in whole blueprint copies. Nothing changes until you apply."))
+            else:
+                zusatz.append(t("Quantities shrink in whole blueprint copies: loss-making end products first, then the one with the least profit per m\u00b3. Nothing changes until you apply."))
+            neben.setText("\n".join(zusatz))
+
+        for _k1371, _rb in radios.items():
+            _rb.toggled.connect(
+                lambda an, _key=_k1371: _zeigen(_key) if an else None)
+        _start = next(x for x in ("fill", "voll", "cut") if x in varianten)
+        if radios:
+            radios[_start].setChecked(True)
+        _zeigen(_start)
+        bb = QDialogButtonBox()
+        ok = bb.addButton(t("Apply quantities"), QDialogButtonBox.AcceptRole)
+        bb.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        ok.setObjectName("Primary")
+        bb.accepted.connect(lambda: dlg.accept())
+        bb.rejected.connect(lambda: dlg.reject())
+        v.addWidget(bb)
+        _n1371 = max(len(x.get("geaendert") or {}) for x in varianten.values())
+        dlg.resize(680, min(700, 320 + 30 * max(1, _n1371)))
+        dlg._tab = tbl
+        dlg._kopf = kopf
+        dlg._radios = radios
+        dlg._zeigen = _zeigen
+        self._bd_frachter_dlg = dlg
+        return dlg
+
+    def _bd_frachter_vorschau(self, erg, namen, schritte, kurz=None, voll=None):
+        """Zeigt die Vorschau; -> "fill" / "voll" / "cut" (uebernehmen) oder
+        False."""
+        from PySide6.QtWidgets import QDialog
+        dlg = self._bd_frachter_vorschau_bauen(erg, namen, schritte, kurz, voll)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        return dlg._wahl
+
+    def _bd_frachter_lage(self):
+        """(mengen, gewinn, felder) des offenen Plans - Buendel oder
+        Einzelplan. None, wenn es nichts zu fuellen gibt.
+
+        EIN ENDE (Einzelplan): es gibt nichts zu waehlen - die Gewinn-
+        Schranke gilt nur fuer die Auswahl UNTER mehreren Enden."""
+        buendel = [(int(a), int(b))
+                   for a, b in (getattr(self, "_bd_buendel_enden", None) or [])]
+        if buendel:
+            mengen = dict(buendel)
+            gewinn = dict(getattr(self, "_bd_multi_gewinn_je", None) or {})
+            _zl = getattr(self, "_bd_multi_zeilen", None) or {}
+            felder = {x: (_zl.get(x) or {}).get("menge") for x in mengen}
+            return mengen, gewinn, felder
+        tid0 = int(getattr(self, "_bd_type", 0) or 0)
+        feld0 = getattr(self, "_bd_qty_spin", None)
+        if tid0 <= 0 or feld0 is None:
+            return None
+        return {tid0: int(feld0.value())}, {tid0: 1.0}, {tid0: feld0}
+
+    def _bd_frachter_fuellen(self, bestaetigen=None, deckel_pct=None,
+                             handel=None):
+        """Tools -> "Fill up freighter" (emm1370/emm1371): erhoeht die Mengen
+        der Endprodukte, bis die LETZTE Frachtfahrt der Einkaufsliste
+        moeglichst voll ist - ohne eine neue Fahrt anzufangen. Einzelplan
+        und Buendel. Gerechnet in `mw_helpers.frachter_auffuellen` (reihum,
+        bestes Ende zuerst, ganze Kopien), gemessen mit
+        `_bd_frachter_messen`. Gesetzt werden die MENGENFELDER - deren
+        Handler rechnen den Plan neu, wie von Hand getippt -, und erst nach
+        der bestaetigten Vorschau.
+
+        KEIN MARKT-DECKEL MEHR BEIM KLICK (emm1390, Nutzer 13.12.2026: "fill up
+        freigheter egal lass das mite dedm Volumen , einfach frachter
+        fuellen fertig"): der Klick rechnet immer OHNE Deckel und holt keine
+        Handelshistorie mehr; ein frueher gemerkter Deckel
+        (`bau_fill_cap_pct`) rechnet nichts mehr (Regel 7a). Gefragt wird
+        nur noch die Mindest-Marge, und nur bei mehreren Enden. Der
+        Deckel-Rechenweg (emm1371/1372) bleibt geprueft im Code, ist aber
+        nur noch ueber die Parameter erreichbar.
+        `deckel_pct`/`handel` vorgegeben: nichts wird gefragt oder geholt
+        (Testlauf). `bestaetigen(erg)` ersetzt das Vorschau-Fenster und
+        liefert True/"fill", "cut" oder False.
+        -> True, wenn Mengen gesetzt wurden ODER der Abruf gestartet ist."""
+        hind = self._bd_frachter_hindernisse()
+        if hind:
+            self._bd_frachter_hinweis([t("Fill up freighter is not possible yet:")] + hind)
+            return False
+        lage = self._bd_frachter_lage()
+        if lage is None:
+            return False
+        if deckel_pct is None:
+            # (emm1390) nur noch die Mindest-Marge - und die nur, wenn es
+            # unter mehreren Enden etwas zu waehlen gibt.
+            if len(lage[0]) > 1 and self._bd_frachter_marge_fragen() is None:
+                return False                         # abgebrochen
+            deckel_pct = 0
+        return self._bd_frachter_rechnen(lage, max(0, int(deckel_pct)),
+                                         handel or {}, bestaetigen)
+
+    def _bd_frachter_rechnen(self, lage, pct, handel, bestaetigen=None):
+        """Der rechnende Teil von "Fill up freighter": Deckel bilden,
+        auffuellen, und - wo es passt - die beiden anderen Wege gleich
+        mitrechnen: "voll" (emm1372: reicht der Deckel nicht, der kleinste
+        Deckel, mit dem der Frachter voll wird) und "cut" (emm1371: die
+        letzte Fahrt ist fast leer). Dann Vorschau, Mengen setzen.
+        -> True, wenn gesetzt."""
+        import time as _zeit1372
+        from PySide6.QtWidgets import QApplication
+        from .mw_helpers import (frachter_auffuellen, frachter_kuerzen,
+                                 frachter_deckel, frachter_deckel_fuer_voll,
+                                 frachter_unter_marge, FRACHTER_MIN_MARGE,
+                                 FRACHTER_KUERZEN_BIS, FRACHTER_OHNE_DECKEL,
+                                 FRACHTER_VOLL_AB)
+        from .. import store
+        mengen, gewinn, felder = lage
+        schritte = self._bd_frachter_schritte(list(mengen))
+        cap = float(self.settings.get("bau_transport_m3", 0) or 0)
+        tage = int(self.SUGG_TAGE)
+
+        # (emm1386) MINDEST-MARGE: Enden darunter werden nicht erhoeht -
+        # fuer das AUFFUELLEN zaehlen sie wie "ohne Gewinn"; das Kuerzen
+        # rechnet weiter mit dem echten Gewinn (sonst fielen sie dort als
+        # vermeintliche Verlust-Enden zuerst heraus). Nur bei mehreren Enden.
+        _mm1386 = self.settings.get("bau_fill_min_marge")
+        try:
+            min_marge = max(0, int(FRACHTER_MIN_MARGE if _mm1386 is None
+                                   else _mm1386))
+        except (TypeError, ValueError):
+            min_marge = FRACHTER_MIN_MARGE
+        unter = (frachter_unter_marge(
+            getattr(self, "_bd_multi_marge_je", None), min_marge, list(mengen))
+            if len(mengen) > 1 else [])
+        unter = [x for x in unter if float(gewinn.get(x) or 0) > 0]
+        gew_fuell = dict(gewinn)
+        for _x1386 in unter:
+            gew_fuell[_x1386] = 0.0
+
+        def _hoechst(prozent):
+            deckel, ohne = frachter_deckel(handel, tage, prozent, list(mengen))
+            aus = dict(deckel)
+            for x in ohne:
+                aus[x] = 0             # ohne Historie: waechst nicht
+            return aus, ohne
+        hoechst, ohne_hist = _hoechst(pct)
+        kurz = None
+        voll = None
+        _t0 = _zeit1372.monotonic()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            erg = frachter_auffuellen(
+                mengen, schritte, gew_fuell, self._bd_frachter_messen, cap,
+                hoechst=(hoechst if pct > 0 else FRACHTER_OHNE_DECKEL))
+            # DER DECKEL REICHT NICHT (emm1372): den kleinsten suchen, mit
+            # dem der Frachter voll wird - geschaetzt, dann mit einer echten
+            # Fuellung nachgemessen (hoechstens vier Versuche, +10 % je
+            # Versuch). Behalten wird die vollste gemessene Fassung.
+            if (pct > 0 and erg.get("gedeckelt") and erg.get("rand")
+                    and erg.get("grund") in (None, "gedeckelt", "kein_platz")
+                    and float(erg.get("fuell_neu") or 0) < FRACHTER_VOLL_AB):
+                p2 = frachter_deckel_fuer_voll(
+                    mengen, schritte, erg["rand"], erg.get("faktor") or 1.0,
+                    handel, tage, erg.get("vol_alt"), cap, pct)
+                for _versuch in range(4):
+                    if p2 is None or p2 > 1000:
+                        break
+                    h2, _o2 = _hoechst(p2)
+                    kand = frachter_auffuellen(
+                        mengen, schritte, gew_fuell, self._bd_frachter_messen,
+                        cap, hoechst=h2, rand_vor=erg["rand"])
+                    erg["gerechnet"] += int(kand.get("gerechnet") or 0)
+                    if not kand.get("grund") and (
+                            voll is None
+                            or kand["vol_neu"] > voll["vol_neu"]):
+                        kand["deckel_pct"] = int(p2)
+                        voll = kand
+                    if (not kand.get("grund")
+                            and kand["fuell_neu"] >= FRACHTER_VOLL_AB):
+                        break
+                    p2 += 10
+                if voll is not None and (
+                        float(voll.get("vol_neu") or 0)
+                        <= float(erg.get("vol_neu") or 0)):
+                    voll = None        # bringt nichts gegenueber "fill"
+            if (erg.get("fahrten_alt", 0) >= 2
+                    and erg.get("grund") not in ("fehler", "leer", "voll")
+                    and erg.get("fuell_alt", 1.0) <= FRACHTER_KUERZEN_BIS):
+                kurz = frachter_kuerzen(mengen, schritte, gewinn,
+                                        self._bd_frachter_messen, cap)
+                erg["gerechnet"] += int(kurz.get("gerechnet") or 0)
+                if kurz.get("grund") or not kurz.get("geaendert"):
+                    kurz = None
+        finally:
+            QApplication.restoreOverrideCursor()
+        try:
+            self._log_step("fill up freighter: %d plan calculations in %.1fs "
+                           "(%d end products, cap %d%%, min margin %d%%, "
+                           "%d below)"
+                           % (int(erg.get("gerechnet") or 0),
+                              _zeit1372.monotonic() - _t0, len(mengen), pct,
+                              min_marge, len(unter)))
+        except Exception:
+            pass
+        erg["deckel_pct"] = pct
+        erg["ohne_historie"] = [x for x in ohne_hist
+                                if float(gewinn.get(x) or 0) > 0
+                                and x not in unter]
+        # (emm1386) wer an der Mindest-Marge haengt, steht unter SEINEM
+        # Grund in der Vorschau, nicht unter "no profit".
+        for _e1386 in (erg, voll):
+            if _e1386 is None:
+                continue
+            _e1386["min_marge"] = min_marge
+            _e1386["unter_marge"] = list(unter)
+            _e1386["ohne_gewinn"] = [x for x in (_e1386.get("ohne_gewinn") or [])
+                                     if x not in unter]
+        if voll is not None:
+            voll["ohne_historie"] = list(erg["ohne_historie"])
+            voll["ohne_volumen"] = list(erg.get("ohne_volumen") or [])
+        self._bd_frachter_letzte = erg
+        self._bd_frachter_kurz = kurz
+        self._bd_frachter_voll = voll
+        if erg.get("grund") and kurz is None and voll is None:
+            _zl1388 = [self._bd_frachter_grund_text(erg)]
+            # (emm1388) WER WIRD VON DER MINDEST-MARGE ZURUECKGEHALTEN?
+            # Nutzer 12.12.2026 (Popup "already at its cap ... nothing is
+            # raised"): "der Frachter wurde nicht gefuellt warum ? was mache
+            # ich falsch" - GEMESSEN (Protokoll: cap 100 %, min margin 20 %,
+            # 1 below): das einzige Ende mit grossem Markt lag unter der
+            # Mindest-Marge, der Hinweis nannte nur den Deckel.
+            if unter and erg.get("grund") != "kein_gewinn":
+                _nm1388 = dict(store.cached_names(list(unter)) or {})
+                for _x1388, _n1388 in ((getattr(self, "_bd_ketten_eingang", None)
+                                        or {}).get("namen") or {}).items():
+                    if _x1388 in unter and _n1388:
+                        _nm1388[_x1388] = _n1388
+                _zl1388.append(t(
+                    "Held back by the minimum margin of {pct} %: {liste}. Lower the minimum margin in the Fill up freighter window to let them grow.").format(
+                    pct=min_marge,
+                    liste=", ".join(str(_nm1388.get(_x) or f"#{_x}")
+                                    for _x in unter[:6])
+                    + (" \u2026" if len(unter) > 6 else "")))
+            self._bd_frachter_hinweis(_zl1388)
+            return False
+        namen = dict(store.cached_names(list(mengen)) or {})
+        for x, nm in ((getattr(self, "_bd_ketten_eingang", None) or {})
+                      .get("namen") or {}).items():
+            if x in mengen and nm:
+                namen[x] = nm
+        wahl = (bestaetigen(erg) if bestaetigen is not None
+                else self._bd_frachter_vorschau(erg, namen, schritte, kurz,
+                                                voll))
+        if wahl == "cut":
+            ziel = kurz
+        elif wahl == "voll":
+            ziel = voll
+        elif wahl is True or wahl == "fill":
+            ziel = erg
+        else:
+            return False
+        if not ziel or ziel.get("grund"):
+            return False
+        gesetzt = 0
+        for x, (_alt1370, neu) in ziel["geaendert"].items():
+            feld = felder.get(x)
+            if feld is None:
+                continue
+            feld.setValue(int(neu))
+            gesetzt += 1
+        if wahl == "cut":
+            _msg = t("Freighter cut: {n} quantity(ies) lowered, {f} trip(s), last one {b} % full.").format(
+                n=gesetzt, f=int(ziel.get("fahrten") or 0),
+                b=int(float(ziel.get("fuell_neu") or 0) * 100))
+        else:
+            _msg = t("Freighter filled: {n} quantity(ies) raised, last trip {b} % full.").format(
+                n=gesetzt, b=int(float(ziel.get("fuell_neu") or 0) * 100))
+        self._flash_tip(_msg, ms=getattr(self, "FLASH_LESEN_MS", 4000))
+        # NACH DEM NEURECHNEN GEGENPRUEFEN: die Vorschau ist gemessen, aber
+        # der Plan rechnet nach dem Setzen der Felder selbst noch einmal.
+        QTimer.singleShot(2500, lambda: self._bd_frachter_nachpruefen(ziel))
+        return True
+
+    def _bd_frachter_nachpruefen(self, erg):
+        """Braucht der neu gerechnete Plan MEHR Fahrten als die Vorschau
+        zusagte, wird das gesagt - nie still (Regel 1). -> True/False."""
+        try:
+            soll = int((erg or {}).get("fahrten") or 0)
+            ist = int((getattr(self, "_bd_tinfo", None) or {}).get("trips") or 0)
+        except (TypeError, ValueError):
+            return True
+        if soll and ist > soll:
+            try:
+                self._flash_tip(t("After recalculating, the plan needs {ist} trip(s) instead of {soll} \u2013 the forecast was off. Lower one quantity.").format(ist=ist, soll=soll), ms=9000)
+            except Exception as _e1370:
+                self._log_exception("Fill up freighter: re-check", str(_e1370))
+            return False
         return True
 
     def _multi_hub_sell_job(self, enden, key):

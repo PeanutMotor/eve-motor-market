@@ -568,19 +568,84 @@ def all_names() -> dict:
     return {r["type_id"]: r["name"] for r in rows if r["name"]}
 
 
+# GEMERKTE NAMEN (emm1470): Datei -> {type_id: name}. Geschrieben wird
+# `type_names` nur an EINER Stelle (`save_names`) - die zaehlt den Stand hoch
+# und wirft das Gemerkte weg. Eine Lesung, waehrend der geschrieben wurde,
+# wird nicht gemerkt: ein veralteter Name fuehrt im Spiel zum falschen
+# Einkauf (emm1448).
+_NAMEN_MERKER = {}
+_NAMEN_STAND = [0]
+
+
 def cached_names(type_ids) -> dict:
+    """{type_id: name} der gespeicherten Namen; unbekannte fehlen.
+
+    GEMESSEN 16.12.2026 ("My build plans"): jede Karte fragte einzeln, und
+    jede Frage oeffnet die Datenbank neu - neben einem rechnenden
+    Hintergrund-Faden zusammen ueber 2 s."""
     if not type_ids:
         return {}
+    ids = list(type_ids)
+    pfad, stand = config.db_path(), _NAMEN_STAND[0]
+    da = _NAMEN_MERKER.get(pfad) or {}
+    try:
+        aus = {int(t): da[int(t)] for t in ids if int(t) in da}
+        fehlt = [t for t in ids if int(t) not in da]
+    except (TypeError, ValueError):
+        aus, fehlt = {}, ids
+    if not fehlt:
+        return aus
     with _conn() as c:
         q = "SELECT type_id,name FROM type_names WHERE type_id IN (%s)" % \
-            ",".join("?" * len(type_ids))
-        return {r["type_id"]: r["name"] for r in c.execute(q, list(type_ids))}
+            ",".join("?" * len(fehlt))
+        neu = {r["type_id"]: r["name"] for r in c.execute(q, fehlt)}
+    if stand == _NAMEN_STAND[0]:
+        _NAMEN_MERKER.setdefault(pfad, {}).update(neu)
+    aus.update(neu)
+    return aus
+
+
+def doppelte_namen_ids(type_ids=None) -> set:
+    """Die type_ids (aus `type_ids`, ohne Angabe alle), deren GESPEICHERTER
+    Name auch von einem ANDEREN Typ getragen wird (emm1448).
+
+    Nutzer-Befund 14.12.2026: das Multibuy-Fenster im Spiel kam 140 Mio
+    hoeher heraus als der Bauplan. GEMESSEN: CCP hatte Typ 92820 von
+    "Compressed Moissanite X-Grade" in "Compressed Flawed Moissanite"
+    umbenannt und den alten Namen einem NEUEN Typ (97569) gegeben. Der
+    Namens-Speicher behielt den alten Namen - beim Kopieren stand
+    "X-Grade" in der Liste und das Spiel setzte das teurere Erz ein
+    (ab 168,70 statt 129,90 ISK). 106 Namen trugen zwei Typen, bei 87
+    Typen war der gespeicherte Name veraltet.
+
+    Ein doppelter Name ist das Zeichen dafuer: mindestens einer der beiden
+    stimmt nicht mehr (oder zwei Items heissen wirklich gleich - dann ist
+    das Kopieren nach Namen ohnehin nicht eindeutig)."""
+    with _conn() as c:
+        if type_ids is None:
+            rows = c.execute(
+                "SELECT type_id FROM type_names WHERE name IN ("
+                "SELECT name FROM type_names WHERE name IS NOT NULL AND name != '' "
+                "GROUP BY name HAVING COUNT(*) > 1)").fetchall()
+            return {int(r["type_id"]) for r in rows}
+        ids = sorted({int(t) for t in type_ids})
+        out = set()
+        for i in range(0, len(ids), 500):
+            teil = ids[i:i + 500]
+            q = ("SELECT a.type_id AS tid FROM type_names a WHERE a.type_id IN (%s) "
+                 "AND a.name IS NOT NULL AND a.name != '' AND EXISTS ("
+                 "SELECT 1 FROM type_names b WHERE b.name = a.name "
+                 "AND b.type_id != a.type_id)" % ",".join("?" * len(teil)))
+            out.update(int(r["tid"]) for r in c.execute(q, teil))
+        return out
 
 
 def save_names(mapping: dict) -> None:
     with _conn() as c:
         c.executemany("INSERT OR REPLACE INTO type_names(type_id,name) VALUES(?,?)",
                       list(mapping.items()))
+    _NAMEN_STAND[0] += 1                 # emm1470: erst NACH dem Schreiben
+    _NAMEN_MERKER.clear()
 
 
 # ---- structure resolution cache (emm553) -----------------------------------
@@ -680,10 +745,12 @@ def save_snapshot(rows: list, region: int = 10000002, source: str = None,
         # Migration: Best-Order-Tiefe (Menge am jeweils besten Preis) - ein
         # Spread hinter nur 1 Stück ist keiner. Alte Snapshots lesen 0 =
         # "unbekannt"; der Filter greift dann bewusst nicht.
-        for col in ("sell_best_qty", "buy_best_qty"):
+        # `buy_konk` (emm1473): s. `kauf_zu_schlagen`.
+        for col in ("sell_best_qty", "buy_best_qty", "buy_konk"):
             try:
                 c.execute(f"ALTER TABLE market_snapshot ADD COLUMN {col} "
-                          f"INTEGER DEFAULT 0")
+                          + ("REAL" if col == "buy_konk" else "INTEGER")
+                          + " DEFAULT 0")
             except Exception:
                 pass    # Spalte existiert schon
         # NUR DIE EIGENE QUELLE ersetzen (Sitzung 9): frueher loeschte jeder
@@ -699,11 +766,12 @@ def save_snapshot(rows: list, region: int = 10000002, source: str = None,
         c.executemany(
             "INSERT OR REPLACE INTO market_snapshot "
             "(type_id,source,sell_min,buy_max,sell_qty,buy_qty,sell_orders,"
-            "buy_orders,updated_at,sell_best_qty,buy_best_qty)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "buy_orders,updated_at,sell_best_qty,buy_best_qty,buy_konk)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             [(r["type_id"], src, r["sell_min"], r["buy_max"], r["sell_qty"],
               r["buy_qty"], r["sell_orders"], r["buy_orders"], now,
-              r.get("sell_best_qty", 0) or 0, r.get("buy_best_qty", 0) or 0)
+              r.get("sell_best_qty", 0) or 0, r.get("buy_best_qty", 0) or 0,
+              r.get("buy_konk", 0) or 0)
              for r in rows],
         )
         # REGION UNBEKANNT WIRD ALS 0 FESTGEHALTEN, nicht als Jita
@@ -725,14 +793,43 @@ def save_snapshot(rows: list, region: int = 10000002, source: str = None,
                       "VALUES('hub_source', ?)", (src,))
 
 
+_SNAP_MERKER = {}                        # (Datei, Quelle) -> (Siegel, Zeilen)
+_SNAP_SPERRE = __import__("threading").Lock()
+
+
 def get_snapshot(source: str = None) -> list:
     """Preise EINER Quelle. `source=None` = zuletzt gescannte Quelle
     (Scanner-Ansichten); das Portfolio fragt ausdruecklich nach
-    get_hub_source(), damit ein Struktur-Scan es nicht verfaelscht."""
+    get_hub_source(), damit ein Struktur-Scan es nicht verfaelscht.
+
+    GEMERKT (emm1470). GEMESSEN am 16.12.2026 beim Wechsel auf "My build
+    plans" (Nutzer: "Ja, machen"): 71 % der Wartezeit waren zwei Lesungen
+    derselben Liste (19'400 Zeilen). Allein dauert eine 0,11 s; rechnet
+    nebenher ein Hintergrund-Faden, gibt sqlite nach JEDER Zeile ab und
+    wartet - dann 1 bis 2 s. Das SIEGEL (Anzahl, juengster Stand und die
+    Summen von Preisen und Mengen dieser Quelle) ist EINE Zeile und wird
+    jedes Mal frisch gelesen: ein neuer Scan, ein Loeschen oder eine
+    geaenderte Zahl liest die Liste neu. Jeder Aufrufer bekommt eigene
+    Zeilen (Kopie) - wer sie veraendert, trifft niemanden sonst."""
     src = source or get_scan_source()
+    key = (config.db_path(), src)
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT * FROM market_snapshot WHERE source=?", (src,))]
+        sig = tuple(c.execute(
+            "SELECT COUNT(*),MAX(updated_at),TOTAL(sell_min),TOTAL(buy_max),"
+            "TOTAL(sell_qty),TOTAL(buy_qty),TOTAL(sell_orders),"
+            "TOTAL(buy_orders),TOTAL(type_id) "
+            "FROM market_snapshot WHERE source=?", (src,)).fetchone())
+        with _SNAP_SPERRE:
+            alt = _SNAP_MERKER.get(key)
+        if alt is None or alt[0] != sig:
+            alt = (sig, [dict(r) for r in c.execute(
+                "SELECT * FROM market_snapshot WHERE source=?", (src,))])
+            with _SNAP_SPERRE:
+                _SNAP_MERKER.pop(key, None)
+                _SNAP_MERKER[key] = alt
+                while len(_SNAP_MERKER) > 4:      # mehr Quellen nie noetig
+                    _SNAP_MERKER.pop(next(iter(_SNAP_MERKER)))
+    return [dict(r) for r in alt[1]]
 
 
 def snapshot_age_seconds(source: str = None):
@@ -1874,9 +1971,34 @@ def kauf_orders_seit(seit_iso: str) -> list:
     init_order_history()
     with _conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT character_id, type_id, location_id, price, issued, "
+            "SELECT order_id, character_id, type_id, location_id, price, issued, "
             "volume_total, volume_remain, state FROM order_history WHERE is_buy_order=1 "
             "AND issued>=?", (str(seit_iso),))]
+
+
+def kauf_orders_fuer_liste(seit_iso: str) -> list:
+    """Die eigenen KAUF-Orders fuer die Plan-Einkaufsliste (emm1411): alle
+    OFFENEN (egal wie alt - eine von Hand zugeordnete Order kann Wochen alt
+    sein) und alle seit `seit_iso` ausgestellten samt Zustand
+    ("open", "weg", "cancelled", "expired"). Zeilen wie `kauf_orders_seit`."""
+    init_order_history()
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT order_id, character_id, type_id, location_id, price, issued, "
+            "volume_total, volume_remain, state FROM order_history WHERE is_buy_order=1 "
+            "AND (state='open' OR issued>=?)", (str(seit_iso),))]
+
+
+def max_kauf_order_id() -> int:
+    """Die hoechste bekannte Kauf-Order-Nummer (emm1411) - ein Klick in der
+    Shopping list merkt sie sich: was danach mit hoeherer Nummer auftaucht,
+    ist NEU (`issued` taugt dafuer nicht, EVE setzt es bei jeder
+    Preisaenderung neu). 0 = keine bekannt."""
+    init_order_history()
+    with _conn() as c:
+        row = c.execute("SELECT MAX(order_id) AS m FROM order_history "
+                        "WHERE is_buy_order=1").fetchone()
+    return int(row["m"] or 0) if row else 0
 
 
 def broker_buchungen_seit(seit_iso: str) -> list:
@@ -1923,6 +2045,10 @@ def init_order_history():
             volume_total INTEGER,
             volume_remain INTEGER,
             state TEXT)""")
+        # REICHWEITE EIGENER KAUF-ORDERS (emm1473), eigene Tabelle statt einer
+        # Spalte: `order_history` wird ohne Spaltennamen beschrieben.
+        c.execute("""CREATE TABLE IF NOT EXISTS order_reichweite (
+            order_id INTEGER PRIMARY KEY, reichweite TEXT)""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_orderhist_char
                      ON order_history (character_id, type_id)""")
         c.execute("""CREATE TABLE IF NOT EXISTS order_history_stand (
@@ -2024,6 +2150,54 @@ def kuerzlich_erledigte_orders(max_alter_s, now: float = None,
     return out
 
 
+def kauf_reichweite_am_ort(location_id):
+    """MIT WELCHER REICHWEITE KAUFT DER NUTZER AN DIESEM ORT? (emm1473) Die
+    haeufigste unter seinen OFFENEN Kauf-Orders dort; bei Gleichstand die
+    groessere. None, wenn er dort keine hat - dann wird nichts geraten."""
+    def weite(rg):
+        return {"station": -1, "solarsystem": 0, "region": 999}.get(
+            rg, int(rg) if str(rg).isdigit() else -2)
+    try:
+        init_order_history()
+        with _conn() as c:
+            zeilen = [(r["rg"], int(r["n"])) for r in c.execute(
+                "SELECT w.reichweite AS rg, COUNT(*) AS n FROM order_history h "
+                "JOIN order_reichweite w ON w.order_id=h.order_id "
+                "WHERE h.location_id=? AND h.is_buy_order=1 AND h.state='open' "
+                "GROUP BY w.reichweite", (int(location_id),))]
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    if not zeilen:
+        return None
+    return max(zeilen, key=lambda z: (z[1], weite(z[0])))[0]
+
+
+def eigene_offene_order_ids() -> set:
+    """order_ids aller eigenen offenen Orders (emm1473) - nie Konkurrenz."""
+    try:
+        init_order_history()
+        with _conn() as c:
+            return {int(r["order_id"]) for r in c.execute(
+                "SELECT order_id FROM order_history WHERE state='open'")}
+    except sqlite3.Error:
+        return set()
+
+
+def kauf_zu_schlagen(zeile) -> float:
+    """DER KAUFPREIS, DEN EINE EIGENE KAUF-ORDER SCHLAGEN MUSS (emm1473).
+
+    `buy_max` hat zwei Bedeutungen: was ein Verkaeufer HIER sofort bekommt
+    (Erloes - Portfolio, Regional trading) und was man ueberbieten muss.
+    Kauft jemand aus Perimeter mit 1 Sprung Reichweite in Jita ein, gehoeren
+    zum zweiten auch Orders, die nur in Jita 4-4 gelten - zum ersten nie.
+    Die stehen deshalb getrennt in `buy_konk`."""
+    try:
+        return max(float(zeile.get("buy_max") or 0.0),
+                   float(zeile.get("buy_konk") or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def save_orders(character_id: int, orders, jetzt_iso: str = None,
                 nur_offene: bool = False) -> int:
     """Orders eines Charakters speichern (offen oder Historie). Rueckgabe:
@@ -2082,6 +2256,11 @@ def save_orders(character_id: int, orders, jetzt_iso: str = None,
         c.executemany(
             "INSERT OR REPLACE INTO order_history VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             rows)
+        c.executemany(
+            "INSERT OR REPLACE INTO order_reichweite(order_id, reichweite) "
+            "VALUES (?,?)",
+            [(int(o["order_id"]), str(o["range"])) for o in (orders or [])
+             if o.get("is_buy_order") and o.get("range") and o.get("order_id")])
         if _war_offen884:
             _jetzt884 = _ts_aus_iso884(jetzt_iso)
             _liste884 = list(_war_offen884)
@@ -2107,7 +2286,7 @@ def save_orders(character_id: int, orders, jetzt_iso: str = None,
     return len(rows)
 
 
-def offene_order_mengen(cid=None) -> dict:
+def offene_order_mengen(cid=None, mit_seiten=False) -> dict:
     """{type_id: {"sell": Stueck, "buy": Stueck}} der eigenen OFFENEN
     Orders (emm825, Nutzerwunsch aus Discord 04.11.2026: "maybe add next
     to column QTY another column that shows how many items I am still
@@ -2124,9 +2303,16 @@ def offene_order_mengen(cid=None) -> dict:
     Ausverkaufen saehe aus wie Unwissen.
 
     Gezaehlt wird nur, was offen IST; was `save_orders(..., nur_offene=
-    True)` als verschwunden erkannt hat, steht auf 'weg'."""
+    True)` als verschwunden erkannt hat, steht auf 'weg'.
+
+    `mit_seiten` (emm1423): dazu "hat_sell" / "hat_buy" - gab es auf DIESER
+    Seite je eine Order? Ein Item mit nur Kauf-Orders trug sonst "sell": 0,
+    und die 0 las sich als "alles verkauft" (Discord 13.12.2026: zwei
+    Kauf-Orders ueber 10 Stueck, die Spalte zeigte 0)."""
     init_order_history()
     sql = ("SELECT type_id,"
+           " SUM(CASE WHEN is_buy_order=0 THEN 1 ELSE 0 END) AS n_verkauf,"
+           " SUM(CASE WHEN is_buy_order=1 THEN 1 ELSE 0 END) AS n_kauf,"
            " SUM(CASE WHEN state='open' AND is_buy_order=0"
            "          THEN volume_remain ELSE 0 END) AS verkauf,"
            " SUM(CASE WHEN state='open' AND is_buy_order=1"
@@ -2144,6 +2330,9 @@ def offene_order_mengen(cid=None) -> dict:
                 continue
             out[int(r["type_id"])] = {"sell": int(r["verkauf"] or 0),
                                       "buy": int(r["kauf"] or 0)}
+            if mit_seiten:
+                out[int(r["type_id"])]["hat_sell"] = bool(r["n_verkauf"])
+                out[int(r["type_id"])]["hat_buy"] = bool(r["n_kauf"])
     return out
 
 
@@ -3210,6 +3399,20 @@ def remove_shopping(row_id):
 def clear_shopping():
     with _conn() as c:
         c.execute("DELETE FROM shopping")
+
+
+def tx_synced_min(max_alter_s: float = 86400.0):
+    """Wann die Wallet-Transaktionen ALLER Charaktere zuletzt geholt wurden
+    (emm1409): der aelteste Abruf-Zeitpunkt - so weit zurueck ist die Wallet
+    sicher vollstaendig. Charaktere, deren Abruf aelter als `max_alter_s`
+    ist (Token abgelaufen, nie geholt), zaehlen nicht mit. None = unbekannt."""
+    import time
+    with _conn() as c:
+        rows = c.execute("SELECT tx_synced_at FROM characters").fetchall()
+    jetzt = time.time()
+    zeiten = [float(r["tx_synced_at"]) for r in rows
+              if r["tx_synced_at"] and jetzt - float(r["tx_synced_at"]) < max_alter_s]
+    return min(zeiten) if zeiten else None
 
 
 def tx_age_seconds():

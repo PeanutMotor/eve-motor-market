@@ -79,7 +79,7 @@ class Holding:
     flag: bool = False
 
 
-def aggregate_holdings(transactions, paar=None) -> dict:
+def aggregate_holdings(transactions, paar=None, lose_orte=None) -> dict:
     """FIFO lot tracking PER CHARACTER (each character's sells consume only that
     character's own buy lots), then merged per type_id. So combining several
     characters can't mismatch one character's sells against another's buys – the
@@ -90,7 +90,13 @@ def aggregate_holdings(transactions, paar=None) -> dict:
     Charaktere dieser Menge teilen sich EINEN Lot-Topf - verkauft der
     Verkaeufer-Charakter, werden die Kauf-Lots des Einkaeufers wirklich
     verbraucht, statt ewig liegenzubleiben und den Ø-Einkauf zu mischen.
-    Dieselbe Regel wie in `realized_trades`. Leer/None = wie bisher."""
+    Dieselbe Regel wie in `realized_trades`. Leer/None = wie bisher.
+
+    `lose_orte` (emm1426, dict als Ausgabe-Kanal): bekommt {type_id:
+    {ort_id: [Stueck, Wert]}} - die NOCH LIEGENDEN Kauf-Lose nach dem ORT
+    DES KAUFS (`location_id` der Transaktion). Dieselben Lose wie die
+    Rueckgabe, nur nach Ort getrennt statt gemittelt; ohne Ort stehen sie
+    unter None. Fuer `mw_helpers.einkauf_je_ort`."""
     from collections import defaultdict, deque
     paar = {int(c) for c in (paar or []) if str(c).lstrip("-").isdigit()}
     lots = defaultdict(deque)  # (character_id, type_id) -> deque[[qty, price, date]]
@@ -101,7 +107,8 @@ def aggregate_holdings(transactions, paar=None) -> dict:
         key = (("paar" if (_cid is not None and int(_cid) in paar) else _cid),
                t["type_id"])
         if t["is_buy"]:
-            lots[key].append([t["quantity"], t["unit_price"], t["date"]])
+            lots[key].append([t["quantity"], t["unit_price"], t["date"],
+                              t.get("location_id")])
         else:
             qty = t["quantity"]
             dq = lots[key]
@@ -114,10 +121,16 @@ def aggregate_holdings(transactions, paar=None) -> dict:
                     dq.popleft()
             # leftover sells (items owned before tracking began) are ignored
     holdings = {}
+    _orte1426 = {}
     for (_char, tid), dq in lots.items():
         remaining = [l for l in dq if l[0] > 0]
         if not remaining:
             continue
+        if lose_orte is not None:
+            for _l in remaining:
+                _e = _orte1426.setdefault(tid, {}).setdefault(_l[3], [0, 0.0])
+                _e[0] += _l[0]
+                _e[1] += _l[0] * _l[1]
         qty = sum(l[0] for l in remaining)
         val = sum(l[0] * l[1] for l in remaining)
         oldest = min(l[2] for l in remaining)[:10]
@@ -129,6 +142,9 @@ def aggregate_holdings(transactions, paar=None) -> dict:
             h["oldest"] = min(h["oldest"], oldest)
         else:
             holdings[tid] = {"quantity": qty, "avg_buy": val / qty, "oldest": oldest}
+    if lose_orte is not None:
+        lose_orte.clear()
+        lose_orte.update(_orte1426)
     return holdings
 
 
@@ -760,7 +776,7 @@ def _bau_lots_kopie(bau) -> dict:
     return aus
 
 
-def _bau_nehmen(lots, qty, datum):
+def _bau_nehmen(lots, qty, datum, teile=None):
     """`qty` Stueck eines Verkaufs vom `datum` aus den gebauten Lots EINES
     Items nehmen (nur Lots, die VOR dem Verkauf geschickt wurden) ->
     (genommene Stueck, ihre Kosten). Verbraucht `lots`.
@@ -771,7 +787,10 @@ def _bau_nehmen(lots, qty, datum):
     jeder spaetere Verkauf rechnete mit SEINEN alten Kosten (nachgestellt:
     Lots Aug 20 Mio + Dez 30 Mio, Verkauf im Dezember -> 20 Mio). Der
     juengste Bau vor dem Verkauf ist die wahrscheinlichste Herkunft; alte
-    Reste kommen erst dran, wenn die juengeren aufgebraucht sind."""
+    Reste kommen erst dran, wenn die juengeren aufgebraucht sind.
+
+    `teile` (emm1477): eine Liste - sie bekommt je angefasstem Lot
+    (Plan-Kennung, Stueck, Kosten), wenn die Lots eine tragen."""
     genommen, kosten = 0, 0.0
     if qty <= 0 or not lots:
         return genommen, kosten
@@ -784,6 +803,8 @@ def _bau_nehmen(lots, qty, datum):
         take = min(qty, _bl[1])
         genommen += take
         kosten += take * _bl[2]
+        if teile is not None and len(_bl) > 3:
+            teile.append((_bl[3], take, take * _bl[2]))
         _bl[1] -= take
         qty -= take
     return genommen, kosten
@@ -940,8 +961,10 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
                     dq.popleft()
             # GEBAUT STATT GEKAUFT (emm1269): der Rest ohne Einkauf.
             _bau_qty = 0
+            _bau_teile = []
             if qty > 0 and _bau.get(tid):
-                _bau_qty, _bau_kost = _bau_nehmen(_bau[tid], qty, t.get("date"))
+                _bau_qty, _bau_kost = _bau_nehmen(_bau[tid], qty, t.get("date"),
+                                                  _bau_teile)
                 matched_qty += _bau_qty
                 matched_cost += _bau_kost
                 qty -= _bau_qty
@@ -965,6 +988,9 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
             })
             if _bau_qty:
                 events[-1]["bau_qty"] = _bau_qty
+                events[-1]["bau_kosten"] = _bau_kost      # emm1479
+                if _bau_teile:          # emm1477: aus welchem Plan
+                    events[-1]["bau_teile"] = _bau_teile
             if _mit_h:
                 events[-1].update({
                     "kauf_eigen": _h_eigen, "kauf_markt": _h_markt,
@@ -981,6 +1007,54 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
                         {"key": _k, "menge": _lot[0], "preis": _lot[1],
                          "ort": _lot[2], "datum": _lot[3]})
     return events
+
+
+def gewinn_auswahl(events, gebuehr, handel, plaene, plan_von=None) -> list:
+    """Die Ereignisse aus `realized_trades` auf Handel und/oder Bauplaene
+    beschraenkt (emm1477, Auswahl "Profit from" in Profits; Nutzer
+    17.12.2026: "Profits und Portfolio").
+
+    EIN VERKAUF KANN BEIDES SEIN: 10 Stueck, davon 3 gekauft und 7 gebaut.
+    Gezeigt wird dann nur der gewaehlte TEIL mit seiner Menge, seinem Erloes
+    und seinen Kosten - nie der ganze Verkauf unter beiden Namen. Handel und
+    alle Plaene einzeln ergeben zusammen genau das Ganze.
+    `gebuehr` = Sales Tax + Broker Fee als Anteil (dieselbe wie in
+    `realized_trades`); `handel` = der gekaufte Teil zaehlt; `plaene` = die
+    gewaehlten Plan-Kennungen; `plan_von` {Los-Kennung: Plan-Kennung} (ein
+    frueherer Durchgang traegt eine eigene). Die FRACHT gehoert zum
+    gekauften Teil - nur Kauf-Lose tragen einen Kaufort. Rein."""
+    plaene = {str(p) for p in (plaene or ())}
+    plan_von = plan_von or {}
+    aus = []
+    for e in events or []:
+        bau_m = bau_k = 0
+        for key, m, k in e.get("bau_teile") or ():
+            if str(plan_von.get(str(key), key)) in plaene:
+                bau_m += m
+                bau_k += k
+        menge, kosten, fracht = bau_m, float(bau_k), 0.0
+        if handel:
+            gebaut = int(e.get("bau_qty") or 0)
+            menge += e["qty"] - gebaut
+            kosten += e["buy"] * e["qty"] - sum(
+                k for _key, _m, k in e.get("bau_teile") or ())
+            fracht = float(e.get("fracht") or 0.0)
+        if menge <= 0:
+            continue
+        if menge == e["qty"]:
+            aus.append(e)               # ganz gewaehlt: Zahl fuer Zahl dasselbe
+            continue
+        sell = e["sell"]
+        n = dict(e, qty=menge, buy=kosten / menge, revenue=sell * menge,
+                 gross=sell * menge - kosten, fracht=fracht,
+                 net=sell * (1 - gebuehr) * menge - kosten - fracht)
+        n.pop("bau_qty", None)
+        n.pop("bau_kosten", None)
+        if bau_m:
+            n["bau_qty"] = bau_m
+            n["bau_kosten"] = float(bau_k)
+        aus.append(n)
+    return aus
 
 
 def fremde_hub_lose(lots_rest, hub_orte, eigen) -> dict:
@@ -1093,11 +1167,21 @@ def realized_summary(events, days: int = 0):
         a["cost"] += e["buy"] * e["qty"]
         if e.get("bau_qty"):           # emm1269: davon aus Bauplaenen
             a["bau_qty"] = a.get("bau_qty", 0) + e["bau_qty"]
+            a["bau_kosten"] = (a.get("bau_kosten", 0.0)
+                               + float(e.get("bau_kosten") or 0.0))
     rows = sorted(by_type.values(), key=lambda x: x["net"], reverse=True)
     for r in rows:
         # Marge auf Einkauf + Fracht (dieselbe Basis wie in der Verkaufsliste)
         _b = r["cost"] + r["fracht"]
         r["margin"] = (r["net"] / _b * 100) if _b else 0.0
+        # (emm1479) JE STUECK: Einkauf der gekauften, Baukosten der gebauten
+        # Stueck und der erzielte Verkaufspreis - None, was es nicht gibt.
+        _bq = int(r.get("bau_qty") or 0)
+        _bk = float(r.get("bau_kosten") or 0.0)
+        r["vk"] = (r["revenue"] / r["qty"]) if r["qty"] else None
+        r["ek"] = ((r["cost"] - _bk) / (r["qty"] - _bq)
+                   if r["qty"] > _bq else None)
+        r["bau"] = (_bk / _bq) if (_bq and _bk > 0) else None
     totals = {"net": tot_net, "gross": tot_gross, "revenue": tot_rev,
               "qty": tot_qty, "trades": len(events), "fracht": tot_fr}
     return totals, rows
@@ -1232,12 +1316,13 @@ def ohne_items(holdings: dict, type_ids) -> dict:
             if tid not in type_ids}
 
 
-def holdings_from_assets(assets: dict, transactions, paar=None) -> dict:
+def holdings_from_assets(assets: dict, transactions, paar=None,
+                         lose_orte=None) -> dict:
     """Real inventory (from the assets endpoint) priced with the FIFO cost basis
     derived from transactions. assets = {type_id: quantity}.
     Items you hold but never bought on the market show avg_buy = 0 (unknown).
     `paar` wird an aggregate_holdings durchgereicht (emm410)."""
-    lots = aggregate_holdings(transactions, paar=paar)
+    lots = aggregate_holdings(transactions, paar=paar, lose_orte=lose_orte)
     holdings = {}
     for tid, qty in assets.items():
         if qty <= 0:

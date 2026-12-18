@@ -28,7 +28,8 @@ from .mw_basis import (tippen_ohne_stern, KEIN_DECRYPTOR, IskGroupedSpin, IskKom
 from .mw_bauplan_fenster import BauplanFenster
 from .mw_bauplan_tabs import BauplanTabs
 from .mw_helpers import (MainWindowHelpers, plan_fortschritt_runs,
-                         sell_preis_ziel_modus, bp_besitzer_passt,
+                         sh_zeile_kosten,
+                         sell_preis_ziel_modus, bp_besitzer_passt, plaene_bau_items,
                          corp_bp_ort, corp_bp_hinweis, einkauf_posten,
                          knopf_passend, Leihsicht,
                          sell_order_merken)
@@ -865,6 +866,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _GeomTimer.singleShot(0, self._filter_wiederherstellen)
         _GeomTimer.singleShot(0, self._sortierung_wiederherstellen)
         self._workers = []
+        # (emm1494) `_run` DARF NUR IM HAUPTFADEN ARBEITEN - s. dort. Hier
+        # wird gemerkt, welcher Faden das ist, und das Signal verdrahtet,
+        # ueber das ein Hintergrund-Faden Arbeit hierher zurueckgibt.
+        import threading as _th1494
+        self._haupt_ident = _th1494.get_ident()
+        self._haupt_ruf.connect(self._haupt_ausfuehren)
         # SPEICHERBEREINIGUNG NUR IM HAUPTFADEN (emm1084) - s. `gc_wache`:
         # die automatische lief auch in Hintergrund-Faeden an und raeumte
         # dort Qt-Objekte ab (gemessen: 2 von 60 Prueflaeufen stuerzten ab,
@@ -993,6 +1000,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._build_shell()
         _lzm("MainWindow: shell")
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        import time as _t1428
+        self._pf_frisch_ts = _t1428.time()      # emm1428: beim Start laedt MoMa ohnehin
 
         self.statusBar().showMessage(t("Ready."))
 
@@ -1056,6 +1065,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _scan_lay.setContentsMargins(0, 0, 0, 0)
         tb.addWidget(_scan_platz)
         # global hub selector, shared by every tab (one active hub)
+        # "?" LINKS NEBEN DEM HUB (emm1493, Nutzer 18.12.2026: "mache auch
+        # links neben Global Hub ein '?' symbol und erklaere den global hub
+        # was er macht, wann er greifft, wie man neue hubs hinzufuegt und
+        # wieder loescht. erkaere das Ganz Moma auf diesen gewaehlten Hub
+        # greifft"). Tour `help:hub`.
+        self.g_hub_hilfe_btn = self._hilfe_knopf("hub")
+        self.g_hub_hilfe_btn.setToolTip(t(
+            "Explains the hub: what it controls and how to add or remove one."))
+        tb.addWidget(self.g_hub_hilfe_btn)
         _hublbl = QLabel("  " + t("Hub: ")); _hublbl.setStyleSheet(f"color:{theme.MUTED};")
         tb.addWidget(_hublbl)
         self.g_hub = QComboBox()
@@ -1091,7 +1109,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # keinen Weg - einmal gemerkt, stand eine Struktur fuer immer drin.
         self.g_hub.setContextMenuPolicy(Qt.CustomContextMenu)
         self.g_hub.customContextMenuRequested.connect(self._hub_kontextmenue)
-        self.g_hub.setToolTip(t("Right-click a structure here to remove it from the list."))
+        # (emm1428) BEIDE Saetze: vorher ueberschrieb dieser Tooltip die
+        # Erklaerung von oben (Hub gilt fuer alle Reiter, neu scannen).
+        self.g_hub.setToolTip(
+            self.g_hub.toolTip() + "\n"
+            + t("Right-click a structure here to remove it from the list."))
         self._reload_hub_structures()
         _lzm("MainWindow: hub structures")
         self.g_scan_btn = QPushButton(t("Market scan"))
@@ -1261,10 +1283,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.update_btn.setIcon(icons.icon("refresh"))
         self.update_btn.setCursor(Qt.PointingHandCursor)
         self.update_btn.setToolTip(t(
-            "Checks whether EVE had an update (server version + "
-              "blueprint data). If it changed: load blueprints "
-              "again.\nDoes NOT check the program – use the button next "
-              "to it."))
+            "Checks whether EVE had an update (server version + blueprint data). If it changed: press \u201eLoad recipes\u201c again.\nDoes NOT check the program \u2013 use the button next to it."))
         self.update_btn.clicked.connect(self._check_for_updates)
         # PROGRAMM-VERSION DANEBEN (Nutzer-Wunsch Sitzung 11: "den Button
         # 'Auf neue Programm-Version pruefen' haette ich gerne oben rechts
@@ -1421,6 +1440,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         QTimer.singleShot(12000, lambda: self.check_programm_update(still=True))
         # "LOAD RECIPES" BLINKT EINMAL (emm1069) - s. `_sde_skill_hinweis`.
         QTimer.singleShot(3000, lambda: self._sde_skill_hinweis())
+        # (emm1448) ITEM-NAMEN EINMAL AM TAG AUFFRISCHEN - still, im
+        # Hintergrund (s. `_namen_taeglich_auffrischen`).
+        QTimer.singleShot(20000, lambda: self._namen_taeglich_auffrischen())
         if not self.settings.get("client_id"):
             QTimer.singleShot(250, self.open_setup)
         elif store.list_characters():
@@ -1819,9 +1841,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _b.setText(t("For build planning the tool needs EVE's recipe data "
                          "(about 140 MB, once)."))
             _b.setInformativeText(t(
-                "Without it the Industry tab stays empty. You can load it "
-                "later at any time with the \u201eEVE data\u201c button at the "
-                "top right."))
+                "Without it the Industry tab stays empty. You can load it later at any time with the \u201eLoad recipes\u201c button at the top."))
             _ja = _b.addButton(t("Load now"), QMessageBox.AcceptRole)
             _b.addButton(t("Later"), QMessageBox.RejectRole)
             _b.exec()
@@ -2019,10 +2039,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _bl.addWidget(_blogo)
         sv.addWidget(_brandbox)
         sub = QLabel(t("Tools")); sub.setObjectName("NavSection")
-        # KEIN "?" IN DER LEISTE (emm1367, Nutzer 11.12.2026: "auf der
-        # left side bar selbst will ich kein ? symbol kein tooltipp ist zu
-        # aufdringlich") - die Seiten dahinter haben ihr eigenes.
-        sv.addWidget(sub)
+        # WIEDER EIN "?" IN DER LEISTE (emm1489, Nutzer 18.12.2026 am Bild
+        # der rechten Leiste: "hier auch ein '?' Symbol dass alle Tabs in
+        # der rechten Sidebar kurz erklaert. Dasselbe fuer die linke
+        # sidebar."). Er DREHT damit seinen eigenen Entscheid vom 11.12.2026
+        # um (emm1367: "auf der left side bar selbst will ich kein ?
+        # symbol kein tooltipp ist zu aufdringlich"). Tooltips an den
+        # Eintraegen selbst gibt es weiter nicht.
+        _sub_row = QHBoxLayout(); _sub_row.setContentsMargins(0, 0, 0, 0)
+        _sub_row.addWidget(sub)
+        _sub_row.addStretch()
+        self.nav_hilfe_btn = self._hilfe_knopf("sidebar")
+        self.nav_hilfe_btn.setToolTip(
+            t("Explains every entry of this bar in one sentence."))
+        _sub_row.addWidget(self.nav_hilfe_btn)
+        sv.addLayout(_sub_row)
         for k in self._common_keys:
             b = QPushButton("  " + labels[k])
             b.setIcon(icons.icon(self._NAV_ICONS.get(k, "menu")))
@@ -2501,6 +2532,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         Nein sagt, bekommt den Hinweis auf den Knopf und seine Ruhe."""
         if self.settings.get("tutorial_gefragt"):
             return
+        # (emm1428) NICHT UEBER EIN ANDERES FENSTER: laeuft die Einrichtung
+        # oder steht ein Dialog offen, kommt die Frage spaeter (bzw. beim
+        # naechsten Start) - dieselben zwei Wachen wie bei der Rezeptfrage.
+        if getattr(self, "_einrichtung_laeuft", False):
+            return
+        if self._warte_auf_freie_buehne("_tutorial_erstfrage"):
+            return
         self.settings["tutorial_gefragt"] = True
         config.save_settings_async(self.settings)
         _box = QMessageBox(self)
@@ -2936,6 +2974,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         root.setContentsMargins(14, 8, 14, 8)
         root.setSpacing(7)
 
+        # (emm1477) WOHER KOMMT DIE WARE? - dieselbe Zeile wie "Shopping for".
+        # Startet immer mit allem; nicht gemerkt, sonst fehlt nach dem
+        # Neustart etwas, ohne dass man weiss warum.
+        self._pf_wahl = {"all": True}
+        _lr1477, self.pf_listen_btn, self.pf_hilfe_btn = self._listen_zeile(
+            t("Items from:"),
+            t("Which items the table lists: trade items (everything that does "
+              "not come from a build plan) and/or the items your build plans "
+              "built. The key figures always count everything."),
+            lambda: self._pf_listen_menue(), "portfolio")
+        self.pf_listen_btn.setText(
+            self._listen_knopf_text([self._pf_listen_texte()[0]]))
+        _lr1477.addStretch(1)
+        root.addLayout(_lr1477)
+
         head = QHBoxLayout()
         self.pf_search = QLineEdit()
         _such_feld(self.pf_search)
@@ -2947,7 +3000,6 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Nutzer: "Charakterauswahl, Aktualisieren, Spalten nach links
         # anheften" - der Stretch wandert ans Zeilenende, alles rueckt
         # zusammen an den linken Rand (dorthin schaut das Auge zuerst).
-        head.addWidget(QLabel(t("Character:")))
         self.pf_char = QComboBox()
         self.pf_char.currentIndexChanged.connect(self._render_portfolio)
         # DIE BEHAELTER-LISTE MUSS MITGEHEN (Nutzer, 15.09.2026). Ohne das
@@ -2956,9 +3008,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Sorte halbe Aenderung, die wie ein Fehler aussieht.
         self.pf_char.currentIndexChanged.connect(self._container_neu_zeichnen)
         head.addWidget(self.pf_char)
+        self.pf_char.hide()      # emm1428: gewaehlt wird nur noch oben
         self.refresh_btn = QPushButton(t("Refresh"))
         self.refresh_btn.setIcon(icons.icon("refresh"))
         self.refresh_btn.clicked.connect(self.refresh_all)
+        # (emm1428) der Knopf hatte keinen Tooltip - neben "Refresh" oben
+        # und in Transactions wusste man nicht, was dieser holt.
+        self.refresh_btn.setToolTip(t(
+            "Loads wallet, assets, open orders and live prices of your characters from EVE again. MoMa does this by itself when you open the Portfolio and the data is older than 30 minutes."))
         pf_orders_btn = QPushButton(t("Load sell-order prices"))
         pf_orders_btn.setIcon(icons.icon("copy"))
         pf_orders_btn.setToolTip(
@@ -2978,9 +3035,35 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # eine Routine-Aktion. Jetzt normaler Knopf; das Symbol traegt die
         # Erkennbarkeit.
         head.addWidget(self.refresh_btn)
-        # (emm1366) "?" - Rundgang durch diese Seite.
-        self.pf_hilfe_btn = self._hilfe_knopf("portfolio")
-        head.addWidget(self.pf_hilfe_btn)
+        # (emm1373) NUR, WAS AM GEWAEHLTEN HUB LIEGT (Nutzer 12.12.2026:
+        # "wenn RD- im dropdown gewaehlt ist, soll nur ... gezeigt werden
+        # was in RD- ist"). Vorgabe AUS: sonst waere das Portfolio fuer
+        # jeden leer, dessen Ware nicht am gescannten Hub liegt. Der Hub
+        # ist der aus dem Dropdown oben (`g_hub`), derselbe wie in der
+        # Sell list.
+        # (eigener Name: `QCheckBox` wird weiter unten in dieser Funktion
+        # lokal importiert - Lint Muster A hat die Vorwaerts-Referenz
+        # sofort gemeldet.)
+        from PySide6.QtWidgets import QCheckBox as _CB1373
+        self.pf_nur_hub = _CB1373(t("Only at hub"))
+        self.pf_nur_hub.setIcon(icons.icon("map"))
+        self.pf_nur_hub.setChecked(bool(self.settings.get("pf_nur_hub", False)))
+        self.pf_nur_hub.setToolTip(t("On: only what is at the hub chosen at the top \u2013 in your hangar there or in your sell orders there. Off: every place, one row per place. The key figures above always count everything."))
+        self.pf_nur_hub.toggled.connect(lambda an: self._pf_nur_hub_setzen(an))
+        head.addWidget(self.pf_nur_hub)
+        # (emm1393) WAS IN EIGENEN SELL-ORDERS STEHT, EIN-/AUSBLENDEN (Nutzer
+        # 13.12.2026: "was ebenfalls verwirrend ist, neu ist ja dass man
+        # immer Items sieht im Portfolio die im Markt sind, wir fuegen eine
+        # Box hinzu zum anhaken 'show Items in Market' zum switchen ob man
+        # sie im Portfolio sehen will oder nicht"). Vorgabe AN = wie bisher.
+        self.pf_markt_zeigen = _CB1373(t("Show items in market"))
+        self.pf_markt_zeigen.setIcon(icons.icon("coins"))
+        self.pf_markt_zeigen.setChecked(
+            bool(self.settings.get("pf_markt_zeigen", True)))
+        self.pf_markt_zeigen.setToolTip(t("On: items standing in your own sell orders are listed too. Off: only what is in your hangar. The key figures above always count everything."))
+        self.pf_markt_zeigen.toggled.connect(
+            lambda an: self._pf_markt_zeigen_setzen(an))
+        head.addWidget(self.pf_markt_zeigen)
         # NUTZER (Sitzung 8): "Werkzeuge und das darin befindliche
         # 'Verkaufsorder-Preise laden' raus - brauchen wir nie." Der Knopf
         # bleibt UNSICHTBAR am Leben (er fuellt die Spalte "In Sell-Order
@@ -3005,14 +3088,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # (emm1332) + Spalte 13 "Source": gebaut / gebaut + gekauft, zum
         # Sortieren (Nutzer 10.12.2026: "ich haette aber gerne eine
         # Sortiereungsmoeglichkeit fuer gebautes").
-        _PF_STD = {1, 2, 6, 7, 8, 12, 13}  # Menge, \u00d8-Kauf, Marge, Status, Orders, Ort, Herkunft
-        _PF_SPALTEN = [
-            (1, t("Quantity")), (2, t("\u00d8 purchase")), (3, t("Oldest purchase")),
-            (4, t("Sell @ hub")), (5, t("Net/unit")), (6, t("Margin %")),
-            (7, t("Status")), (8, t("Orders")), (9, t("Optimal sale")),
-            (10, t("\u00d8 purchase +fees")), (11, t("In sell order at")),
-            (12, t("Location")),                                  # emm1290
-            (13, t("Source"))]                                    # emm1332
+        # (emm1474) + 14 "Build" und 15 "Sell price".
+        _PF_STD = {1, 2, 6, 7, 8, 12, 13, 14, 15}  # Menge, \u00d8-Kauf, Marge, Status, Orders, Ort, Herkunft
+        # EIN NAME JE SPALTE (emm1492, Nutzer-Bild 18.12.2026 mit offenem
+        # "Columns"-Menue): das Menue nannte fuenf Spalten anders als der
+        # Tabellenkopf ("Quantity" / "Qty", "\u00d8 purchase" / "\u00d8 buy",
+        # "Oldest purchase" / "Oldest buy", "Optimal sale" / "Best sale",
+        # "\u00d8 purchase +fees" / "\u00d8 buy +fees"). Jetzt traegt das Menue
+        # den Text des Kopfes selbst - es gibt keine zweite Namensliste mehr.
+        _PF_SPALTEN = list(range(1, 16))
         self._pf_col_acts = {}
         # NUTZER: "Investiert (gehalten)" und "Item-Wert (netto)" sollen
         # auch ins Spalten-Dropdown und standardmaessig AUSGEBLENDET sein.
@@ -3077,12 +3161,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         root.addWidget(self.pf_src_warn)
 
         # (emm1290) Spalte 12 "Location": WO das Item liegt.
-        self.pf_table = QTableWidget(0, 14)
+        self.pf_table = QTableWidget(0, 16)
         self.pf_table.setHorizontalHeaderLabels(
             [t("Item"), t("Qty"), t("\u00d8 buy"), t("Oldest buy"),
              t("Sell @ hub"), t("Net/unit"), t("Margin %"), t("Status"),
              t("Orders"), t("Best sale"), t("\u00d8 buy +fees"),
-             t("In sell order at"), t("Location"), t("Source")])
+             t("In sell order at"), t("Location"), t("Source"),
+             t("Build"), t("Sell price")])
         self.pf_table.horizontalHeaderItem(13).setToolTip(t(
             "Built = the price is the build cost of your build plan(s). "
             "\u201e12 built + 6 bought\u201c = that many units count at the "
@@ -3094,7 +3179,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             "the others \u2013 the tooltip of the cell lists them all."))
         hdr = self.pf_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col in range(1, 14):
+        for col in range(1, 16):
             # Interactive (not ResizeToContents): ResizeToContents re-measures the
             # whole column on every setItem → O(n²) and a 60s freeze. We size the
             # columns once after each render instead.
@@ -3105,6 +3190,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # nummer wandert. Wer die Spalten selbst umstellt, behaelt seine
         # Ordnung (gemerkter Kopf-Zustand).
         hdr.moveSection(hdr.visualIndex(13), hdr.visualIndex(2) + 1)
+        # (emm1474) "Build" zwischen \u00d8-Kauf und "Source", "Sell price"
+        # gleich vor der Marge, die aus ihm gerechnet ist.
+        hdr.moveSection(hdr.visualIndex(14), hdr.visualIndex(2) + 1)
+        hdr.moveSection(hdr.visualIndex(15), hdr.visualIndex(6))
         self.pf_table.verticalHeader().setVisible(False)
         self.pf_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.pf_table.setShowGrid(False)
@@ -3118,7 +3207,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.pf_table.sortByColumn(7, Qt.DescendingOrder)
         kopier_menue(self.pf_table, self._pf_menu)
         # Spalte 0 (Item) ist nie abwaehlbar - ohne Namen ist die Zeile wertlos.
-        for _ci, _cname in _PF_SPALTEN:
+        for _ci in _PF_SPALTEN:
+            _cname = self.pf_table.horizontalHeaderItem(_ci).text()
             _act = _pf_cols_menu.addAction(_cname)
             _act.setCheckable(True)
             _act.setChecked(_ci in _PF_STD)
@@ -3153,7 +3243,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             1: "Quantity held (real inventory, if enabled).",
             2: "Average purchase price of the units you currently hold (FIFO).",
             3: "Date of the oldest purchase still held.",
-            4: "Current Jita sell price.",
+            4: "Current sell price at the hub chosen at the top.",
             5: "Net proceeds per unit after tax + broker.",
             6: "Margin against your purchase price.",
             # VIER ZUSTAENDE (emm913): "ohne Einkaufspreis" steht nicht
@@ -3173,15 +3263,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                "Load sell-order prices\u201c above) - green = you sell at a profit "
                "above your \u00d8 purchase, red = at a loss or at best break-even. "
                "\u201e\u2014\u201c = no open sell order detected (or not loaded yet).",
+            14: "Build cost per unit from your build plan(s) \u2013 for items you "
+                "built yourself. Bought items have their price under \u201e\u00d8 buy\u201c.",
+            15: "The price the margin next to it is calculated with: the price of "
+                "your own sell order, otherwise the cheapest sell order at the hub.",
         })
         # RECHTS NEBEN DER LISTE (emm937, Nutzer 14.11.2026: "Rechts im
         # Portfolio ist relativ viel Platz ... eine Karte einfuegen die
         # Items anzeigt, die drohen auszulaufen").
-        _pf_zeile937 = QHBoxLayout()
-        _pf_zeile937.setSpacing(8)
-        _pf_zeile937.addWidget(self.pf_table, 3)
-        _pf_zeile937.addWidget(self._pf_ablauf_karte(), 2)
-        root.addLayout(_pf_zeile937, 2)
+        # (emm1391, 13.12.2026) DIE KARTE WOHNT JETZT IN "ORDER UPDATE"
+        # (Discord, Spaceballs 2: "it takes all the place that portfolio
+        # needs ... cant change sizes ... Consider moving 'orders running
+        # out' to 'Order update'"; Nutzer: "orders running out nach order
+        # updates ja, aber dennoch so dass man die karte ziehen kann und
+        # breite veraendern"). Das Portfolio hat seine ganze Breite zurueck.
+        root.addWidget(self.pf_table, 2)
 
         # ---- container panel (collapsible + ignore) ----
         self.cont_box = QFrame(); self.cont_box.setObjectName("Card")
@@ -3207,15 +3303,28 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         from PySide6.QtWidgets import QTreeWidget
         self.cont_tree = QTreeWidget()
         kopier_menue(self.cont_tree)          # Rechtsklick -> Copy
-        self.cont_tree.setColumnCount(3)
+        # (emm1392) SPALTE "LOCATION" (Discord, Spaceballs 2: "I see there
+        # like 30 container but no info on which station those are";
+        # Nutzer 13.12.2026: "Container karte machen wir auch mal"). HINTEN
+        # angehaengt, damit Menge und Wert ihre Spalten behalten.
+        self.cont_tree.setColumnCount(4)
         self.cont_tree.setHeaderLabels(
-            [t("Trade / container"), t("Qty"), t("Hub value")])
+            [t("Trade / container"), t("Qty"), t("Hub value"), t("Location")])
         self.cont_tree.setRootIsDecorated(True)
         self.cont_tree.header().setStretchLastSection(False)
         from PySide6.QtWidgets import QHeaderView as _HV
         self.cont_tree.header().setSectionResizeMode(0, _HV.Stretch)
         self.cont_tree.header().setSectionResizeMode(1, _HV.ResizeToContents)
         self.cont_tree.header().setSectionResizeMode(2, _HV.ResizeToContents)
+        self.cont_tree.header().setSectionResizeMode(3, _HV.ResizeToContents)
+        # (emm1396) SPALTEN VERSCHIEBBAR (Nutzer 13.12.2026, Bild der Karte
+        # mit der neuen Spalte: "containers bitte so machen das man die
+        # Columns verschieben kann dahin wo man moechte") - auch die erste;
+        # die Reihenfolge merkt `_spalten_merken` wie bei jeder Tabelle.
+        self.cont_tree.header().setSectionsMovable(True)
+        self.cont_tree.header().setFirstSectionMovable(True)
+        # (emm1398) ... und bleiben es nach dem Wiederherstellen eines alten
+        # Kopf-Zustands: `_spalten_verschiebbar_setzen`.
         self.cont_tree.itemChanged.connect(self._container_toggled)
         cbl.addWidget(self.cont_tree)
         root.addWidget(self.cont_box, 1)
@@ -3228,7 +3337,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Abruf laeuft noch) blieb sie LEER, ohne Zeilen und ohne den Satz
         # "keine Order laeuft aus", obwohl 6 Orders in der Datenbank
         # standen. Die Daten liegen lokal, sie brauchen keinen Abruf.
-        QTimer.singleShot(0, lambda: self._pf_ablauf_fuellen())
+        # (emm1391) Der Anstoss steht jetzt dort, wo die Karte gebaut wird:
+        # in `_build_orders_tab`.
 
     def _container_neu_zeichnen(self):
         """Die Behaelter-Liste neu zeichnen - aber nur, wenn es sie gibt.
@@ -3274,6 +3384,28 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             out.extend(st.get("containers", []) or [])
         return out
 
+    def _container_orte(self):
+        """Wo jeder Behaelter steht (emm1392) -> ({item_id: ort_id},
+        {ort_id: [char_id]}). Quelle ist der Bestand je Ort (`je_ort`,
+        emm1277); ein Abruf ohne Orte liefert fuer seine Behaelter nichts."""
+        orte, chars = {}, {}
+        for _cid, st in (getattr(self, "_assets_struct", {}) or {}).items():
+            _jo = st.get("je_ort") if isinstance(st, dict) else None
+            if not isinstance(_jo, dict):
+                continue
+            for _ort, _teil in _jo.items():
+                try:
+                    _o = int(_ort)
+                except (TypeError, ValueError):
+                    continue
+                for c in ((_teil or {}).get("containers") or []):
+                    if c.get("item_id") is None:
+                        continue
+                    orte[c["item_id"]] = _o
+                    if _cid not in chars.setdefault(_o, []):
+                        chars[_o].append(_cid)
+        return orte, chars
+
     def _render_containers(self):
         tree = self.cont_tree
         tree.blockSignals(True)
@@ -3281,6 +3413,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         from PySide6.QtWidgets import QTreeWidgetItem
         ignored = store.ignored_containers()
         containers = self._sichtbare_container()
+        # (emm1392) Station je Behaelter; unbekannte Namen holt derselbe
+        # Hintergrund-Abruf wie im Portfolio, danach zeichnet er neu.
+        _orte1392, _chars1392 = self._container_orte()
+        _on1392 = self._ort_namen()
+        try:
+            self._ort_namen_nachladen(
+                {_o: _c for _o, _c in _chars1392.items()
+                 if _o in set(_orte1392.get(_k["item_id"]) for _k in containers)})
+        except Exception as _e1392:
+            self._log_exception("Containers: location names", str(_e1392))
         self.cont_box.setVisible(bool(containers))
         names = store.cached_names(
             [t for c in containers for t in c["contents"]] +
@@ -3290,7 +3432,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             value = sum((self._prices.get(t, {}).get("sell_min", 0) or 0) * q
                         for t, q in c["contents"].items())
             label = c["name"] or names.get(c["type_id"], f"Container #{c['item_id']}")
-            top = QTreeWidgetItem([label, f"{total_qty:,}".replace(",", "'"), isk(value)])
+            _ort1392 = _orte1392.get(c["item_id"])
+            top = QTreeWidgetItem([label, f"{total_qty:,}".replace(",", "'"), isk(value),
+                                   (_on1392.get(_ort1392) or "\u2014")
+                                   if _ort1392 is not None else "\u2014"])
+            top.setData(3, Qt.UserRole, _ort1392)
             top.setData(0, Qt.UserRole, c["item_id"])
             top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
             top.setCheckState(0, Qt.Unchecked if c["item_id"] in ignored else Qt.Checked)
@@ -3608,7 +3754,28 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 return True      # unbekannt -> nicht bevormunden
         # AUCH EINE ZUSAETZLICHE NPC-STATION IST EIN HUB (emm952) - sonst
         # verloere das Portfolio nach ihrem Scan jede Verkaufs-Empfehlung.
-        return any(lbl == _l for _k, _l, _r, _s in hubs.npc_hubs())
+        if any(lbl == _l for _k, _l, _r, _s in hubs.npc_hubs()):
+            return True
+        # DIE OBEN GEWAEHLTE STRUKTUR IST AUCH EIN HUB (emm1424, Nutzer am
+        # Bild 13.12.2026, Hub "RD-G2R - RD-Set-Jump", Retribution 20,4 % bei
+        # Ziel 13 % auf "Hold": "ich habe auf RD- eine Retribution die ich
+        # zu gewinn verkaufen koennte auf RD- aber es wird nicht in die Sell
+        # Liste gerutscht?"). GEMESSEN: `scan_meta.hub_label` war genau diese
+        # Struktur - die Sperre aus Sitzung 9 gab dort NIE eine Empfehlung.
+        # Sie schuetzt weiter vor dem, wofuer sie gebaut ist: Preise von
+        # einem ANDEREN Ort als dem gewaehlten Hub (ein Struktur-Scan, der
+        # den Snapshot ueberschrieben hat, waehrend oben ein anderer Hub
+        # steht). Stammen die Preise von der Struktur, die oben gewaehlt
+        # ist, verkauft er dort - dann ist die Marge die dieses Markts.
+        # (Die Rotprobe meldete eine Zusatzfrage "ist oben ueberhaupt eine
+        # Struktur gewaehlt?" BLIND - sie war ueberfluessig: ein NPC-Hub ist
+        # oben schon durch, und ein Struktur-Label gleicht keinem NPC-Namen.)
+        try:
+            _l1424 = str(lbl or "").strip()
+            return bool(_l1424) and _l1424 == str(
+                self._active_hub_label() or "").strip()
+        except Exception:
+            return False
 
     def _bestand_am_hub(self):
         """{type_id: Stueck}, die AM GEWAEHLTEN HUB liegen - fuer die
@@ -3682,6 +3849,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         auf Nutzer-Ansage (Sitzung 9: "wenn Ziel-Marge erreicht ist, will
         ich als VERKAUFEN markiert") aus der ENTSCHEIDUNG gestrichen - es
         lebt nur noch als Hinweis im Status-Tooltip weiter."""
+        # (emm1426) gekauft UND gebaut an zwei Orten: es zaehlt der Preis
+        # der Stueck, die AM HUB liegen - nicht der gemeinsame Schnitt.
+        h = self._pf_am_hub_bepreist(h)
         has_cost = (h.avg_buy or 0) > 0
         target = float(self.settings.get("target_margin", 0) or 0)
         # MIT FRACHT (29.09.2026): liegt Fracht auf dem Stapel, zaehlt die
@@ -3699,6 +3869,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Auswahl-Dropdowns"). Der Bestand ist charakterweise gefiltert,
         # die Order-Auskunft war es nicht - siehe `_hat_order`.
         in_market = self._hat_order("sell", h.type_id)
+        # MIT INVENTAR IST DIE ZEILE DER HANGAR-BESTAND (emm1422, Nutzer am
+        # Bild 13.12.2026: Retribution 20,3 % und Kitsune 34,3 % standen auf
+        # "Hold" - "die Items haben Margin ueber 13% erreicht warum fallen
+        # sie nicht in den Status Sell?"; auf die Rueckfrage: "finde eine gut
+        # Loesung"). Stueck in einer Sell-Order gehoeren bei EVE NICHT zum
+        # Inventar (emm1291) - was die Zeile zaehlt, steht also noch nicht
+        # im Markt, auch wenn fuer dasselbe Item schon eine Order laeuft
+        # (1 Retribution im Hangar neben 75 im Markt). "Schon gelistet"
+        # sperrt deshalb nur noch OHNE Inventar-Import, wo der Bestand aus
+        # den Transaktionen kommt und die Stueck am Markt enthaelt.
+        # FOLGE: ein eben erst eingestelltes Stueck kann bis zu einer Stunde
+        # weiter als verkaufsbereit gelten (EVE meldet den Hangar mit Verzug).
+        if in_market and (self.settings.get("use_assets", False)
+                          and getattr(self, "_assets_ok", False)):
+            in_market = False
         # Fremde Preisquelle (Struktur-Scan) -> keine Empfehlung, s.o.
         # quelle_ok (emm873): durchgereicht, wenn der Aufrufer die
         # Preisquelle fuer diesen Durchgang schon geprueft hat.
@@ -3718,7 +3903,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
     # Zeilenhoehe / Zellenrand der Karte "Orders running out" (emm975,
     # gemessen): Knopf 24 px + 12 px Zellenrand + Luft.
-    PF_ABLAUF_ZEILE = 40
+    # (emm1399) 44 wie die Zeilen von "Buy orders" / "Sell orders" (vorher
+    # 40 mit auf 24 px gestutzten Knoepfen).
+    PF_ABLAUF_ZEILE = 44
     PF_ABLAUF_RAND = 14
 
     def _pf_ablauf_karte(self):
@@ -3771,6 +3958,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.pf_ablauf_pruefen.clicked.connect(
             lambda _c=False: self._pf_ablauf_pruefen_alle())
         kopf.addWidget(self.pf_ablauf_pruefen)
+        # (emm1399, Nutzer 13.12.2026: "ist Orders running out oben mit Work
+        # Through mode verknuepft? Lass bitte jetzt alle 3 Tabs gleich
+        # funktionieren und aussehen") DER REITER WIRD VON DER LEISTE OBEN
+        # GESTEUERT wie die beiden anderen: "Check orders" prueft
+        # (`_ord_pruefen_klick`), "Work-through mode" -> "Next" geht durch
+        # (`_ord_step_next`). Die eigenen Knoepfe bleiben unsichtbar am
+        # Leben (ihre Wege und Pruefungen gelten weiter).
+        self.pf_ablauf_pruefen.setVisible(False)
         # "NEXT" (emm976, Nutzer "1 ja"): geht nacheinander die Orders durch,
         # die sich noch lohnen - Markt oeffnen, Preis kopieren, weiter.
         self.pf_ablauf_next = _btn_icon(QPushButton(t("Next")), "play")
@@ -3780,6 +3975,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             "price. Orders marked red are skipped."))
         self.pf_ablauf_next.clicked.connect(lambda _c=False: self._pf_ablauf_next())
         kopf.addWidget(self.pf_ablauf_next)
+        self.pf_ablauf_next.setVisible(False)             # emm1399
         # NICHT LOHNENDE AUSBLENDEN (emm979, Nutzer 22.11.2026 "1 ja"): die
         # Liste zeigt dann nur, was man noch anfassen will. Gemerkt.
         self.pf_ablauf_nur_ok = QCheckBox(t("Hide not worth it"))
@@ -3798,13 +3994,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # sind dadurch Spalte 7.
         tbl = QTableWidget(0, 8)
         tbl.setHorizontalHeaderLabels([
-            t("Item"), t("Type"), t("Qty left"), t("Price"), t("New price"),
+            t("Item"), t("Type"), t("Qty left"), t("Your order"), t("New price"),
             t("Time left"), t("Location"), ""])
         tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         tbl.setSelectionBehavior(QTableWidget.SelectRows)
         tbl.verticalHeader().setVisible(False)
         tbl.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # (emm1397) WIE DIE ORDER-LISTEN DANEBEN: kein Gitter, grosse Icons
+        # (`_make_order_table`) - Nutzer: "ohne diese vertikalen Striche".
+        tbl.setShowGrid(False)
+        tbl.setIconSize(QSize(32, 32))
         _hh = tbl.horizontalHeader()
+        _hh.setSectionsMovable(True)                  # emm1398
         _hh.setSectionResizeMode(0, _QHV937.Stretch)
         for _c in range(1, 8):
             _hh.setSectionResizeMode(_c, _QHV937.ResizeToContents)
@@ -4000,7 +4201,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return 0
         try:
             _tage = int(self.pf_ablauf_cb.currentData() or 7)
-            _zeilen = store.auslaufende_orders(self._pf_char_cid(), _tage)
+            _zeilen = store.auslaufende_orders(self._ablauf_char_cid(), _tage)
         except Exception:
             _zeilen = []
         _je_ort = {}
@@ -4041,7 +4242,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _weiter()
         return _anz
 
-    def _pf_ablauf_anpassen(self, order_id, is_buy):
+    def _pf_ablauf_anpassen(self, order_id, is_buy, oeffnen=True):
         """Knopf "Modify" in der Karte: Markt im Spiel oeffnen und den neuen
         Preis kopieren - DERSELBE Weg wie in Order update
         (`_copy_order_price` mit seinen Rueckfragen bei Verlust, aufgezehrten
@@ -4054,7 +4255,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self._pf_ablauf_pruefen_alle()
             return False
         _r = _v["zeile"]
-        self.open_ingame_market(int(_r["tid"]), _r.get("char_id"))
+        # (emm1399) `oeffnen=False`: der Knopf "Price" der Zeile kopiert nur,
+        # wie in den Order-Listen; "Next" oeffnet UND kopiert.
+        if oeffnen:
+            self.open_ingame_market(int(_r["tid"]), _r.get("char_id"))
         _ok = self._copy_order_price(
             _v["preis"], _r.get("name") or "",
             loss=bool(_r.get("loss")), fee_wiped=bool(_r.get("fee_wiped_out")),
@@ -4081,16 +4285,26 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return t("{d} d {h} h").format(d=s // 86400, h=(s % 86400) // 3600)
         return t("{h} h {m} min").format(h=s // 3600, m=(s % 3600) // 60)
 
+    def _ablauf_char_cid(self):
+        """Der Charakter der Karte "Orders running out" (emm1391): seit dem
+        Umzug nach "Order update" der DORT gewaehlte (`ord_char`), nicht
+        mehr der des Portfolios - dieselbe Einschraenkung wie die Listen
+        links daneben."""
+        try:
+            return self.ord_char.currentData()
+        except Exception:
+            return None
+
     def _pf_ablauf_fuellen(self):
-        """Die Karte neu fuellen - fuer den im Portfolio gewaehlten
-        Charakter (dieselbe Einschraenkung wie die Liste links)."""
+        """Die Karte neu fuellen - fuer den in "Order update" gewaehlten
+        Charakter (emm1391; dieselbe Einschraenkung wie die Listen links)."""
         tbl = getattr(self, "pf_ablauf_tbl", None)
         if tbl is None:
             return
         import datetime as _dt937
         _tage = int(self.pf_ablauf_cb.currentData() or 7)
         try:
-            zeilen = store.auslaufende_orders(self._pf_char_cid(), _tage)
+            zeilen = store.auslaufende_orders(self._ablauf_char_cid(), _tage)
         except Exception:
             zeilen = []
         # NICHT LOHNENDE AUSBLENDEN (emm979): nur GEPRUEFTE mit rotem Urteil.
@@ -4129,6 +4343,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             it0.setData(Qt.UserRole, _tid)
             it0.setData(Qt.UserRole + 1, int(z["order_id"]))      # emm976: Next
             it0.setData(Qt.UserRole + 2, bool(z["is_buy"]))
+            # (emm1399) Name fett wie in den Order-Listen daneben.
+            _f1399 = it0.font(); _f1399.setBold(True); it0.setFont(_f1399)
             _ic = self._table_icon(_tid)
             if _ic:
                 it0.setIcon(_ic)
@@ -4141,7 +4357,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             it2 = NumericItem(f"{_rem:,}".replace(",", "'"), _rem)
             it2.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             tbl.setItem(r, 2, it2)
-            it3 = NumericItem(f"{isk_kurz(z['price'])} ISK", z["price"])
+            # (emm1399) der Preis GENAU wie "Your order" in den Order-Listen
+            # (vorher gekuerzt, "266.5m ISK").
+            it3 = NumericItem(isk(z["price"], suffix=False), z["price"])
             it3.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             it3.setToolTip(t("Exactly: {isk} ISK").format(
                 isk=f"{z['price']:,.2f}"))
@@ -4152,7 +4370,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 it974 = NumericItem("\u2013", None)
                 it974.setForeground(QColor(theme.MUTED))
                 it974.setToolTip(t(
-                    "Not checked yet: press \u201eCheck prices\u201c."))
+                    "Not checked yet: press \u201eCheck orders\u201c."))
             else:
                 # GENAU, nicht gekuerzt (im Bild gemessen: ein Tick unter
                 # 6.4m stand wieder als "6.4m" da - der Unterschied, um den
@@ -4204,23 +4422,26 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             tbl.setItem(r, 7, QTableWidgetItem(""))
             _zelle974 = QWidget()
             _zl974 = QHBoxLayout(_zelle974)
-            _zl974.setContentsMargins(4, 1, 4, 1)
-            _zl974.setSpacing(6)
-            _mod974 = _btn_icon(QPushButton(t("Modify")), "copy")
+            # (emm1399) DIESELBEN KNOEPFE WIE IN "BUY ORDERS" / "SELL ORDERS"
+            # (`_fill_order_table`): "Price" kopiert den neuen Preis (mit
+            # denselben Rueckfragen), "Open" oeffnet den Markt im Spiel. Der
+            # fruehere Knopf "Modify" tat beides in einem Klick - das macht
+            # jetzt "Next" im Work-through mode, wie in den anderen Listen.
+            _zl974.setContentsMargins(4, 2, 4, 2)
+            _zl974.setSpacing(10)
+            _mod974 = _btn_icon(QPushButton(t("Price")), "copy")
             _mod974.setCursor(Qt.PointingHandCursor)
-            _mod974.setToolTip(t(
-                "Opens the market in game and copies the new price \u2013 right-"
-                "click your order there, \u201emodify\u201c and paste. Warns first "
-                "when it is not worth it, like \u201eOrder update\u201c."))
+            _mod974.setToolTip(t("Copy the new price \u2013 paste it into \u201eModify order\u201c in game."))
+            _mod974.setStyleSheet(
+                f"QPushButton{{background:{theme.PANEL2}; border:1px solid {theme.AMBER}; "
+                f"color:{theme.AMBER}; border-radius:{theme.RAD}; padding:2px 6px;}}"
+                f"QPushButton:hover{{background:{theme.AMBER}; color:{theme.BG};}}")
             # IMMER KLICKBAR (emm975): ungeprueft startet der Klick die
-            # Pruefung selbst. Hoehe wie der Markt-Knopf daneben - mit den
-            # 26 px von `knopf_passend` war er unten angeschnitten
-            # (Nutzer-Bild 22.11.2026).
+            # Pruefung selbst.
             knopf_passend(_mod974)
-            _mod974.setFixedHeight(24)
             _mod974.clicked.connect(
                 lambda _c=False, _o=z["order_id"], _b=z["is_buy"]:
-                    self._pf_ablauf_anpassen(_o, _b))
+                    self._pf_ablauf_anpassen(_o, _b, oeffnen=False))
             _zl974.addWidget(_mod974)
             # "MIN PROFIT" BEI VERLUST (emm976, Nutzer "2 ja") - wie in Order
             # update (emm926): der niedrigste Preis, der noch Gewinn bringt.
@@ -4240,18 +4461,23 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     f"color:{theme.BG}; border-radius:{theme.RAD}; padding:2px 6px;}}"
                     f"QPushButton:hover{{background:{theme.PANEL2}; color:{theme.AMBER};}}")
                 knopf_passend(_min976)
-                _min976.setFixedHeight(24)
                 _min976.clicked.connect(
                     lambda _c=False, _o=z["order_id"]: self._pf_ablauf_min(_o))
                 _zl974.addWidget(_min976)
-            _kn = QPushButton()
-            _kn.setIcon(icons.icon("globe"))
-            _kn.setToolTip(t("Open market in game"))
+            _kn = QPushButton(t("Open"))
+            _kn.setIcon(icons.icon("eye"))
+            _kn.setToolTip(t("Opens the item in the in-game market."))
             _kn.setCursor(Qt.PointingHandCursor)
-            _kn.setFixedSize(30, 24)
+            _kn.setStyleSheet(
+                f"QPushButton{{background:{theme.PANEL2}; border:1px solid {theme.BORDER}; "
+                f"color:{theme.TEXT}; border-radius:{theme.RAD}; padding:2px 8px;}}"
+                f"QPushButton:hover{{border-color:{theme.CYAN}; color:{theme.CYAN};}}")
+            knopf_passend(_kn)
             _kn.clicked.connect(
-                lambda _c=False, _t=_tid: self.open_ingame_market(_t))
+                lambda _c=False, _t=_tid, _ch=z.get("character_id"):
+                    self.open_ingame_market(_t, _ch))
             _zl974.addWidget(_kn)
+            _zl974.addStretch()
             tbl.setCellWidget(r, 7, _zelle974)
             _breit975 = max(_breit975, _zelle974.sizeHint().width())
         _kopf937 = tbl.horizontalHeader()
@@ -4289,6 +4515,137 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     def _pf_load_order_prices(self):
         self.statusBar().showMessage(t("Checking open sell order prices …"))
         self._fetch_open_orders(self._render_portfolio)
+
+    @staticmethod
+    def _pf_listen_texte():
+        return (t("All items"), t("Only trade items"),
+                t("Only build plan items"), t("Trade items"))
+
+    def _pf_zeile_herkunft(self, zl, gebaut, gemischt):
+        """(Handelsware?, [Plan-Namen]) EINER Anzeige-Zeile - dieselben
+        Bedingungen wie die Spalte "Source" (emm1332/emm1426): gebaut = nur
+        die Plaene, gekauft = nur Handel, gemischt = beides. Was keinen
+        bekannten Preis hat, kommt aus keinem Bauplan - also Handel."""
+        h = zl["h"]
+        tid = h.type_id
+        if zl.get("teil"):                       # emm1478: schon getrennt
+            return zl["teil"] == "bought", ([] if zl["teil"] == "bought" else [
+                str(_x) for _x in ((getattr(self, "_pf_bau_kosten", None)
+                                    or {}).get(tid) or {}).get("plaene") or []])
+        if tid not in gebaut and tid not in gemischt:
+            return True, []
+        if (zl["qm"] > 0 and zl["qh"] <= 0
+                and self._order_exakt(self._pf_char_cid(), tid)):
+            return True, []                      # exakt zugeordneter Kauf
+        _pl = [str(_x) for _x in
+               ((getattr(self, "_pf_bau_kosten", None) or {}).get(tid)
+                or {}).get("plaene") or []]
+        _art = self._pf_am_ort_bepreist(h, zl.get("ort"))[1]
+        if tid in gebaut or _art == "built":
+            return False, _pl
+        if _art == "bought":
+            return True, []
+        return True, _pl
+
+    def _pf_gemischte_teilen(self, zeilen, gebaut, gemischt):
+        """Zeilen aus gekauften UND gebauten Stueck in zwei teilen (emm1478,
+        `portfolio_zeile_teilen`) - nur, wo die Zahlen eindeutig sind:
+          * die Zeile traegt ALLE Stueck des Items (ihre Menge = gekauft +
+            gebaut): n gekaufte zum zurueckgerechneten Einkauf, der Rest zu
+            den Baukosten;
+          * oder alle Stueck EINES Ortes, an dem gekauft wurde (emm1426), und
+            sonst ist nirgends Gekauftes uebrig.
+        Liegt das Item an mehreren Orten und MoMa weiss nicht, wo die
+        gekauften Stueck sind, bleibt die Zeile gemischt - sie steht dann
+        unter Handel UND Bauplan (lieber so als erfunden verteilt)."""
+        from .mw_helpers import portfolio_zeile_teilen, einkauf_bau_teilen
+        if not gemischt:
+            return zeilen
+        _ziel = float(self.settings.get("target_margin", 0) or 0)
+        _bau = getattr(self, "_pf_bau_kosten", None) or {}
+        _cid = self._pf_char_cid()
+        aus = []
+        for zl in zeilen:
+            h = zl["h"]
+            tid = h.type_id
+            mix = gemischt.get(tid)
+            if (not mix or tid in gebaut or not (h.avg_buy or 0) > 0
+                    or (zl["qm"] > 0 and zl["qh"] <= 0
+                        and self._order_exakt(_cid, tid))):
+                aus.append(zl)
+                continue
+            h2, art = self._pf_am_ort_bepreist(h, zl.get("ort"))
+            oe = self._pf_ort_einkauf().get(tid)
+            teile = [zl]
+            try:
+                if art == "mix":
+                    e = oe["orte"][int(zl["ort"])]
+                    rest = float(oe.get("rest_preis") or 0.0)
+                    if (not oe.get("rest_buy") and rest > 0
+                            and int(e["menge"]) == int(h.quantity)):
+                        n = int(e["n_buy"])
+                        teile = portfolio_zeile_teilen(
+                            zl, n, (e["preis"] * e["menge"]
+                                    - (e["menge"] - n) * rest) / n,
+                            rest, _ziel, h_mix=h2)
+                elif art is None and oe is None:
+                    n, m = int(mix[0]), int(mix[1])
+                    bk = float((_bau.get(tid) or {}).get("cost_unit") or 0.0)
+                    if n + m == int(h.quantity):
+                        teile = portfolio_zeile_teilen(
+                            zl, n, einkauf_bau_teilen(
+                                h.avg_buy, mix=mix, mix_preis=h.avg_buy,
+                                bau=bk)[0], bk, _ziel)
+            except Exception as _e1478:
+                self._log_exception("Portfolio: split bought and built",
+                                    str(_e1478))
+                teile = [zl]
+            aus.extend(teile)
+        return aus
+
+    def _pf_listen_filtern(self, zeilen, gebaut, gemischt):
+        """Die Auswahl "Items from" auf die Anzeige-Zeilen anwenden - und
+        zaehlen, was es gibt (`_pf_listen_zahl`, fuer das Menue)."""
+        from .mw_helpers import SH_TRADING, ord_wahl_passt
+        zahl, aus = {SH_TRADING: 0}, []
+        for zl in zeilen:
+            _handel, _pl = self._pf_zeile_herkunft(zl, gebaut, gemischt)
+            if _handel:
+                zahl[SH_TRADING] += 1
+            for _n in _pl:
+                zahl[_n] = zahl.get(_n, 0) + 1
+            if ((_handel and ord_wahl_passt(self._pf_wahl, ()))
+                    or (_pl and ord_wahl_passt(self._pf_wahl, _pl))):
+                aus.append(zl)
+        self._pf_listen_zahl = zahl
+        self.pf_listen_btn.setText(self._filter_text(
+            self._pf_wahl, self._pf_listen_eintraege(), self._pf_listen_texte()))
+        return aus
+
+    def _pf_listen_eintraege(self):
+        """"Trade items" und jeder Bauplan, von dem hier etwas steht, mit der
+        Zahl seiner Zeilen - ein gewaehlter bleibt auch mit 0 stehen."""
+        from .mw_helpers import SH_TRADING
+        zahl = dict(getattr(self, "_pf_listen_zahl", None) or {})
+        for _n in ((self._pf_wahl or {}).get("plaene") or []):
+            zahl.setdefault(_n, 0)
+        _tr = zahl.pop(SH_TRADING, 0)
+        return [{"key": SH_TRADING, "label": None, "waehlbar": True,
+                 "zahl": _tr}] + [
+            {"key": _n, "waehlbar": True, "label": "%s (%d)" % (_n, _z)}
+            for _n, _z in sorted(zahl.items(), key=lambda _x: _x[0].lower())]
+
+    def _pf_listen_setzen(self, wahl):
+        self._pf_wahl = wahl
+        self._render_portfolio()
+
+    def _pf_listen_box(self):
+        return self._filter_box(self._pf_wahl, self._pf_listen_eintraege(),
+                                self._pf_listen_texte(), self._pf_listen_setzen)
+
+    def _pf_listen_menue(self):
+        """Das Aufklapp-Menue unter dem Knopf "Items from"."""
+        self._listen_menue(self.pf_listen_btn, self._pf_listen_box())
 
     def _render_portfolio(self):
         rows = self._filtered_holdings()
@@ -4432,7 +4789,6 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _markt1293, _bauqm1293 = self._pf_mit_baukosten(self._filtered_markt())
         _bauq1293 = set(_bauq1293) | set(_bauqm1293)
         _zeilen1291, _teile1291 = bestand_mit_markt(rows, _markt1293)
-        self.pf_table.setRowCount(len(_zeilen1291))
         # (emm1290) WO LIEGT ES? - aus dem Inventar je Ort (emm1277), fuer
         # den gewaehlten Charakter oder alle. Unbekannte Ortsnamen werden
         # einmal je Sitzung im Hintergrund geholt, danach neu gezeichnet.
@@ -4446,6 +4802,39 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _cfo1290.setdefault(_o1291, []).extend(
                     _c for _c in _cs1291
                     if _c not in _cfo1290.get(_o1291, []))
+        # (emm1373) EINE ZEILE JE ORT UND ART: was im Hangar liegt und was in
+        # einer Sell-Order steht, getrennt, jeder Ort fuer sich. Mit "Only
+        # at hub" nur die Zeilen am Hub aus dem Dropdown oben. Ohne
+        # Inventar-Import bleibt es bei einer Zeile je Item.
+        from .mw_helpers import (portfolio_zeilen, markt_preise_je_ort,
+                                 hub_ort_id as _hub_ort1373)
+        _nur1373 = None
+        if _orte1290 is not None and bool(self.settings.get("pf_nur_hub", False)):
+            try:
+                _nur1373 = _hub_ort1373(self.g_hub.currentData()) or None
+            except Exception:
+                _nur1373 = None
+        _cid1373 = self._pf_char_cid()
+        if _cid1373 in (None, "all"):
+            _cid1373 = None
+        _anz1373 = portfolio_zeilen(
+            _zeilen1291, _teile1291, _orte1290, _mo1291,
+            markt_preise_je_ort(getattr(self, "_sell_menge_je_char", None),
+                                _cid1373) if _orte1290 is not None else {},
+            _mp1291, nur_ort=_nur1373)
+        # (emm1393) Schalter "Show items in market" AUS: ohne die Zeilen,
+        # die nur in eigenen Sell-Orders stehen.
+        if not bool(self.settings.get("pf_markt_zeigen", True)):
+            from .mw_helpers import portfolio_ohne_markt
+            _anz1373 = portfolio_ohne_markt(_anz1373)
+        # (emm1478) gekauft und gebaut in EINER Zeile: zwei Zeilen daraus.
+        _mix1478 = (getattr(self, "_pf_bau_mix", None) or {}).get(
+            self._pf_char_cid()) or {}
+        _anz1373 = self._pf_gemischte_teilen(_anz1373, _bauq1293, _mix1478)
+        # (emm1477) Auswahl "Items from": Handelsware und/oder Bauplaene.
+        _anz1373 = self._pf_listen_filtern(_anz1373, _bauq1293, _mix1478)
+        self._pf_anzeige_zeilen = _anz1373
+        self.pf_table.setRowCount(len(_anz1373))
         _mt1291 = t("sell order")
         # (emm1293) bei welchen Items dieser Ansicht der Einkaufspreis von
         # den anderen Charakteren stammt
@@ -4466,10 +4855,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Rechtsklick ("Copy price for ... margin") rechnet mit GENAU diesen
         # Zahlen zurueck, nicht mit einem zweiten Blick auf Gebuehren/Fracht.
         self._pf_order_zahlen = {}
-        for i, h in enumerate(_zeilen1291):
-            # (im Hangar, in Sell-Orders) dieser Zeile (emm1291)
-            _qh1291, _qm1291 = _teile1291.get(
-                int(h.type_id), (int(h.quantity or 0), 0))
+        for i, _zl1373 in enumerate(_anz1373):
+            h = _zl1373["h"]
+            # (im Hangar, in Sell-Orders) dieser Zeile (emm1291) - seit
+            # emm1373 je Ort und Art getrennt, eine der beiden ist dann 0.
+            _qh1291, _qm1291 = _zl1373["qh"], _zl1373["qm"]
+            _mo_z1373 = _zl1373["markt_orte"]
             # (emm1326) MENGEN-ABGLEICH: sind ALLE eigenen Sell-Orders dieses
             # Items einem Kauf eines anderen Charakters zugeordnet, gilt
             # dessen Preis EXAKT (statt des Schnitts der Hub-Kaeufe). Steht
@@ -4486,6 +4877,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 h = market.holding_mit_einkauf(
                     h, _x1326["einkauf"],
                     float(self.settings.get("target_margin", 0) or 0))
+            # (emm1426) EIN KAUF GEHOERT ZU DEM ORT, AN DEM GEKAUFT WURDE:
+            # Preis, "Source" und Hammer DIESER Zeile (`einkauf_je_ort`).
+            # Der exakte Order-Abgleich oben geht vor.
+            _art1426 = None
+            _mixp1474 = h.avg_buy       # Preis des ITEMS, vor dem Ort (emm1474)
+            _hm1478 = _zl1373.get("h_mix")          # emm1478: geteilte Zeile
+            if _zl1373.get("teil"):
+                _art1426 = _zl1373["teil"]
+            elif not _exakt1334:
+                h, _art1426 = self._pf_am_ort_bepreist(h, _zl1373.get("ort"))
             normal = self._normal_levels.get(h.type_id, 0)
             has_cost = (h.avg_buy or 0) > 0
             # net_unit 0 = die Markt-Seite dieses Items hat (noch) keinen
@@ -4494,15 +4895,23 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             at_price = bool(normal) and h.jita_sell_min >= normal * 0.98
             in_market = self._hat_order("sell", h.type_id)
             has_open_buy = self._hat_order("buy", h.type_id)
+            # (emm1373) "on market" sagt die ZEILE: eine Hangar-Zeile steht
+            # nicht am Markt, nur weil dasselbe Item anderswo in einer Order
+            # steht. Ohne Inventar (eine Zeile je Item) gilt wie bisher die
+            # Order-Marke des Items.
+            _markt_zeile1373 = (in_market if _zl1373["art"] == "all"
+                                else _qm1291 > 0)
             # with a known buy price: sell signal needs real (visible) profit
-            at_normal = self._sell_ready(h, _quelle_ok873)
+            # (emm1478) eine geteilte Zeile fragt wie die Sell list fuer das
+            # Item als Ganzes - dort steht es in EINER Zeile.
+            at_normal = self._sell_ready(_hm1478 or h, _quelle_ok873)
             # DREI ZUSTAENDE STATT FUENF (Nutzer, Sitzung 9: "entweder im
             # Markt, Verkaufen oder Halten - nichts dazwischen, was
             # verwirrend sein kann"). "guter Preis" / "Marge ok" / "keine
             # Info" sind ZUSAMMENGELEGT zu Halten; ihre Nuance zieht in den
             # Status-Tooltip um (WARUM halten), statt als eigener Zustand
             # zu verwirren.
-            if in_market:
+            if _markt_zeile1373:
                 signal, srank = t("● on market"), 2
                 sig_tip = t("Already listed in the market \u2013 your sell order is "
                             "running, you are waiting for a buyer. Nothing more to do.")
@@ -4543,18 +4952,39 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     "shows up in your wallet, this changes by itself.") + " " + t(
                     "Until then it does not count as a trade: no margin, "
                     "and it is not part of your profit.")
+            elif not self._liegt_am_hub(h.type_id):
+                # (emm1422) DER WAHRE GRUND: vorher stand hier "Marge unter
+                # der Ziel-Marge", auch bei 34 % - die Zeile kann aber nur
+                # deshalb nicht auf SELL, weil sie nicht am gewaehlten Hub
+                # liegt (`_sell_ready`, emm1277).
+                signal, srank = t("● Hold"), 0
+                sig_tip = t(
+                    "Not at the hub chosen at the top \u2013 SELL is only shown "
+                    "for what lies there. Pick the hub where this item lies "
+                    "to see if it is ready to sell.")
             else:
                 signal, srank = t("● Hold"), 0
                 sig_tip = (t("Net margin below your target margin")
                            + (t(", normal level {normal} not reached yet").format(
                                   normal=isk(normal)) if normal else "")
                            + t(" \u2013 wait."))
-            avg_txt = isk(h.avg_buy, suffix=False) if has_cost else "—"
+            # (emm1474) EINKAUF UND BAU SIND ZWEI SPALTEN (Nutzer 17.12.2026:
+            # "Da steht buy aber eigentlich ist es kein einkaufspreis sondern
+            # Buildprice"). Gerechnet wird weiter mit `h.avg_buy`.
+            from .mw_helpers import einkauf_bau_teilen
+            _ek1474, _bk1474 = einkauf_bau_teilen(
+                h.avg_buy if has_cost else 0.0,
+                gebaut=(not _exakt1334 and (h.type_id in _bauq1293
+                                            or _art1426 == "built")),
+                gekauft=(_exakt1334 or _art1426 == "bought"),
+                mix=_mixq1330.get(h.type_id), mix_preis=_mixp1474,
+                bau=(_bauk1293.get(h.type_id) or {}).get("cost_unit"))
+            avg_txt = isk(_ek1474, suffix=False) if _ek1474 else "—"
             # (emm1326) hochgerechneter Preis: "~" davor, s. Tooltip.
             _uns1326 = (None if (_exakt1334 or h.type_id in _bauq1293
                                  or h.type_id in _mixq1330)
                         else _unsq1326.get(h.type_id))
-            if _uns1326 and has_cost:
+            if _uns1326 and _ek1474:
                 avg_txt = "~" + avg_txt
             # MARGE MIT FRACHT (Nutzer 30.09.2026) - dieselbe Basis wie
             # `_sell_ready` und die Verkaufsliste: Einkauf + Fracht je Stueck.
@@ -4579,7 +5009,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # Sell-Order stehen - auch wenn ein Teil noch im Hangar liegt.
             # Die Hub-Marge steht dann im Tooltip. Ohne bekannten Order-Preis
             # bleibt es bei der Hub-Marge.
-            _ep1291 = _mp1291.get(h.type_id) if _qm1291 > 0 else None
+            _ep1291 = _zl1373["preis"] if _qm1291 > 0 else None
             # (emm1321) GEBUEHREN AM ORT DER ORDER, nicht am gescannten Hub
             # (Nutzer 09.12.2026: "verkaufsgebuehren skills von fredd, dabei
             # nicht vergessen das eine ist NPC Hsec Hub das andere Nullsec
@@ -4588,18 +5018,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # Struktur (1,0 %). Stehen Orders an mehreren Orten, gilt der
             # Ort mit den meisten Stueck (derselbe, den die Spalte zeigt).
             _fz1321 = _pf_fee1250
-            if _qm1291 > 0 and _mo1291.get(h.type_id):
+            if _qm1291 > 0 and _mo_z1373:
                 _fz1321 = self._pf_gebuehren_am_ort(
-                    _pc1250, _mo1291[h.type_id][0][0], _pf_fee1250,
+                    _pc1250, _mo_z1373[0][0], _pf_fee1250,
                     _fee_cache1321)
             # (emm1322) FRACHT NACH DEM ORT DER ORDER: Fracht bekommt, was
             # NICHT dort gekauft wurde, wo die Order steht (vorher: nicht am
             # gewaehlten Hub - bei Hub Jita galt Jita-Ware, die im Nullsec
             # verkauft wird, als "am Hub gekauft").
             _fr_o1322 = _pf_fr
-            if _qm1291 > 0 and _mo1291.get(h.type_id) and has_cost:
+            if _qm1291 > 0 and _mo_z1373 and has_cost:
                 _fr_o1322 = self._fracht_je_stueck(
-                    h, ort=_mo1291[h.type_id][0][0])
+                    h, ort=_mo_z1373[0][0])
             # (emm1326) EXAKT ZUGEORDNET: Einkauf, Fracht (Kaufort gegen Ort
             # der Order) und die vom Kaeufer GEZAHLTE Broker Fee kommen aus
             # dem zugeordneten Kauf. `_zus1326` ist die Kaufgebuehr je Stueck
@@ -4613,10 +5043,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _em1291 = (markt_marge(_ep1291, _ek_o1326, _fz1321[0],
                                    _fz1321[1], _fr_o1322 + _zus1326)
                        if (_ep1291 and (has_cost or _x1326)) else None)
-            if _em1291 is not None:
+            # (emm1373) stehen Orders desselben Items an mehreren Orten,
+            # gelten fuer den Rechtsklick die Zahlen des Orts mit den
+            # meisten Stueck (seine Zeile kommt zuerst).
+            if (_em1291 is not None
+                    and int(h.type_id) not in self._pf_order_zahlen):
+                # (emm1478) geteilte Zeile: der Rechtsklick gilt der ORDER,
+                # also allen ihren Stueck zum gemeinsamen Einstand.
                 self._pf_order_zahlen[int(h.type_id)] = {
-                    "preis": float(_ep1291), "stueck": int(_qm1291),
-                    "einkauf": float(_ek_o1326),
+                    "preis": float(_ep1291),
+                    "stueck": int(_zl1373.get("qm_ganz") or _qm1291),
+                    "einkauf": float(_hm1478.avg_buy if _hm1478 is not None
+                                     else _ek_o1326),
                     "steuer": float(_fz1321[0]),
                     "broker": float(_fz1321[1]),
                     "fracht": float((_fr_o1322 or 0.0) + _zus1326),
@@ -4657,7 +5095,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # (emm1291) verteilt wird weiter ueber den Hangar-Teil - die Zahl
             # einer Zeile aendert sich nicht, nur weil Stueck am Markt
             # dazukommen; steht alles am Markt, ueber diese Menge.
-            _qf1291 = _qh1291 if _qh1291 > 0 else h.quantity
+            # (emm1373) ueber den Hangar-Teil des ITEMS, nicht der Zeile.
+            _qf1291 = (_zl1373["qh_item"] if _zl1373["qh_item"] > 0
+                       else _zl1373["qh_item"] + _zl1373["qm_item"])
             has_fee = has_cost and _est_fee_total > 0 and _qf1291 > 0
             adj_avg = (h.avg_buy + _est_fee_total / _qf1291) if has_fee else None
             _sell_order_price = (getattr(self, "_sell_order_prices", None) or {}).get(
@@ -4665,7 +5105,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             cells = [
                 (h.name, None),
                 (f"{h.quantity:,}".replace(",", "'"), h.quantity),
-                (avg_txt, h.avg_buy if has_cost else -1e12),
+                (avg_txt, _ek1474 if _ek1474 else -1e12),
                 (h.oldest_date or "—", h.oldest_date or ""),
                 (isk(h.jita_sell_min, suffix=False)
                  if h.jita_sell_min > 0 else "—", h.jita_sell_min),
@@ -4683,15 +5123,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             ]
             # (emm1290) Spalte 12: der Ort
             _ot1290, _oz1290 = ort_anzeige(
-                (_orte1290 or {}).get(h.type_id) or [], _on1290,
-                markt=(_mo1291.get(h.type_id) or []) if _qm1291 > 0 else None,
+                _zl1373["hangar_orte"], _on1290,
+                markt=_mo_z1373 if _qm1291 > 0 else None,
                 markt_text=_mt1291)
             cells.append((_ot1290 or "\u2014", None))
             # (emm1332) Spalte 13: GEBAUT? - dieselben Bedingungen wie der
             # Hammer der \u00d8-Kauf-Zelle; der Sortierwert stellt Gebautes
             # zusammen (2 = gebaut, 1 = gebaut + gekauft, 0 = sonst).
-            if has_cost and not _exakt1334 and h.type_id in _bauq1293:
+            if has_cost and not _exakt1334 and (
+                    h.type_id in _bauq1293 or _art1426 == "built"):
                 _src1332 = (t("Built"), 2)
+            elif has_cost and _art1426 == "bought":
+                # (emm1426) alle Stueck DIESER Zeile sind hier gekauft
+                _src1332 = (t("Bought"), 0)
             elif has_cost and not _exakt1334 and h.type_id in _mixq1330:
                 # (emm1333, Nutzer 10.12.2026: "build & bought, kann man
                 # das nicht klar deklarieren ?") die Stueckzahlen stehen
@@ -4703,6 +5147,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             else:
                 _src1332 = ("", 0)
             cells.append(_src1332)
+            # (emm1474) Spalten 14 "Build" und 15 "Sell price" - der Preis,
+            # mit dem die Marge DIESER Zeile gerechnet ist.
+            cells.append((isk(_bk1474, suffix=False) if _bk1474 else "\u2014",
+                          _bk1474 if _bk1474 else -1e12))
+            _eigen1474 = bool(_ep1291)
+            _vk1474 = (float(_ep1291) if _eigen1474
+                       else float(h.jita_sell_min or 0.0))
+            cells.append((isk(_vk1474, suffix=False) if _vk1474 > 0 else "\u2014",
+                          _vk1474 if _vk1474 > 0 else -1e12))
             for j, (text, val) in enumerate(cells):
                 item = QTableWidgetItem(text) if j == 0 else NumericItem(text, val)
                 if j == 12:
@@ -4717,11 +5170,22 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     item.setForeground(_amber)             # emm1332
                 if j == 0:
                     item.setData(Qt.UserRole, h.type_id)   # for the context menu
+                    # (emm1373) Art und Ort der Zeile - fuer Pruefungen
+                    item.setData(Qt.UserRole + 7, _zl1373["art"])
+                    item.setData(Qt.UserRole + 8, _zl1373["ort"])
                     icon = self._table_icon(h.type_id)
                     if icon:
                         item.setIcon(icon)
-                if j in (1, 2, 4, 5, 6, 9, 10, 11):
+                if j in (1, 2, 4, 5, 6, 9, 10, 11, 14, 15):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if j == 15 and _vk1474 > 0:                # emm1474
+                    if _eigen1474:
+                        item.setForeground(_cyan)
+                        item.setToolTip(t("The price of YOUR sell order."))
+                    else:
+                        item.setToolTip(t(
+                            "The cheapest sell order at the hub at the last "
+                            "market scan."))
                 if j == 1 and _qm1291 > 0:
                     # (emm1291) woraus die Menge besteht - und dass die
                     # Kennzahlen oben nur den Hangar-Teil zaehlen.
@@ -4859,8 +5323,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                 "Right-click: copy the price for your "
                                 "target margin, or the break-even price.")
                         item.setToolTip(_tip1291)
-                if (j == 2 and has_cost and not _exakt1334
-                        and h.type_id in _bauq1293):
+                _geb1474 = (has_cost and not _exakt1334
+                            and (h.type_id in _bauq1293 or _art1426 == "built"))
+                if j == 2 and _geb1474:
+                    item.setForeground(_muted)
+                    item.setToolTip(t("Built, not bought \u2013 the cost is in the "
+                                      "column \u201eBuild\u201c."))
+                if j == 14 and _geb1474:
                     # (emm1293) woher der Einkaufspreis dieser Zeile stammt
                     _b1293 = _bauk1293.get(h.type_id) or {}
                     item.setIcon(icons.icon("hammer", theme.AMBER))
@@ -4871,19 +5340,31 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         + ("" if _b1293.get("frozen") else
                            "\n" + t("Estimate: at least one of these plans "
                                     "was closed without freezing.")))
-                elif (j == 2 and has_cost and not _exakt1334
+                elif j == 2 and has_cost and _art1426 == "bought":
+                    # (emm1426) kein Hammer: an diesem Ort gekauft
+                    item.setToolTip(t(
+                        "Bought at this place - your own purchase price. "
+                        "The other units of this item are priced separately.")
+                        if not _zl1373.get("teil") else t(
+                        "The bought units of this item at their purchase "
+                        "price. The built units have their own row."))
+                elif (j in (2, 14) and has_cost and not _exakt1334
+                      and not _geb1474 and _art1426 != "bought"
                       and h.type_id in _mixq1330):
                     # (emm1330) gekauft UND gebaut: woraus der Preis besteht
                     _b1330 = _bauk1293.get(h.type_id) or {}
                     _m1330 = _mixq1330[h.type_id]
-                    item.setIcon(icons.icon("hammer", theme.AMBER))
+                    if j == 14:
+                        item.setIcon(icons.icon("hammer", theme.AMBER))
                     item.setToolTip(
                         t("{n} unit(s) at your purchase price, the other "
                           "{m} at the build cost per unit from your build "
                           "plan(s): {plaene}.").format(
                               n=f"{_m1330[0]:,}".replace(",", "'"),
                               m=f"{_m1330[1]:,}".replace(",", "'"),
-                              plaene=", ".join(_b1330.get("plaene") or [])))
+                              plaene=", ".join(_b1330.get("plaene") or []))
+                        + "\n" + t("The margin uses the average of both: "
+                                   "{preis}.").format(preis=isk(h.avg_buy)))
                 elif j == 2 and has_cost and _uns1326:
                     # (emm1326) hochgerechnet - gedaempft und mit Grund
                     item.setForeground(_muted)
@@ -5104,6 +5585,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 config.save_settings_async(self.settings)
             self._render_portfolio()
             self._pf_ablauf_fuellen()
+            # (emm1392) auch die Container-Karte zeigt Ortsnamen.
+            if hasattr(self, "cont_tree"):
+                self._render_containers()
 
         self._run(Worker(job), done, fail_cb=lambda _m: None, overlay=False)
         return len(_offen)
@@ -5402,7 +5886,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             if tid not in self._cart_ids():
                 store.add_shopping(tid, nm, 1, 0, 0)
                 self._render_shopping()
-                self._flash_tip(t("added to the shopping cart \u2713")); self.statusBar().showMessage(t("{name} added to the shopping cart (quantity 1).").format(name=nm))
+                self._flash_tip(t("added to the shopping list \u2713")); self.statusBar().showMessage(t("{name} added to the shopping list (quantity 1).").format(name=nm))
 
     # ---- Deals (all Jita items) -------------------------------------------
     def _tool_rail_css(self, accent=None):
@@ -6685,6 +7169,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             if lbl is not None:
                 lbl.setText(t("Scanning {hub} \u2026").format(hub=label))
 
+        _reg1472 = [False]        # regionale Kauf-Orders nicht geladen?
+
         def job(progress=None, should_cancel=None):
             book = esi.fetch_structure_orders_full(self.settings.get("client_id"),
                                                    structure.get("character_id"), sid,
@@ -6695,6 +7181,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                      "sell_orders": b.get("sell_orders", 0),
                      "buy_orders": b.get("buy_orders", 0)}
                     for tid, b in book.items()]
+            # (emm1472) KAUFPREISE REGIONAL: auch Kauf-Orders der Region,
+            # die bis zur Struktur reichen. `rows` sind eigene Zeilen - das
+            # Struktur-Buch im Merker bleibt, wie ESI es liefert.
+            _reg1472[0] = False
+            try:
+                hubs.struktur_regional({r["type_id"]: r for r in rows}, sid,
+                                       region, self._struktur_system(structure),
+                                       eigene_reichweite=store.kauf_reichweite_am_ort(sid),
+                                       eigene_ids=store.eigene_offene_order_ids())
+            except Exception as _e1472:
+                _reg1472[0] = True
+                self._log_exception("Structure scan: regional buy orders",
+                                    str(_e1472))
             # EIGENE QUELLE (Sitzung 9): der Struktur-Snapshot liegt jetzt
             # NEBEN dem Hub-Snapshot, nicht mehr an seiner Stelle - das
             # Portfolio behaelt seine Hub-Preise.
@@ -6727,6 +7226,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         t("{hub}: {n} items captured. „Load deals“.")
                         .format(n=n, hub=label).replace("„Load deals“.", tail))
                         # de_scan3: an
+            if _reg1472[0]:
+                self.statusBar().showMessage(t(
+                    "Buy orders of the region could not be loaded \u2013 the "
+                    "buy prices come from this structure only."), 20000)
 
         def fail(msg):
             self._set_scan_buttons(True)
@@ -7019,7 +7522,34 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 "scan\u201c.").format(hub=label, scan=_scan_lbl), 15000)
         if hasattr(self, "s_fee_result"):
             self._update_fee_preview()   # keep the 'active hub' fee display fresh
+        # (emm1447) OFFENER BAUPLAN: seine Orderbuecher gehoeren zum alten
+        # Hub (`_bd_ladder_ctx` laesst sie ab jetzt nicht mehr gelten) -
+        # fuer den neuen frisch holen. Einmal je Wechsel (mehrere
+        # Hub-Felder melden denselben Wechsel).
+        try:
+            # (der Hub der Buecher steht eigens in `_bd_buecher_hub` - die
+            # Leiter selbst liest nur `_bd_ladder_ctx`, aa63)
+            _bh1447 = getattr(self, "_bd_buecher_hub", None)
+            _hk1447 = self._hub_schluessel(self._active_hub())
+            _lr1447 = getattr(self, "_bd_ladder_refresh", None)
+            if (callable(_lr1447) and self._offener_bauplan() is not None
+                    and not (getattr(self, "_bd_frozen", None)
+                             or {}).get("plan_snapshot")
+                    and getattr(self, "_bd_hub_refresh1447", None) != _hk1447
+                    and _bh1447 is not None
+                    and self._hub_schluessel(_bh1447) != _hk1447):
+                self._bd_hub_refresh1447 = _hk1447
+                _lr1447()
+        except Exception as _e1447:
+            self._log_exception("Hub switch: order books of the build plan",
+                                str(_e1447))
         self._refresh_tool_hub_labels()
+        # (emm1475) SELL LIST OFFEN: Bestand und Preise gehoeren zum Hub -
+        # gleich fuer den neuen holen ("Preis unterbietet je nach hub").
+        if (hasattr(self, "tabs") and getattr(self, "_sell_w", None) is not None
+                and self.tabs.currentWidget() is self._sell_w):
+            QTimer.singleShot(0, lambda: (self._render_sell_list(),
+                                          self._sell_tab_betreten()))
         # HUB GEWECHSELT -> der Markt muss neu gescannt werden (Sitzung 20).
         # Nur, wenn der zuletzt gescannte Hub ein ANDERER ist - wer zurueck
         # auf den bereits gescannten Hub stellt, soll keine Warnung sehen.
@@ -8503,12 +9033,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # store.add_shopping() hier liess den Vorschlag fallen.
                 if self._add_deal_to_cart(tid, nm):
                     self._render_shopping()
-                    self._flash_tip(t("added to the shopping cart \u2713"))
+                    self._flash_tip(t("added to the shopping list \u2713"))
                     self.statusBar().showMessage(
-                        t("{name} added to the shopping cart (quantity 1).").format(name=nm))
+                        t("{name} added to the shopping list (quantity 1).").format(name=nm))
                 else:
                     self.statusBar().showMessage(
-                        t("{name} is already in the shopping cart.").format(name=nm))
+                        t("{name} is already in the shopping list.").format(name=nm))
         kopier_menue(tbl, gold_menu)
 
         row = QHBoxLayout()
@@ -9047,7 +9577,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         a_batch = None
         if len(sel_rows) > 1:
             a_batch = menu.addAction(
-                t("\u2192 selection into the cart ({n} items)").format(n=len(sel_rows)))
+                t("\u2192 selection into the shopping list ({n} items)").format(n=len(sel_rows)))
         chosen = menu.exec(self.deals_table.viewport().mapToGlobal(pos))
         if chosen == a_chart:
             self._deal_to_chart(row, 0)
@@ -9116,8 +9646,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if hasattr(self, "_render_shopping"):
             self._render_shopping()
         self.statusBar().showMessage(t(
-            "{n} items added to the shopping cart. Quantity = 1-day intake; "
-            "adjustable in the list.").format(n=added))
+            "{n} items added to the shopping list. Quantity = 1-day intake; adjustable in the list.").format(n=added))
 
     def open_ingame_market(self, type_id, cid=None):
         """Open an item's in-game market window. Uses the given character if
@@ -9793,6 +10322,99 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         stuenden Kopfzeile und Invention-Karte auf verschiedenen Zahlen."""
         return {}
 
+    def _bd_t1_woanders(self, t1_bp):
+        """Liegt diese T1-Blaupause WOANDERS als an einer verknuepften
+        Baustruktur? (emm1456) -> (Originale, Kopien, Runs der Kopien) aus
+        `_bd_bp_woanders` (emm1103: was dort liegt, gehoert ihm, zaehlt aber
+        nicht). GEMESSEN am Nutzertest 15.12.2026 (Rhea): "My blueprints"
+        bot die Rhea aus seiner Charon-Blaupause an, die Invention-Karte
+        sagte "You do not own this T1 blueprint" - der Plan kannte 431
+        Blaupausen an den Baustrukturen, die Charon war nicht darunter."""
+        from .mw_helpers import t1_kopien_frei
+        try:
+            liste = list((getattr(self, "_bd_bp_woanders", None) or {})
+                         .get(int(t1_bp or 0)) or [])
+        except (TypeError, ValueError):
+            return (0, 0, 0)
+        orig = 0
+        for _b in liste:
+            try:
+                if _b.get("is_bpo"):
+                    orig += int(_b.get("quantity", 1) or 1)
+            except (TypeError, ValueError, AttributeError):
+                continue
+        kop, runs = t1_kopien_frei(t1_bp, liste)
+        return (orig, kop, runs)
+
+    def _bd_bp_fehler_echt(self):
+        """Die ECHTEN Fehlschlaege des Blaupausen-Abrufs - ohne die
+        bekannten Dauerzustaende (`_bd_bp_fehler_bekannt`, emm808: z. B. die
+        fehlende Director-Rolle einer Corp) (emm1455).
+
+        GEMESSEN im Schrittprotokoll des Nutzers 15.12.2026 (Rhea): die
+        Invention-Karte bekam fuer die Charon-Blaupause "state=unknown ...
+        failed fetches=1 blueprints known=1203" - EIN nicht lesbarer Abruf
+        liess sie fuer immer schweigen (weder "du besitzt nur Kopien" aus
+        emm512 noch die Kopien-Quelle aus emm1453). "Build in parallel"
+        nimmt die bekannten Zustaende schon heraus (`_bp_parallel_lage`);
+        dieselbe Regel gilt jetzt fuer die Frage nach dem T1-Original."""
+        _bek = set(getattr(self, "_bd_bp_fehler_bekannt", None) or [])
+        return [_f for _f in (getattr(self, "_bd_bp_fehler", None) or [])
+                if _f and _f not in _bek]
+
+    def _resolve_inv_t1_kopien(self):
+        """T2-Blaupause -> Runs der eigenen T1-KOPIEN ihrer Invention-Quelle,
+        NUR wenn der Nutzer das T1-Original NICHT besitzt (emm1453, s.
+        `mw_helpers.t1_kopie_quelle`). Dieselbe Lage-Frage wie die Karte und
+        der Run planner (`t1_original_lage`): ohne vollstaendig geladenen
+        Besitz, mit Original oder mit Original im Job gibt es keinen
+        Eintrag - dann plant alles wie bisher mit Kopieren."""
+        from .mw_helpers import t1_original_lage
+        cache = getattr(self, "_bd_owned_bp_cache", None)
+        tab = getattr(getattr(self, "_bd_recipes", None),
+                      "invention_for_bpc", None) or {}
+        if not cache or not tab:
+            return {}
+        typen = set()
+        for _b in cache:
+            try:
+                if not _b.get("is_bpo"):
+                    typen.add(int(_b.get("type_id") or 0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        typen.discard(0)
+        if not typen:
+            return {}
+        _im_job1453 = self._bd_bp_im_job_wirksam()
+        fehler = self._bd_bp_fehler_echt()               # emm1455
+        memo, out = {}, {}
+        for _bp, _inv in tab.items():
+            try:
+                _t1 = int((_inv or (0,))[0] or 0)
+            except (TypeError, ValueError, IndexError):
+                continue
+            if _t1 not in typen:
+                continue
+            if _t1 not in memo:
+                memo[_t1] = t1_original_lage(_t1, cache, _im_job1453, fehler)
+            _lg, _bo, _runs = memo[_t1]
+            if _lg == "copies_only" and _runs > 0:
+                out[int(_bp)] = int(_runs)
+        return out
+
+    def _resolve_inv_t1_eigen(self):
+        """T2-Blaupause -> Runs aus dem Haken "Own T1 BPC" der Invention-
+        Karte (emm1457, `_bd_t1_eigen`). Die eigene Angabe gilt vor dem,
+        was `_resolve_inv_t1_kopien` erkennt."""
+        out = {}
+        for _bp, _v in (getattr(self, "_bd_t1_eigen", None) or {}).items():
+            try:
+                if int(_v[0]) >= 1:
+                    out[int(_bp)] = int(_v[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+        return out
+
     def _resolve_inv_owned_runs(self):
         """bp_id (T2-Blueprint) -> bereits per ESI geladene, eigene BPC-Runs
         (aus "Blaupausen laden" im Endprodukt-Block) - reduziert, wie viele
@@ -9945,7 +10567,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Nutzers 27.09.2026: 18'000 Aufrufe, 4,7 s reine Rechenzeit - jeder
         # Aufruf wandelte die GANZE Skill-Liste jedes Charakters, einige
         # hundert Eintraege, in Zahlen-Schluessel um, gebraucht werden hoechstens
-        # drei: Encryption + zwei Science-Skills dieses Blueprints).
+        # vier: Encryption + zwei oder drei Science-Skills dieses Blueprints).
         # Gleiches Ergebnis wie vorher: Schluessel als Text ODER Zahl,
         # unbrauchbare Skill-Daten -> None (vorher der TypeError/ValueError-Weg).
         _info = inv_map.get(t1_bp_id) if hasattr(inv_map, "get") else None
@@ -12985,6 +13607,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if not isinstance(_o, dict):
             return
         _o["inv_owned_runs"] = self._resolve_inv_owned_runs()
+        # (emm1453) eigene T1-Kopien als Invention-Quelle - nur wenn es
+        # welche gibt (ein Plan ohne behaelt denselben Fingerabdruck).
+        try:
+            _t1k1453 = self._resolve_inv_t1_kopien()
+        except Exception as _e1453:
+            self._log_exception("Invention: own T1 copies", str(_e1453))
+            _t1k1453 = {}
+        _t1k1453 = dict(_t1k1453)
+        _t1k1453.update(self._resolve_inv_t1_eigen())    # emm1457
+        if _t1k1453:
+            _o["inv_t1_kopien"] = _t1k1453
+        else:
+            _o.pop("inv_t1_kopien", None)
         _chars = tuple(self.settings.get("bau_invention_chars") or [])
         _fest = getattr(self, "_bd_invention_char", 0) or 0
         _sk = self.settings.get("bau_char_skills") or {}
@@ -13053,7 +13688,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         `mw_helpers.t2_kopien_liste` aus den Invention-Karten und den
         geladenen eigenen Blaupausen (`_bd_owned_bp_cache` - nur FREIE,
         eine Kopie in einem laufenden Job zaehlt nicht). Sortiert nach
-        Name. `eigene` = im Plan als "Own BPC" gefuehrt (wird nicht
+        Name. `eigene` = im Plan als "Own T2 BPC" gefuehrt (wird nicht
         erfunden)."""
         from .mw_helpers import t2_kopien_liste as _t2l1361
         needs = getattr(self, "_bd_invention_needs", None) or {}
@@ -13142,7 +13777,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _knoepfe.append(_b)
             if _z["eigene"]:
                 tab.setItem(_r, 1, _zelle("\u2013", theme.MUTED, tip=t(
-                    "Own BPC \u2013 the plan does not invent this one.")))
+                    "Own T2 BPC \u2013 the plan does not invent this one.")))
             else:
                 tab.setItem(_r, 1, _zelle(_z["kopien_noetig"], theme.AMBER,
                                           _gross))
@@ -13204,19 +13839,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             dlg.exec()
         return dlg
 
-    def _inv_faktor_aus_schnappschuss(self, frozen, items, recipes):
-        """{Blaupause: Skill-Faktor} fuer einen eingefrorenen Plan OHNE
-        den Merker aus emm1338 (emm1353): die Versuche je Blaupause
-        stehen in den Mengen des Schnappschusses
-        (`inv_versuche_aus_schnappschuss`); der Faktor ist der, mit dem
-        die Rechnung der Karte (`industry.invention_attempt_plan`, selber
-        Decryptor, selbe Planungssicherheit) genau diese Versuche ergibt.
-        `items` = die Zeilen der Invention-Karten (tid, bp, Runs, Quelle).
-        Angenommen wird, dass beim Einfrieren keine eigenen T2-Kopien
-        abgezogen wurden - waren es welche, geht die Rechnung nicht auf
-        und die Blaupause bleibt live."""
-        from .mw_helpers import (inv_versuche_aus_schnappschuss as _ivs,
-                                 inv_skill_mod_aus_versuchen as _ismv)
+    def _inv_je_versuch(self, items, recipes):
+        """({Blaupause: {Material: Stueck je Versuch}}, {Blaupause:
+        (Decryptor, Runs je Kopie, Grundchance, Plan-Runs)}) fuer die Zeilen
+        der Invention-Karten - Datacores, der Decryptor der Blaupause und
+        bei T3 das Relic. EINE Stelle (emm1381, vorher in
+        `_inv_faktor_aus_schnappschuss`): der zurueckgerechnete Skill-Faktor
+        (emm1353) und der Restbedarf der Materialliste lesen dasselbe."""
         _opts = getattr(self, "_bd_opts", None) or {}
         _relics = getattr(recipes, "relic_quellen", None) or set()
         _je, _dat = {}, {}
@@ -13232,10 +13861,28 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _m[int(_t1)] = _m.get(int(_t1), 0) + 1
             _je[int(_bp)] = _m
             _dat[int(_bp)] = (_dv, _br, _bprob, int(_runs or 0))
+        return _je, _dat
+
+    def _inv_faktor_aus_schnappschuss(self, frozen, items, recipes):
+        """{Blaupause: Skill-Faktor} fuer einen eingefrorenen Plan OHNE
+        den Merker aus emm1338 (emm1353): die Versuche je Blaupause
+        stehen in den Mengen des Schnappschusses
+        (`inv_versuche_aus_schnappschuss`); der Faktor ist der, mit dem
+        die Rechnung der Karte (`industry.invention_attempt_plan`, selber
+        Decryptor, selbe Planungssicherheit) genau diese Versuche ergibt.
+        `items` = die Zeilen der Invention-Karten (tid, bp, Runs, Quelle).
+        Angenommen wird, dass beim Einfrieren keine eigenen T2-Kopien
+        abgezogen wurden - waren es welche, geht die Rechnung nicht auf
+        und die Blaupause bleibt live."""
+        from .mw_helpers import (inv_versuche_aus_schnappschuss as _ivs,
+                                 inv_skill_mod_aus_versuchen as _ismv)
+        _je, _dat = self._inv_je_versuch(items, recipes)
         _vers = _ivs(frozen.get("plan_snapshot"), _je)
         if not _vers:
             return {}
         _conf = self._bd_inv_confidence()
+        _ism = getattr(self, "_bd_invention_skills_map", None)
+        _t1 = {int(_i[1]): _i[3][0] for _i in (items or [])}
         aus = {}
         for _bp, _n in _vers.items():
             if _n <= 0:
@@ -13248,7 +13895,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 return int(industry.invention_attempt_plan(
                     _runs, _o, [0.0], 0.0,
                     confidence=_conf)["confident_attempts"] or 0)
-            _f = _ismv(_n, _bei)
+            _f = _ismv(_n, _bei, hi=industry.invention_best_modifier(
+                _t1.get(_bp), _ism))
             if _f is not None:
                 aus[_bp] = _f
         return aus
@@ -14766,6 +15414,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self._bd_frozen_pending = None
             self._bd_manual_pending = None
             self._bd_manual_meta_pending = None
+            # (emm1446) ... auch die EINKAUFSART: scheiterte das Oeffnen
+            # eines gespeicherten Buy-Plans, erbte sonst der naechste neue
+            # Plan den Buy-Modus.
+            self._bd_restore_buy = False
             # erzwingt unten den Zuruecksetz-Zweig, auch bei GLEICHEM Item
             self._bd_bp_type = None
             # HERKUNFT DES PLANS (emm716, Nutzer 25.10.2026: "wenn ich
@@ -14861,6 +15513,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 self._bd_own_bpc_runs = 0       # neuer Plan -> Runs/BPC-Feld zurückgesetzt
                 self._bd_invention_char = 0     # neuer Plan -> wieder "Bester automatisch"
                 self._bd_inv_split = {}         # neuer Plan -> Invention-Regler ganz links (emm328)
+                self._bd_t1_eigen = {}          # ... kein "Own T1 BPC" (emm1457)
                 self._bd_cl = set()             # neuer Plan -> Checkliste leer (emm1044)
                 self._bd_auto_wahl = {}         # ... Auto-Dropdowns ohne Auswahl (emm1065)
                 self._bd_cl_hand = {}           # ... auch die Hand-Antworten (emm1046)
@@ -15039,6 +15692,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # "eine Liste verliert ihre Einschraenkung" (Sitzung 22).
             self._bd_ladder_result = None
             self._bd_ladder_pending = False
+        # (emm1432) DIE ORDERBUECHER KOMMEN VON SELBST: bei jedem Oeffnen
+        # eines NICHT eingefrorenen Plans, fuer den noch keine da sind -
+        # derselbe Abruf wie Tools > "Order-book exact". Eingefroren: der
+        # Einkauf steht fest (Schnappschuss), es wird nichts geholt.
+        # (Der Merker aus `_open_saved_plan_zustand` wurde oben seit dem
+        # Ladder-Reset immer wieder geloescht - der Abruf lief nie.)
+        # (emm1433, Nutzer 14.12.2026: "schliessen und neuoeffnen des plans
+        # sollte auch preise wieder vergleichen solange nicht eingefroren")
+        # JEDES Oeffnen holt sie frisch - auch wenn vom letzten Mal noch
+        # welche da sind. `open_build_detail` wird nur gerufen, wenn ein
+        # Fenster aufgeht (neuer Plan, gespeicherter Plan, Reset); Mengen-
+        # und ME/TE-Aenderungen im offenen Fenster rechnen mit den Buechern
+        # dieses Oeffnens weiter.
+        if not (getattr(self, "_bd_frozen", None) or {}).get("plan_snapshot"):
+            self._bd_ladder_pending = True
         _mp = getattr(self, "_bd_manual_pending", None)
         if _mp is not None:
             self._bd_manual_stock = {int(k): int(v) for k, v in (_mp or {}).items()}
@@ -15117,7 +15785,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # (Bau-Setup-Karte versteckt), stand bei manchen aber auf "aus" -
             # dann rechnete der Plan ohne Invention-Kosten und Decryptoren
             # wirkten nicht. Wie im Multiplan: erfindbar = mit Invention;
-            # eigene Kopie -> "Own BPC".
+            # eigene Kopie -> "Own T2 BPC".
             "invention": True,
             "force_build": bool(getattr(self, "_bd_force", False)),
             "prefer_build_if_owned": bool(getattr(self, "_bd_prefer_owned", False)),
@@ -15152,6 +15820,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         opts["te_factor"] = self._bau_te_factor(override=_ov720)   # Zeit: BP-TE × Rig
         opts["te_factor_reaction"] = self._bau_te_factor_reaction(override=_ov720)
         self.build_status.setText(t("Calculating build plan for {name} \u2026").format(name=name))
+        # (emm1432) DER AKTIVE HUB WIRD HIER GELESEN, IM OBERFLAECHEN-FADEN:
+        # `_active_hub` fragt die Hub-Auswahl (ein Qt-Feld) - aus dem
+        # Hintergrund-Job heraus ist das nicht erlaubt. Solange der
+        # Orderbuch-Abruf praktisch nie lief, fiel es nicht auf; seit er bei
+        # jedem Oeffnen laeuft, stuerzte ein Prueflauf damit ab.
+        _hub1432 = self._active_hub()
+        try:
+            _mh1447 = bool(self._bd_multihub_books())    # emm1447, s. Job
+        except Exception:
+            _mh1447 = True
 
         def job():
             if getattr(self, "_adj_prices", None) is None:
@@ -15536,7 +16214,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # ungefragt Live-ESI-Abrufe auslösen.
             if getattr(self, "_bd_ladder_pending", False):
                 # Aktiver Hub (oben gewählt) – gilt für alle Reiter.
-                _l_region, _l_station, _l_struct = self._active_hub()
+                _l_region, _l_station, _l_struct = _hub1432
                 if True:
                     try:
                         def _ladder_plan_fn(n):
@@ -15552,10 +16230,22 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                     _l_struct)
                             except Exception:
                                 return []
+                        # (emm1432) gleichzeitig holen - nur am
+                        # NPC-Hub ohne Multi-Hub-Buecher (dort ist jeder
+                        # Abruf ein eigener, unabhaengiger ESI-Aufruf).
+                        # (emm1447) `_mh1447` ist VOR dem Job gelesen:
+                        # `_bd_multihub_books()` kann ueber die Hub-Wahl ein
+                        # Qt-Feld lesen - nicht aus dem Hintergrund.
+                        _par1432 = 8 if (not _l_struct and not _mh1447) else 0
                         ladder_rows = industry.ladder_cost_curve(
                             [qty0], _ladder_plan_fn, _ladder_orderbook_fn,
-                            price_fn=pm.get)
+                            price_fn=pm.get, parallel=_par1432)
                         self._bd_ladder_result = ladder_rows[0] if ladder_rows else None
+                        if ladder_rows:
+                            import time as _t1434
+                            ladder_rows[0]["_ts"] = _t1434.time()   # emm1434
+                            ladder_rows[0]["_hub"] = _hub1432       # emm1447
+                            self._bd_buecher_hub = _hub1432
                     except Exception:
                         self._bd_ladder_result = None
                 self._bd_ladder_pending = False
@@ -15632,8 +16322,23 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         Rueckgabe: None (keine gueltige Ladder) oder
         {"ladder", "obs", "qty" (Menge des Abrufs), "same_qty" (bool)}.
         """
+        # (emm1446) IM BUY-MODUS GIBT ES KEINE SELL-ORDERBUCH-LEITER - an
+        # DIESER einen Stelle, damit auch die Decryptor-Rangliste und jeder
+        # andere Leser sie nicht mehr sieht (emm1445 hatte es nur in
+        # rebuild() abgestellt).
+        if getattr(self, "_bd_buy_modus_aktiv", False):
+            return None
         ladder = getattr(self, "_bd_ladder_result", None)
         if not ladder:
+            return None
+        # (emm1447) DIE BUECHER GEHOEREN ZU EINEM HUB. Wechselt der Nutzer
+        # oben den Hub, gelten sie nicht mehr - vorher rechnete der Plan
+        # weiter mit ihnen, und nachgeladene Buecher kamen vom NEUEN Hub
+        # dazu (zwei Hubs in einer Leiter). Ohne Merker (`_hub`, alte
+        # Ergebnisse) wie bisher.
+        _hb1447 = ladder.get("_hub") if isinstance(ladder, dict) else None
+        if _hb1447 is not None and (self._hub_schluessel(_hb1447)
+                                    != self._hub_schluessel(self._active_hub())):
             return None
         # EINGEFROREN SCHLAEGT LADDER (Nutzer-Befund 25.09.2026): sein
         # Small Nanobot Accelerator II x160 zeigte im Dialog 3'894'389/Stk,
@@ -15652,6 +16357,298 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return None
         return {"ladder": ladder, "obs": obs,
                 "qty": int(ladder.get("qty", -1)), "same_qty": same_qty}
+
+    @staticmethod
+    def _hub_schluessel(hub):
+        """(Region, Station, Struktur-ID) eines Hub-Tripels aus
+        `_active_hub()` - zum VERGLEICHEN (emm1447)."""
+        try:
+            _r, _s, _st = hub
+            return (_r, _s, (_st or {}).get("structure_id")
+                    if isinstance(_st, dict) else None)
+        except (TypeError, ValueError):
+            return None
+
+    def _bd_buecher_laden_gerade(self):
+        """Laeuft gerade ein Nachladen von Orderbuechern? (emm1447, fuer die
+        Einfrier-Sperre; mit Hoechstdauer wie beim Bestand.)"""
+        seit = getattr(self, "_bd_buecher_seit", None)
+        if seit is None:
+            return False
+        import time as _t1447
+        return (_t1447.monotonic() - float(seit)) < self.STOCK_BUSY_MAX_S
+
+    def _bd_buecher_nachladen(self, fehlend, qty, dlg, neu_rechnen):
+        """ORDERBUECHER FUER MATERIALIEN OHNE BUCH NACHHOLEN (emm1436).
+
+        Nutzer-Bilder 14.12.2026 (Plan nicht eingefroren, "ladder=True" im
+        Schrittprotokoll): Bauplan "Material" 3'162'621'384, Shopping list
+        fuer dieselben 11 Zeilen 3'533'771'372 - die Differenz ist der
+        Inferno XL Torpedo (135'150 x 11'242 ueber die Tiefe statt x 8'527).
+        Der Abruf beim Oeffnen holt die Buecher fuer die Kaufliste der
+        ROHEN `production_plan`-Rechnung; was erst der gezeigte Plan kauft,
+        hatte kein Buch (`no_book`) und lief zum Flachpreis.
+
+        `fehlend` = type_ids ohne Buch. Jedes wird je Abruf-Stand EINMAL
+        geholt (gemerkt am Ergebnis selbst, `_angefragt`); kommt etwas an,
+        wandert es in dieselben Buecher und der Plan rechnet neu - kommt
+        nichts, passiert nichts. Nur fuer das Fenster, das gefragt hat.
+        -> True, wenn ein Abruf gestartet wurde."""
+        from ..sprache import t as _txt
+        try:
+            ctx = self._bd_ladder_ctx(qty) or {}
+            obs, lad = ctx.get("obs"), ctx.get("ladder")
+            if obs is None or not isinstance(lad, dict):
+                return False
+            schon = lad.setdefault("_angefragt", set())
+            ids = sorted({int(_t) for _t in (fehlend or ())} - set(schon))
+            if not ids:
+                return False
+            schon.update(ids)
+            # (emm1447) VOM SELBEN HUB wie die ersten Buecher - nicht vom
+            # Hub, der gerade oben steht.
+            hub = lad.get("_hub") or self._active_hub()   # Oberflaechen-Faden
+            par = 0
+            if not hub[2] and not self._bd_multihub_books():
+                par = 8
+            # WIE OFT schon gefragt (emm1447): ein FEHLGESCHLAGENER Abruf
+            # wird wiederholt (hoechstens zweimal) - vorher blieb das
+            # Material fuer immer beim Flachpreis, und der Kopf zeigte
+            # trotzdem gruen "mit Markttiefe".
+            _vers1447 = lad.setdefault("_versuche", {})
+            for _i1447 in ids:
+                _vers1447[_i1447] = int(_vers1447.get(_i1447, 0)) + 1
+            import time as _t1447
+            self._bd_buecher_seit = _t1447.monotonic()
+        except Exception as _e1436:
+            self._log_exception("Build plan: more order books", str(_e1436))
+            return False
+
+        def job():
+            region, station, struct = hub
+
+            def _eins(_tid):
+                try:
+                    return self._bd_kauf_leiter(int(_tid), region, station,
+                                                struct) or []
+                except Exception:
+                    return None         # emm1447: Fehler != "kein Angebot"
+            if par and len(ids) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=par) as _ex:
+                    return dict(zip(ids, _ex.map(_eins, ids)))
+            return {_tid: _eins(_tid) for _tid in ids}
+
+        def _wieder_frei(welche):
+            """Fehlgeschlagene Abrufe duerfen noch einmal (emm1447)."""
+            for _w in welche:
+                if int(_vers1447.get(_w, 0)) < 3:
+                    schon.discard(_w)
+
+        def _schuld1469():
+            """Nichts Neues gelernt - aber vielleicht wartete jemand auf
+            diesen Abruf (emm1469): dann jetzt rechnen."""
+            if self._bd_abruf_unterwegs("buecher") is None:
+                self._bd_rebuild_schuld_zahlen()
+
+        def done(res):
+            self._bd_buecher_seit = None
+            if getattr(self, "_bd_dialog", None) is not dlg:
+                return
+            _wieder_frei([int(_k) for _k, _v in (res or {}).items()
+                          if _v is None])
+            neu = {int(_k): _v for _k, _v in (res or {}).items() if _v}
+            if not neu:
+                _schuld1469()
+                return                  # nichts gelernt - nichts neu rechnen
+            _ctx1447 = self._bd_ladder_ctx(qty) or {}
+            obs2 = _ctx1447.get("obs")
+            if obs2 is None or _ctx1447.get("ladder") is not lad:
+                # (emm1447) Die Leiter gilt gerade nicht (Buy-Modus, Hub
+                # gewechselt) oder ist inzwischen eine NEUERE: die Antwort
+                # wird verworfen, die Materialien duerfen wieder gefragt
+                # werden - vorher gingen sie verloren bzw. ueberschrieben
+                # frischere Buecher.
+                for _k1447 in neu:
+                    schon.discard(_k1447)
+                _schuld1469()
+                return
+            for _k1447, _v1447 in neu.items():
+                obs2.setdefault(_k1447, _v1447)
+            neu_rechnen()
+
+        def fail(_m):
+            self._bd_buecher_seit = None
+            _wieder_frei(ids)
+            if getattr(self, "_bd_dialog", None) is dlg:
+                _schuld1469()
+
+        self._run(Worker(job), done, fail_cb=fail,
+                  label=_txt("More order book prices \u2026"), overlay=False)
+        return True
+
+    def _bd_tiefe_anwenden(self, plan, qty, mh_aktiv=False):
+        """Die Markttiefe in den Plan legen (emm1432) - `industry.
+        plan_mit_markttiefe` mit den Buechern des letzten Abrufs.
+
+        Nichts geschieht ohne Buecher, bei eingefrorenem Plan
+        (`_bd_ladder_ctx` -> None; der Schnappschuss traegt die Tiefe vom
+        Einfriertag selbst) und mit Multi-Hub-Buechern (`mh_aktiv`: dort
+        kommt das Material schon aus den gescannten Buechern, emm1217)."""
+        if not plan or mh_aktiv:
+            return plan
+        try:
+            obs = (self._bd_ladder_ctx(qty) or {}).get("obs")
+            if not obs:
+                return plan
+            _avg = ((getattr(self, "_bd_opts", None) or {})
+                    .get("average_prices") or {})
+            return industry.plan_mit_markttiefe(
+                plan, obs, (getattr(self, "_bd_pricemap", None) or {}).get,
+                _avg.get)
+        except Exception as _e1432:
+            self._log_exception("Build plan: market depth", str(_e1432))
+            return plan
+
+    def _bd_kauf_pfn(self):
+        """DIE ROH-PREISFUNKTION DER EINKAUFSART des offenen Bauplans
+        (emm1446): im Buy-Modus die Buy-Order-Regel (`BuyOrderPreis`), sonst
+        der Sell-Preis. Ohne Fracht. EINE Stelle fuer alles, was neben
+        `rebuild()` Materialkosten rechnet (Decryptor-Rangliste,
+        Datacore-Kosten, Ruecklaeufer-Gutschrift) - die dritte Durchsicht
+        fand dort ueberall `_bd_pricemap.get`, also Sell-Preise unter einem
+        Buy-Kopf."""
+        f = getattr(self, "_bd_kauf_pfn_aktiv", None)
+        if f is not None:
+            return f
+        return (getattr(self, "_bd_pricemap", None) or {}).get
+
+    def _bd_gebaut_buch_ids(self, plan, type_id, pfn, fp, obs):
+        """GEBAUTE TEILE, FUER DIE EIN ORDERBUCH LOHNT (emm1450): ihr
+        guenstigster Kaufpreis (mit Fracht) liegt UNTER den Baukosten - der
+        Plan baut sie nur, weil Zutaten im Lager liegen o. ae. Ohne Buch
+        kann `plan_mit_teilkauf` die guenstigen Orders nicht pruefen (die
+        Buecher werden sonst nur fuer die KAUFLISTE geholt).
+        -> type_ids ohne Buch. Je Plan-Fingerabdruck einmal gerechnet."""
+        try:
+            _alt = getattr(self, "_bd_gebaut_buch_memo", None)
+            if _alt and _alt[0] == fp:
+                ids = _alt[1]
+            else:
+                ids = []
+                _opts = dict(getattr(self, "_bd_opts", None) or {})
+                if not _opts.get("force_build"):
+                    _roh = (getattr(self, "_bd_pricemap", None) or {}).get
+                    _enden = {int(_t) for _t in
+                              (self._bd_enden(type_id) or ())}
+                    for _t in (plan.get("build_runs") or {}):
+                        if int(_t) <= 0 or int(_t) in _enden:
+                            continue
+                        _a = pfn(_t) if _roh(_t) else None
+                        if _a is None:
+                            continue
+                        _b = industry.build_cost(
+                            _t, pfn, self._bd_recipes,
+                            dict(_opts, force_build=False))
+                        if _b is not None and _a < _b:
+                            ids.append(int(_t))
+                self._bd_gebaut_buch_memo = (fp, ids)
+            return [_t for _t in ids if _t not in (obs or {})]
+        except Exception as _e1450:
+            self._log_exception("Build plan: order books for built parts",
+                                str(_e1450))
+            return []
+
+    def _bd_teilkauf_anwenden(self, plan, type_id, qty, pfn, names,
+                              fp=None, mh_aktiv=False):
+        """BAUEN ODER KAUFEN MIT DER MARKTTIEFE (emm1441) -
+        `industry.plan_mit_teilkauf` mit den Buechern des letzten Abrufs.
+
+        `plan` traegt die Tiefe schon (`_bd_tiefe_anwenden`). Jeder Versuch
+        laeuft durch DIESELBE Rechenkette wie der Plan (`_bd_plan_kette`,
+        dann wieder die Tiefe) und wird nur uebernommen, wenn die
+        Gesamtkosten sinken. Nichts geschieht ohne Buecher, ohne
+        Tiefe-Zuschlag, bei eingefrorenem Plan (kein `_bd_ladder_ctx`) und
+        mit Multi-Hub-Buechern. Das Ergebnis wird je Plan-Fingerabdruck und
+        Buecher-Stand gemerkt - `rebuild()` laeuft oft."""
+        if not plan or mh_aktiv:
+            return plan
+        try:
+            # (emm1450) OHNE die fruehere Schranke "nur mit Tiefe-Zuschlag":
+            # auch ein GEBAUTES Teil kann guenstigere Orders im Buch haben.
+            obs = (self._bd_ladder_ctx(qty) or {}).get("obs")
+            if not obs:
+                return plan
+            _key = (fp, id(obs), len(obs), float(plan.get("total_cost") or 0))
+            _alt = getattr(self, "_bd_teilkauf_cache", None)
+            if _alt and _alt[0] == _key:
+                return _alt[1]
+            _rec = self._bd_recipes
+            _opts = dict(getattr(self, "_bd_opts", None) or {})
+            _roh = (getattr(self, "_bd_pricemap", None) or {}).get
+            _mit_fracht = (plan.get("reprocess") or {}).get("mit_fracht")
+
+            def _kette(caps):
+                _p, _pf, _m = self._bd_plan_kette(
+                    type_id, qty, pfn, _rec, dict(_opts, teil_kauf=dict(caps)),
+                    None, names, alt=None)
+                if not _p:
+                    return None
+                if (_mit_fracht is not None
+                        and isinstance(_p.get("reprocess"), dict)):
+                    _p["reprocess"]["mit_fracht"] = _mit_fracht
+                return self._bd_tiefe_anwenden(_p, qty)
+
+            def _bau(tid):
+                return industry.build_cost(
+                    tid, pfn, _rec, dict(_opts, force_build=False))
+
+            def _auf(tid):
+                _a, _r = pfn(tid), _roh(tid)
+                if _a is None or _r is None:
+                    return 0.0
+                return max(0.0, float(_a) - float(_r))
+
+            # (emm1450) NIE GETEILT: die Endprodukte - und was der Nutzer
+            # erzwungen hat ("Use what you have": eigener Bestand oder ein
+            # laufender Job; "Ignore cost - always build": alles Gebaute).
+            _sp1450 = set()
+            try:
+                _sp1450 |= {int(_t) for _t in (self._bd_enden(type_id) or ())}
+            except Exception:
+                pass
+            if _opts.get("force_build"):
+                _sp1450 |= {int(_t) for _t in (plan.get("build_runs") or {})}
+            elif _opts.get("prefer_build_if_owned"):
+                _sp1450 |= {int(_t) for _t in (plan.get("stock_used") or {})}
+                _sp1450 |= {int(_t) for _t in
+                            (_opts.get("job_angefangen") or ())}
+            # ... und was er vom Bauen ausgenommen hat (Blacklist, "nie
+            # bauen", Reaktionen aus) - ein Versuch dort teilt nie.
+            for _k1450 in ("never_build", "excluded"):
+                _sp1450 |= {int(_t) for _t in (_opts.get(_k1450) or ())}
+            if not _opts.get("build_reactions", True):
+                _sp1450 |= {int(_t) for _t in
+                            (getattr(_rec, "reaction_products", None) or ())}
+            _p2b1450 = getattr(_rec, "product_to_bp", None) or {}
+
+            def _out1450(tid):
+                _e = _p2b1450.get(tid)
+                return (_e[2] or 1) if _e else 0
+
+            neu = industry.plan_mit_teilkauf(plan, _kette, obs, _bau, _auf,
+                                             sperre=_sp1450, out_fn=_out1450)
+            self._bd_teilkauf_cache = (_key, neu)
+            if neu is not plan:
+                self._log_step(
+                    "plan window: part buy %s saves %.0f" % (
+                        sorted((int(_t), int(_q)) for _t, _q in
+                               (neu.get("teil_kauf") or {}).items()),
+                        float(neu.get("teil_kauf_spart") or 0)))
+            return neu
+        except Exception as _e1441:
+            self._log_exception("Build plan: part buy", str(_e1441))
+            return plan
 
     def _bd_update_esi_stand(self, stand=None):
         """Kopfzeile "Bestand (ESI)" im Bauplan neu beschriften.
@@ -16077,13 +17074,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._bau_rail_idle_css = idle
         _first = {"v": True}
 
-        def header(text, color):
+        def header(text, color, rechts=None):
             l = QLabel(text); l.setObjectName("Muted")
             top = 2 if _first["v"] else 13
             _first["v"] = False
             l.setStyleSheet(f"font-size:11px; letter-spacing:2px; font-weight:800; "
                             f"color:{color}; padding:{top}px 6px 4px;")
-            rv.addWidget(l)
+            if rechts is None:
+                rv.addWidget(l)
+                return
+            # (emm1489) ein Knopf rechts neben der Ueberschrift (das "?")
+            _hz = QHBoxLayout(); _hz.setContentsMargins(0, 0, 0, 0)
+            _hz.addWidget(l); _hz.addStretch(); _hz.addWidget(rechts)
+            rv.addLayout(_hz)
 
         def page_btn(text, idx, icon=None):
             b = QPushButton(text); b.setStyleSheet(idle)
@@ -16104,7 +17107,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Capital-Modus ("da hats noch Platz, dann kann er aus der Sidebar
         # weg"): der Ausloeser steht damit direkt bei dem, was er ausloest
         # (Preset waehlen -> suchen), und die Rail ist reine Navigation.
-        header(t("PLANNING"), theme.AMBER)
+        # "?" DER RECHTEN LEISTE (emm1489): erklaert jeden Eintrag in
+        # einem Satz, ohne die Seite zu wechseln (`help:rail`).
+        self.rail_hilfe_btn = self._hilfe_knopf("rail")
+        self.rail_hilfe_btn.setToolTip(
+            t("Explains every entry of this bar in one sentence."))
+        header(t("PLANNING"), theme.AMBER, rechts=self.rail_hilfe_btn)
         b_scan = page_btn(t("Scanner"), 0, icon="search")
         rv.addSpacing(2)
         b_myblue = page_btn(t("My blueprints"), 1, icon="blueprint")
@@ -16707,6 +17715,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             except Exception as _e1360:
                 self._log_exception("Plan progress on page open",
                                     str(_e1360))
+        if idx == 1:                                     # emm1377
+            # Seit dem letzten Blick kann ein Plan dazugekommen oder
+            # abgeschlossen worden sein - "Hide planned" liest neu.
+            _cb1377 = getattr(self, "bp_cb_frei", None)
+            if _cb1377 is not None and _cb1377.isChecked():
+                try:
+                    self._apply_bp_filter()
+                except Exception as _e1377:
+                    self._log_exception("Hide planned on page open",
+                                        str(_e1377))
         if idx in (1, 5):                                # emm985
             try:
                 self._econ_neu_wenn_veraltet()
@@ -16830,6 +17848,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             config.save_settings(self.settings)
             if hasattr(self, "_reload_saved_plans"):
                 self._reload_saved_plans()
+            self._bau_kosten_neu_nach_done()                    # emm1417
             self._flash_tip(_txtf("„{name}“ is open again").format(name=_lbl))
             return
         _txt = _txtf("Mark \u201e{name}\u201c as completed?\n\nThe plan then counts as "
@@ -16878,9 +17897,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         config.save_settings(self.settings)
         if hasattr(self, "_reload_saved_plans"):
             self._reload_saved_plans()
+        self._bau_kosten_neu_nach_done()                        # emm1417
         self._flash_tip(
             t("\u201e{name}\u201c completed \u2713").format(name=_lbl)
             + (t(" \u00b7 reservation released") if _war_res else ""))
+
+    def _bau_kosten_neu_nach_done(self):
+        """Nach "Done" / "Reopen" (emm1417): die Baukosten je Item
+        (`_pf_bau_kosten`) entstehen in `_recompute` - gemerkt wird hier
+        nur, DASS sie veraltet sind. Neu bewertet wird beim naechsten
+        Betreten der Sell list (`_sell_tab_betreten`); sonst stuende ein
+        eben erledigter Plan dort erst nach dem naechsten "Refresh".
+        NICHT sofort rechnen: "Done" wird in "My build plans" gedrueckt,
+        die ganze Portfolio-Rechnung gehoert nicht in diesen Klick."""
+        self._pf_bau_veraltet = True
+        self._sell_geladen_at = 0       # neue Zeilen -> Hub-Preise frisch
 
     def _plan_buendel_mitglieder_plaene(self, plan):
         """Die gespeicherten Einzelplaene, die in DIESEM Buendel stecken
@@ -18847,7 +19878,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         sonst der damals in der Funfact-Statistik gemerkte (emm573), sonst
         KEINE Zahl - es wird nichts nachgeschaetzt. Mitglieder eines
         archivierten Buendels zaehlen nicht einzeln."""
-        alt = config.bauplan_archiv_lesen() or []
+        alt = config.bauplan_archiv_kurz() or []
         kinder = {str(q) for p in alt for q in (p.get("quellen") or [])}
         ff = ((self.settings.get("funfact") or {}).get("plaene") or {}
               if isinstance(self.settings.get("funfact"), dict) else {})
@@ -19249,6 +20280,39 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             except Exception:
                 _pm_mat = pm
                 _frz_ts = None
+        # (emm1446) EINKAUFSART DES PLANS: ein im Buy-Modus gespeicherter,
+        # NICHT eingefrorener Plan rechnet auch auf der Karte mit
+        # Buy-Order-Preisen - dieselbe Regel wie das Fenster
+        # (`BuyOrderPreis`). Die MATERIAL-Preistabelle wird dafuer
+        # umgestellt (Baum, Plan und Fracht lesen sie alle); der Verkauf
+        # bleibt bei `pm`. Nicht mit Kauf-Hubs (dort sperrt das Fenster den
+        # Modus); eingefroren gilt der Schnappschuss.
+        # (emm1447) Die Sperre des Fensters haengt an GEWAEHLTEN Kauf-Hubs
+        # (`_bd_buy_hub_locs`), nicht am Schalter `multi_hub_an`.
+        if (str(p.get("kauf_modus") or "") == "buy" and not _frz
+                and not (p.get("buy_hub_a") or p.get("buy_hub_b")
+                         or p.get("buy_hub_c"))):
+            try:
+                from .mw_helpers import BuyOrderPreis as _BOP1446
+                _hub1446 = p.get("buy_hub_a")
+                _bm1446 = {}
+                for _s1446 in (self._bau_plan_snapshot(_hub1446) or []):
+                    try:
+                        _bk1473 = store.kauf_zu_schlagen(_s1446)
+                        if _bk1473 > 0:
+                            _bm1446[int(_s1446["type_id"])] = _bk1473
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                _brk1446 = self._fees_for_hub(
+                    self.settings, self.settings.get("fees_char_id"),
+                    _hub1446 or "jita")[1]
+                _basis1446 = _BOP1446(_bm1446, _pm_mat.get, _brk1446,
+                                      self._overbid_price)
+                _pm_mat = {_t1446: _basis1446(_t1446)
+                           for _t1446 in (set(_pm_mat) | set(_bm1446))
+                           if _basis1446(_t1446) is not None}
+            except Exception as _e1446:
+                self._log_exception("Plan card: buy order mode", str(_e1446))
         # PLAN-SCHNAPPSCHUSS ZUERST (Korrektur Sitzung 9, ZWEITER Anlauf):
         # der erste Frozen-Fix nahm nur die eingefrorene PREISTABELLE und
         # plante damit NEU - gegen den LIVE-Bestand. Seit dem Einfrieren ist
@@ -20983,7 +22047,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.bp_cb_invent.setToolTip(
             t("Additionally shows (violet) T2 blueprints you CAN build from your T1 "
               "blueprints via invention - with cost/profit including the expected "
-              "invention cost. T2 you already own are not listed twice."))
+              "invention cost. T2 you already own are not listed twice. Untick "
+              "both BPO and BPC to see only these."))
         # STANDARD-HAKEN (Nutzer, Sitzung 16): "standardmaessig haette ich da
         # gerne angehakt nur Endprodukte und Erfindbare T2 sowie nur
         # profitabel". Components und Reactions sind Zwischenstufen - sie
@@ -21089,6 +22154,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.bp_cb_missing.toggled.connect(
             lambda _c=False: (self._bp_myb_cat_fuellen(), self._apply_bp_filter()))
         frow.addWidget(self.bp_cb_missing)
+        # (emm1377) VERPLANTE AUSBLENDEN (Nutzer 12.12.2026: "einen knopf
+        # der alle Blueprints ausblenden soll, die ich gerade in aktiven
+        # Bauplaenen offen habe"). Reiner Ansichts-Filter, Vorgabe AUS,
+        # gemerkt wie die anderen Haken (`_FILTER_WIDGETS`).
+        self.bp_cb_frei = QCheckBox(t("Hide planned"))
+        self.bp_cb_frei.setIcon(icons.icon("clipboard"))
+        self.bp_cb_frei.setToolTip(t(
+            "Hides every blueprint whose product one of your open build "
+            "plans already builds – frozen or not. Completed and archived "
+            "plans do not count. The whole row disappears, even if the plan "
+            "needs only some of your copies."))
+        self.bp_cb_frei.stateChanged.connect(self._apply_bp_filter)
+        frow.addWidget(self.bp_cb_frei)
         frow.addStretch()
         lay.addLayout(frow)
         frow2.addStretch()
@@ -21228,6 +22306,17 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # "vs. Ø90d" direkt neben Sold/day (emm499) - beide sind der
         # Markt-Gesundheitsblick derselben Historie.
         _hbp.moveSection(_hbp.visualIndex(18), _hbp.visualIndex(16) + 1)
+        # (emm1460) Legende an/aus, gleich neben den Spalten.
+        self.bp_legende_btn = QPushButton(t("Legend"))
+        self.bp_legende_btn.setIcon(icons.icon("info"))
+        self.bp_legende_btn.setCheckable(True)
+        self.bp_legende_btn.setChecked(bool(self.settings.get("bp_legende", True)))
+        self.bp_legende_btn.setToolTip(t(
+            "Shows or hides the explanation of the colours and signs to the "
+            "right of the table."))
+        self.bp_legende_btn.toggled.connect(
+            lambda an: self._bp_legende_umschalten(an))
+        frow2.addWidget(self.bp_legende_btn)
         frow2.addWidget(_bp_cols_btn)
 
         self.bp_table.verticalHeader().setVisible(False)
@@ -21270,7 +22359,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 return
             QTableWidget.keyPressEvent(self.bp_table, ev)
         self.bp_table.keyPressEvent = _bp_table_key
-        lay.addWidget(self.bp_table, 1)
+        _mitte1460 = QHBoxLayout()
+        _mitte1460.setContentsMargins(0, 0, 0, 0); _mitte1460.setSpacing(8)
+        _mitte1460.addWidget(self.bp_table, 1)
+        self.bp_legende = self._bp_legende_bauen()
+        _mitte1460.addWidget(self.bp_legende)
+        lay.addLayout(_mitte1460, 1)
+        # erst NACH dem Einhaengen (setVisible ohne Layout = eigenes Fenster)
+        self.bp_legende.setVisible(self.bp_legende_btn.isChecked())
 
     def _reload_my_blueprints(self, *, overlay=True):
         from ..sprache import t as _txt   # `t` ist hier lokal belegt
@@ -21352,6 +22448,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # besessenem Blueprint (Endprodukt, Component ODER Reaction). Nur
             # möglich, wenn Baurezepte (SDE) geladen UND ein Markt-Scan da ist.
             profit_by_bp = {}
+            # (emm1385) BAUZEIT JE STUECK FUER "ISK/h": ein gemeinsamer
+            # Merker fuer alle Zeilen (wie im Scanner).
+            _zeit1385, _kost1385 = {}, {}
             econ_ready = False
             # Quelle ZUERST lesen und den Schnappschuss ausdruecklich von
             # ihr holen (emm985) - sonst koennte ein Scan zwischen beiden
@@ -21376,12 +22475,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 recipes = industry.recipes_cached()
                 # Blueprint-type_id -> (Produkt-type_id, activity). Alle baubaren
                 # Aktivitäten: MANUFACTURING (Endprodukte + Components) UND REACTION.
-                bp_to_product = {}
-                for pid, (bp_id, act, _q) in recipes.product_to_bp.items():
-                    if act in (industry.MANUFACTURING, industry.REACTION):
-                        # bei Kollision Manufacturing bevorzugen (wie in Recipes)
-                        if bp_id not in bp_to_product or act == industry.MANUFACTURING:
-                            bp_to_product[bp_id] = (pid, act)
+                bp_to_product = industry.bp_zu_produkt(recipes)
                 # Blueprint-type_id -> (Produkt-type_id, activity) schon oben.
                 # Gruppennamen der PRODUKTE holen (für Component-Erkennung).
                 _prod_ids = [m[0] for m in bp_to_product.values()]
@@ -21403,12 +22497,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     _race_map = {}
 
                 def tech_of(product_id):
-                    meta = (catmap.get(product_id) or (None, None, None))[2]
-                    if meta == 2:
-                        return "T2"
-                    if meta == 14:
-                        return "T3"
-                    return "T1"
+                    return industry.tech_stufe(
+                        (catmap.get(product_id) or (None, None, None))[2])
                 pm = {s["type_id"]: s["sell_min"] for s in snapshot if s["sell_min"] > 0}
                 # EINKAUF = pm (Hub oben). VERKAUF = sell_pm (emm998).
                 sell_pm = pm if not _sz998["eigen"] else {
@@ -21425,12 +22515,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _brk = float(self.settings.get("broker_fee_pct", 0) or 0) / 100.0
 
                 def classify(product_id, activity):
-                    if activity == industry.REACTION or product_id in recipes.reaction_products:
-                        return "reaction"
-                    gname = prod_group.get(product_id, "") or ""
-                    if "Component" in gname or "Construction" in gname:
-                        return "component"
-                    return "end"
+                    return industry.produkt_klasse(
+                        product_id, activity, recipes.reaction_products,
+                        prod_group.get(product_id, ""))
 
                 try:
                     # (emm1224) ueber die Leih-Sicht: My Blueprints
@@ -21593,16 +22680,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         except Exception:
                             _best = None
                         if _best and _best.get("profit_unit") is not None:
+                            # (emm1385) DIESELBE ZEIT WIE IM SCANNER
+                            # (`build_time_per_unit`: eigene Jobzeit je Stueck
+                            # plus die der selbst gebauten Vorstufen, anteilig).
+                            # Vorher die alte Kategorien-Zeitschaetzung (mit
+                            # emm1385 entfernt): sie reichte Stueckzahlen
+                            # weiter, wo Runs gemeint waren - eine Buzzard
+                            # "brauchte" 516'810 Runs Fuel Block (240'616 h),
+                            # ISK/h stand auf 19 bzw. bei Munition auf 0
+                            # (Nutzer 12.12.2026: "isk per hour 0 ?").
                             try:
-                                o2 = dict(opts)
-                                o2["inv_decryptor_map"] = {bp_type: _best["dv"]}
-                                pm_res = industry.plan_materials(
-                                    [(product_id, _best["opt_qty"])],
-                                    pm.get, recipes, o2)
-                                secs = float(pm_res.get("total_time", 0.0))
+                                _spu = float(industry.build_time_per_unit(
+                                    product_id, pm.get, recipes, opts,
+                                    _zeit1385, _kost1385) or 0.0)
                             except Exception:
-                                secs = 0.0
-                            _spu = secs / _best["opt_qty"] if _best["opt_qty"] else 0.0
+                                _spu = 0.0
                             hours = _spu / 3600.0 if _spu > 0 else 0.0
                             isk_h = (_best["profit_unit"] / hours) if hours > 0 else None
                             entry.update(cost_unit=_best["cost_unit"], sell=sell,
@@ -21631,13 +22723,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                 cost_unit = total / out_per_run
                                 net_sell = sell * (1 - _tax - _brk)
                                 profit = net_sell - cost_unit
-                                try:
-                                    pm_res = industry.plan_materials(
-                                        [(product_id, out_per_run)], pm.get, recipes, opts)
-                                    secs = float(pm_res.get("total_time", 0.0))
+                                try:              # emm1385, s. oben
+                                    secs_per_unit = float(
+                                        industry.build_time_per_unit(
+                                            product_id, pm.get, recipes, opts,
+                                            _zeit1385, _kost1385) or 0.0)
                                 except Exception:
-                                    secs = 0.0
-                                secs_per_unit = secs / out_per_run if out_per_run else secs
+                                    secs_per_unit = 0.0
                                 hours = secs_per_unit / 3600.0 if secs_per_unit > 0 else 0.0
                                 isk_h = (profit / hours) if hours > 0 else None
                                 entry.update(cost_unit=cost_unit, sell=sell,
@@ -21647,6 +22739,27 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                             pass
                     profit_by_bp[bp_type] = entry
 
+            # (emm1460) OHNE PASSENDE PREISE FEHLT NUR DIE RECHNUNG, NICHT
+            # DIE LISTE. Nutzer 16.12.2026: "ic hsuche die Rhea finde sie
+            # aber nicht mehr" - der letzte Scan stammte von RD-G2R, der Hub
+            # oben war Jita, und die erfindbaren T2 entstanden nur im
+            # Preis-Zweig. Sein Entscheid: "ja anzeigen immer, Preise kommen
+            # dann mit dem scannen". `stamm` ist bewusst NICHT
+            # `profit_by_bp`: Build from stock und die Multiplan-Vorschlaege
+            # lesen dort "gerechnet" heraus.
+            stamm = {}
+            if not econ_ready and industry.sde_ready():
+                try:
+                    stamm, _inv1460 = self._bp_ohne_preise(
+                        rows, industry.recipes_cached())
+                    rows.extend(_inv1460)
+                except Exception as _e1460:
+                    stamm = {}
+                    # de_scan4: aus - Beschriftung fuer fehler.log, nicht Oberflaeche
+                    self._log_exception("My Blueprints: rows without prices",
+                                        str(_e1460))
+                    # de_scan4: an
+
             # Namen auflösen (ein Batch-Abruf über die vorhandene Hilfe).
             tids = [b["type_id"] for b in rows if b.get("type_id")]
             # PRODUKTE MIT (Nutzer 30.09.2026: "nur Nummern" im Vorschlags-
@@ -21655,6 +22768,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # Blaupausen-Namen bzw. "#id" zurueck.
             tids += [int(e["product_id"]) for e in profit_by_bp.values()
                      if isinstance(e, dict) and e.get("product_id")]
+            tids += [int(e["product_id"]) for e in stamm.values()]
             # DAS T1-URSPRUNGSBLUEPRINT EINER ERFINDBAREN ZEILE MIT (emm631,
             # Discord "Robust" 18.10.2026: "bei manchen BPCs fehlt der Name
             # im Invent-Tooltip"). `_inventable_rows_from` setzt
@@ -21822,6 +22936,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return {"rows": rows, "names": names, "mock": used_mock,
                     "volmap": volmap, "absatz": absatz, "trend": trend,
                     "profit_by_bp": profit_by_bp, "econ_ready": econ_ready,
+                    "stamm": stamm,              # emm1460
                     "hub_falsch": not _hub_ok,
                     # ZU WELCHEM SCAN dieser Stand gehoert (emm985) - seit
                     # emm986 IMMER, auch wenn wegen "Hub oben != Scan" nicht
@@ -21894,6 +23009,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 runs = b.get("runs", -1)
                 runs_txt = "\u221e" if (b.get("is_bpo") or runs == -1) else str(runs)
                 econ = profit_by_bp.get(tid)
+                _st1460 = econ or (res.get("stamm") or {}).get(tid) or {}
                 if econ:
                     category = econ["category"]
                     cat_txt = (cat_label.get(category, "\u2013"), None)
@@ -21925,9 +23041,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         sell_txt = (t("no seller"), -1e18)
                         is_profit = False
                 else:
-                    category = None
-                    cat_txt = ("\u2013", None)
-                    tech_txt = ("\u2013", None)
+                    # (emm1460) ohne Preise: Kategorie und Tech kennt die
+                    # Zeile trotzdem - die Filter wirken wie sonst auch.
+                    category = _st1460.get("category")
+                    cat_txt = (cat_label.get(category, "\u2013"), None)
+                    tech_txt = (_st1460.get("tech") or "\u2013", None)
                     dash = ("\u2013", -1e18)
                     cost_txt = sell_txt = prof_txt = iskh_txt = dash
                     is_profit = False
@@ -21939,9 +23057,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     t("several") if b.get("_ort_gemischt")
                     else (loc_names.get(lid) or (f"#{lid}" if lid else "\u2013")))
                 # Produkt-type_id für „→ Bauplan“ (aus der Ökonomie-Rechnung).
-                product_id = None
-                if econ is not None:
-                    product_id = econ.get("product_id")
+                product_id = _st1460.get("product_id")
+                # Absatz und Trend gehoeren zur Preisrechnung: ohne sie wird
+                # auch keine Historie geholt - also Strich statt "?".
+                _pid_hist = product_id if econ else None
                 # dec_anzeige: der gespeicherte Schluessel bleibt deutsch,
                 # die Zelle nicht (s. mw_basis.KEIN_DECRYPTOR).
                 _dec_txt = ((dec_anzeige(econ.get("decryptor")) or "\u2013", None)
@@ -21983,18 +23102,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                        if econ and econ.get("profit") is not None else None)
                 _marge_txt = (f"{_mg:+.1f} %", _mg) if _mg is not None else ("\u2013", -1e18)
                 # ABSATZ (emm349): Ø Stueck/Tag am Hub, "?" = noch keine Historie.
-                _abs = (res.get("absatz") or {}).get(int(product_id)) if product_id else None
-                if product_id and _abs is not None:
+                _abs = (res.get("absatz") or {}).get(int(product_id)) if _pid_hist else None
+                if _pid_hist and _abs is not None:
                     _abs_txt = (f"{_abs:,.1f}".replace(",", "'") if _abs < 10
                                 else f"{_abs:,.0f}".replace(",", "'"), _abs)
-                elif product_id and not res.get("hist_region"):
+                elif _pid_hist and not res.get("hist_region"):
                     # REGION UNBEKANNT (emm838): der Hub ist eine Struktur,
                     # deren Region sich nicht aufloesen liess. Frueher stand
                     # hier stillschweigend die Zahl aus THE FORGE - eine
                     # Auskunft ueber einen Markt, an dem der Nutzer gar nicht
                     # handelt. Lieber ehrlich nichts sagen.
                     _abs_txt = (t("no data"), -1.0)
-                elif product_id:
+                elif _pid_hist:
                     _abs_txt = ("?", -1.0)
                 else:
                     _abs_txt = ("\u2013", -1.0)
@@ -22004,8 +23123,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # risiko, dass es ein market scam ist ... ist hoch").
                 from .mw_helpers import preis_abweichung as _pabw499
                 _tr = ((res.get("trend") or {}).get(int(product_id))
-                       if product_id else None)
-                _hatp499 = bool(product_id)
+                       if _pid_hist else None)
+                _hatp499 = bool(_pid_hist)
                 _vs90_txt = self._trend_pct_zelle(
                     _pabw499(econ.get("sell") if econ else None,
                              (_tr or {}).get("o90")), _hatp499)
@@ -22071,10 +23190,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                             it.setIcon(icon)
                         # Echte EVE-Marktkategorie + Tech-Meta fürs Dropdown-
                         # Filtern (Schiffe/Module/Munition, T1/T2/T3 …).
-                        it.setData(Qt.UserRole + 4, econ.get("cat_id") if econ else None)
-                        it.setData(Qt.UserRole + 5, econ.get("meta") if econ else None)
-                        it.setData(Qt.UserRole + 6, econ.get("group_id") if econ else None)
-                        it.setData(Qt.UserRole + 14, econ.get("race") if econ else None)
+                        it.setData(Qt.UserRole + 4, _st1460.get("cat_id"))
+                        it.setData(Qt.UserRole + 5, _st1460.get("meta"))
+                        it.setData(Qt.UserRole + 6, _st1460.get("group_id"))
+                        it.setData(Qt.UserRole + 14, _st1460.get("race"))
                         it.setData(Qt.UserRole + 8, tid)   # Blueprint-eigene type_id
                         it.setData(Qt.UserRole + 9, bool(b.get("is_bpo")))
                         it.setData(Qt.UserRole + 11, b.get("_cid"))   # Besitzer-Charakter
@@ -22087,12 +23206,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                 _txt("Inventable from your \u201e{t1}\u201c.\n"
                                      "Build cost/profit INCLUDING the expected "
                                      "invention cost (datacores, failed attempts, "
-                                     "ME 2/TE 4 without decryptor).").format(t1=_t1nm))
+                                     "ME 2/TE 4 without decryptor).").format(t1=_t1nm)
+                                if econ else
+                                _txt("Inventable from your \u201e{t1}\u201c.\n"
+                                     "Cost and profit appear after a market "
+                                     "scan for the hub at the top.").format(t1=_t1nm))
                     if inv_from:
                         it.setData(TON_ROLLE, _inv_tint)
                         if j == 0:
                             it.setForeground(QColor(theme.VIOLET))   # emm405
-                    if j == 16 and product_id:
+                    if j == 16 and _pid_hist:
                         if _abs is None:
                             it.setForeground(QColor(theme.MUTED))
                             it.setToolTip(t("Market history not loaded yet \u2013 it is "
@@ -22110,7 +23233,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                             it.setToolTip(t("\u00d8 {v} sold per day at the hub "
                                             "(last 30 days, market history).").format(
                                 v=_abs_txt[0]))
-                    if j == 18 and product_id:
+                    if j == 18 and _pid_hist:
                         # Zell-Tooltip (emm499): die Schnitte und Bewegungen
                         # hinter der Zahl - NEUTRAL, keine Bewertung.
                         if _tr:
@@ -22197,7 +23320,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             elif not econ_ready:
                 self.bp_status.setText(_txt(
                     "{n} blueprints loaded. For profit/ISK per hour: load recipes "
-                    "(Scanner: \u201eLoad recipes\u201c) + one market scan.").format(n=len(rows)))
+                    "(Scanner: \u201eLoad recipes\u201c) + one market scan.").format(
+                        # emm1460: erfindbare Zeilen sind kein Besitz
+                        n=sum(1 for b in rows if not b.get("_inventable_from"))))
             else:
                 n_calc = sum(1 for e in profit_by_bp.values()
                              if e.get("profit") is not None)
@@ -22309,6 +23434,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         show_inv = self.bp_cb_invent.isChecked() if hasattr(self, "bp_cb_invent") else True
         search_txt = (self.bp_search.currentText().strip().lower()
                      if hasattr(self, "bp_search") else "")
+        # (emm1377) Produkte, die ein offener Bauplan schon baut - nur mit
+        # dem Haken "Hide planned"; bei jedem Filterlauf frisch aus den
+        # gespeicherten Plaenen (ein Plan kann seither dazugekommen sein).
+        _cb1377 = getattr(self, "bp_cb_frei", None)
+        _in_plan1377 = (plaene_bau_items(self.settings.get("bau_saved_plans"))
+                        if _cb1377 is not None and _cb1377.isChecked()
+                        else set())
+        _weg1377 = 0
         shown = 0
         for r in range(t.rowCount()):
             cell = t.item(r, 0)
@@ -22338,7 +23471,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # denn sie sind weder das eine noch das andere.
                 if not show_inv:
                     visible = False
-                if not (show_bpo and show_bpc):
+                # (emm1384) NUR EINER der beiden Type-Haken ab = Filter nach
+                # BESITZ, die Inventable-Zeilen fallen weg (emm403). BEIDE ab
+                # = "zeig mir nur, was ich erfinden kann" (Nutzer 12.12.2026:
+                # "kann ich direkt nur diese anzeigen lassen ?" -> "Ja,
+                # einbauen"). In dieser Stellung war die Liste bisher leer.
+                if show_bpo != show_bpc:
                     visible = False
             else:
                 is_bpo_row = bool(cell.data(Qt.UserRole + 9))
@@ -22371,6 +23509,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 visible = False
             if visible and search_txt and search_txt not in cell.text().lower():
                 visible = False
+            # (emm1377) als LETZTES, damit die Zahl "hidden" nur zaehlt,
+            # was allein dieser Haken wegnimmt.
+            if visible and _in_plan1377:
+                try:
+                    _pid1377 = int(cell.data(Qt.UserRole + 2) or 0)
+                except (TypeError, ValueError):
+                    _pid1377 = 0
+                if _pid1377 in _in_plan1377:
+                    visible = False
+                    _weg1377 += 1
             t.setRowHidden(r, not visible)
             if visible:
                 shown += 1
@@ -22379,7 +23527,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if hasattr(self, "bp_status"):
             base = self.bp_status.text().split("  |  ")[0]
             self.bp_status.setText(
-                base + "  |  " + _txt("{n} shown").format(n=shown))
+                base + "  |  " + _txt("{n} shown").format(n=shown)
+                + ((" · " + _txt("{k} hidden (in build plans)").format(
+                    k=_weg1377)) if _weg1377 else ""))
 
     def _apply_missing_blueprints_display(self, want_cat, want_group, want_meta, search_txt="",
                                           want_race=None):
@@ -22761,6 +23911,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Regler "Invention jobs at once" je Blaupause (emm328): kommt aus dem
         # Plan; alte Plaene ohne Feld starten links (1 Kopie).
         self._bd_inv_split = self._inv_split_aus_plan(p)
+        self._bd_t1_eigen = self._t1_eigen_aus_plan(p)   # emm1457
         self._bd_cl = set(p.get("checkliste") or ())     # Checkliste (emm1044)
         self._bd_cl_hand = {str(k): bool(v) for k, v in
                             (p.get("checkliste_hand") or {}).items()}   # emm1046
@@ -22777,6 +23928,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # gerade angehakt war) - "wenn ich den Bauplan öffne, sollte ESI das
         # checken" gilt für JEDES Öffnen, nicht nur wenn's zufällig vorher an war.
         self._bd_restore_assets_toggle = True
+        # (emm1445) Die Einkaufsart des Plans (Sell = Sofortkauf, Buy =
+        # eigene Buy-Orders) kommt mit - fehlt das Feld, Sofortkauf.
+        self._bd_restore_buy = (str(p.get("kauf_modus") or "") == "buy")
         # Eingefrorenen Zustand des Plans übergeben ({} = Plan war ausdrücklich
         # NICHT eingefroren; open_build_detail konsumiert das Pending).
         self._bd_frozen_pending = p.get("frozen") or {}
@@ -24032,6 +25186,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                 "structure order book could not be "
                                 "refreshed – prices may be stale")
                         if _seite_h == "buy":
+                            # (emm1472) die eigene Buy-Order muss auch die
+                            # Orders der Region schlagen, die bis hierher
+                            # reichen - wie am NPC-Hub (emm1120).
+                            self._struktur_kauf_regional(
+                                _loc["structure"], _bl, tids, ueberbieten=True)
                             books[_key] = {
                                 int(_t2): _buy_eintrag(
                                     (_b or {}).get("buy"), _geb_h)
@@ -24097,7 +25256,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     "seiten": _seiten733, "gebuehr": _geb733,
                     "ts": _t.time(), "tids": list(tids)}
 
+        import time as _t1469
+        self._bd_mh_scan_seit = _t1469.monotonic()
+
         def done(res):
+            self._bd_mh_scan_seit = None
             self._bd_mh_stand = res or {}
             self._bd_plan_cache = None     # neue Preise -> Plan muss neu
             if fertig is not None:
@@ -24107,6 +25270,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     self._log_exception("Multi-Hub: fertig()", str(_f_err))
 
         def fail(msg):
+            self._bd_mh_scan_seit = None
             self._bd_mh_stand = {"books": {}, "fehler": {"*": str(msg)[:160]},
                                  "ts": None, "tids": []}
             if fertig is not None:
@@ -26057,6 +27221,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _r9["stage"] = "Invention-Quelle"
             # de_scan2: an
                 _r9["inv_quelle"] = True
+        # WAS DAS LAGER DECKT, BRAUCHT KEINE BLAUPAUSE (emm1465, s.
+        # `bp_aus_lager`). Die Zeile bleibt stehen (der Reiter zeigt die
+        # ganze Kette), verlangt aber keine Runs mehr und zaehlt nirgends
+        # als fehlend. AUSNAHME: die T1-Blaupause einer Invention - dort
+        # faellt nur der BAU weg, die Versuche brauchen sie weiter.
+        from .mw_helpers import bp_aus_lager as _bal1465
+        _lag1465 = (_bal1465(
+            type_id, (getattr(self, "_bd_plan_ref", None) or {}).get("plan"),
+            recipes) if type_id is not None else {})
+        for _r9 in rows:
+            if _r9.get("blacklist"):
+                continue
+            _u1465 = _lag1465.get(int(_r9.get("tid") or 0))
+            if _u1465 is None:
+                continue
+            _r9["runs"] = _r9["plan_runs"] = 0
+            if not _r9.get("inv_quelle"):
+                _r9["unnoetig"] = _u1465
+                _r9["copies"] = 0
         # Reihenfolge = Bau-Reihenfolge von unten nach oben innerhalb der
         # Reaktionen, danach Komponenten, zuletzt das Endprodukt oben.
         # de_scan2: aus  (Kategorie-SCHLUESSEL, Anzeige via _kategorie_anzeige)
@@ -26103,6 +27286,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             (r["name"], 1) for r in rows
             if not r.get("inventable")
             and not r.get("blacklist")          # emm1028: nie kaufen
+            and not r.get("unnoetig")           # emm1465: nichts zu bauen
             and not (r.get("have") or 0) and not (r.get("bpc_runs") or 0)
             # IM JOB = BESESSEN (emm507): eine Blaupause im Kopier-/
             # Forschungsjob gehoert ihm - sie zu kaufen waere doppelt.
@@ -26137,6 +27321,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _tip1130 = t("On your blacklist: the plan neither builds nor buys this item.")
                 status_txt = t("on blacklist \u2013 provided, no blueprint needed")
                 status_col = theme.MUTED
+            elif r.get("unnoetig"):
+                # NICHTS ZU BAUEN (emm1465): aus dem Lager oder nur Vorstufe
+                # davon. Der Besitz steht weiter daneben.
+                have_txt = ("\u2013" if have is None else str(have) if have
+                            else f"{bpc_runs} Runs (BPC)" if bpc_runs else "0")
+                if r["unnoetig"] == "lager":
+                    _tip1130 = t("Your stock covers this item completely. The plan builds none of it.")
+                    status_txt = t("in stock \u2713 \u2013 no blueprint needed")
+                    status_col = theme.GREEN
+                else:
+                    _tip1130 = t("Only needed to build a part that the plan takes from your stock.")
+                    status_txt = t("not used by this plan \u2013 no blueprint needed")
+                    status_col = theme.MUTED
             elif r["runs"] <= 0 < r.get("plan_runs", 0):
                 # ALLES GEBAUT (emm1015): fuer 0 offene Runs braucht es keine
                 # Blaupause - kein Fehlen, kein "zu wenig", egal was im
@@ -26204,8 +27401,26 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # trotzdem, sonst zeigt die Tabelle fälschlich "fehlt komplett"
                 # für Items, die man tatsächlich (teilweise) bauen kann.
                 have_txt = f"{bpc_runs} Runs (BPC)"
+                # (emm1453) DIE T1-QUELLE DER INVENTION ZAEHLT BEIDES: die
+                # Runs fuer den Bau des T1-Teils UND die Invention-Versuche
+                # (jeder verbraucht einen Run einer T1-Kopie). Discord-
+                # Meldung 15.12.2026: "Retriever Blueprint ... 1 Runs (BPC)
+                # ... enough (via BPC)" - fuer 5 Versuche fehlten Runs.
+                _invr1453 = 0
+                if r.get("inv_quelle"):
+                    for _i1453 in (getattr(self, "_bd_invention_needs", None)
+                                   or {}).values():
+                        try:
+                            if int(_i1453.get("t1") or 0) == int(r["bp_id"]):
+                                _invr1453 += int(_i1453.get("attempts") or 0)
+                        except (TypeError, ValueError, AttributeError):
+                            continue
+                _bau1453 = int(r["runs"] or 0)
+                r = dict(r, runs=_bau1453 + _invr1453)
                 if bpc_runs >= r["runs"]:
-                    _tip1130 = t("No original, but your copies carry enough runs for this plan.")
+                    _tip1130 = (t("No original, but your copies carry enough runs: {bau} for building and {inv} invention attempts. No copying needed.").format(
+                        bau=_bau1453, inv=_invr1453) if _invr1453 else
+                        t("No original, but your copies carry enough runs for this plan."))
                     status_txt = t("enough \u2713 (via BPC)")
                     status_col = theme.GREEN
                 else:
@@ -26274,7 +27489,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             else:
                 _tip1130 = t("You own neither an original nor a copy. Buy or copy {n} before you start.").format(n=r["copies"])
                 have_txt = "0"
-                status_txt = t("completely missing \u2013 you need {n}").format(n=r['copies'])
+                status_txt = t("completely missing \u2013 you need {n}").format(
+                    n=max(1, int(r['copies'] or 0)))      # emm1465: Invention-Quelle
                 status_col = theme.RED
                 n_missing += 1
                 n_missing_by_stage[r["stage"]] = n_missing_by_stage.get(r["stage"], 0) + 1
@@ -28155,6 +29371,124 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 raus[ziel[0]] = min(float(me_global), me_wert)
         return raus
 
+    def _bp_ohne_preise(self, rows, recipes):
+        """(Stammdaten je Blaupause, erfindbare T2-Zeilen) fuer "My
+        blueprints", wenn nicht gerechnet werden kann (emm1460): kein Scan
+        oder der Scan stammt nicht vom Hub oben. Dieselben Bausteine wie der
+        Preis-Zweig (`_inventable_rows_from`, `industry.bp_zu_produkt`,
+        `produkt_klasse`, `tech_stufe`) - nur ohne jede Zahl."""
+        inv = self._inventable_rows_from(rows, recipes.invention_for_bpc)
+        ziel = industry.bp_zu_produkt(recipes)
+        typen = {int(b["type_id"]) for b in list(rows) + inv if b.get("type_id")}
+        prods = [ziel[b][0] for b in typen if b in ziel]
+
+        def _hol(fn, *a):
+            try:
+                return fn(*a) or {}
+            except Exception:
+                return {}
+        kat = _hol(industry.item_category_map)
+        rasse = _hol(industry.item_race_map)
+        gruppe = _hol(industry.group_names, prods) if prods else {}
+        stamm = {}
+        for b in typen:
+            if b not in ziel:
+                continue
+            pid, akt = ziel[b]
+            cat_id, group_id, meta = kat.get(pid) or (None, None, None)
+            stamm[b] = {
+                "product_id": pid,
+                "category": industry.produkt_klasse(
+                    pid, akt, recipes.reaction_products, gruppe.get(pid, "")),
+                "tech": industry.tech_stufe(meta), "meta": meta,
+                "cat_id": cat_id, "group_id": group_id,
+                "race": rasse.get(pid)}
+        return stamm, inv
+
+    def _bp_legende_bauen(self):
+        """LEGENDE rechts neben der Tabelle (emm1460, Nutzer 16.12.2026:
+        "rechts neben der Tabelle in my blueprints eine Legende anzubringen
+        was was ist, aslo bsp Violett hintergrund = von T1 auf T2
+        erfindbar"). Nur was die Tabelle WIRKLICH zeigt, mit denselben
+        Farben aus `theme` und derselben Schwelle `BAU_VOL_DUENN`."""
+        from PySide6.QtWidgets import QScrollArea
+        innen = QWidget()
+        v = QVBoxLayout(innen)
+        v.setContentsMargins(12, 10, 12, 10); v.setSpacing(5)
+        self._bp_legende_lbls = []
+
+        def kopf(text, oben=8):
+            if self._bp_legende_lbls:
+                v.addSpacing(oben)
+            k = QLabel(text)
+            k.setStyleSheet(f"color:{theme.AMBER}; font-weight:800; "
+                            f"font-size:{theme.FS_SMALL}; letter-spacing:1px; "
+                            f"background:transparent;")
+            v.addWidget(k); self._bp_legende_lbls.append(k)
+
+        def zeile(farbe, zeichen, text, grund=None):
+            """Links das Zeichen so, wie es in der Tabelle steht, rechts
+            was es heisst."""
+            r = QHBoxLayout(); r.setSpacing(8)
+            z = QLabel(zeichen)
+            z.setFixedWidth(64)
+            z.setAlignment(Qt.AlignCenter)
+            z.setStyleSheet(
+                f"color:{farbe}; font-size:{theme.FS_SMALL}; font-weight:700; "
+                f"padding:2px 0; background:{grund or 'transparent'};")
+            b = QLabel(text); b.setWordWrap(True)
+            b.setStyleSheet(f"color:{theme.TEXT}; font-size:{theme.FS_SMALL}; "
+                            f"background:transparent;")
+            r.addWidget(z, 0, Qt.AlignTop); r.addWidget(b, 1)
+            v.addLayout(r); self._bp_legende_lbls.append(z)
+            self._bp_legende_lbls.append(b)
+
+        _v = QColor(theme.VIOLET)
+        _hauch = f"rgba({_v.red()},{_v.green()},{_v.blue()},42)"
+        kopf(t("BLUEPRINT"))
+        zeile(theme.TEXT, t("Name"), t("You own this blueprint."))
+        zeile(theme.VIOLET, t("Name"), t(
+            "You can invent this T2 from a T1 blueprint you own. You do not "
+            "own the T2 yet."), grund=_hauch)
+        zeile(theme.RED, "\u26a0 " + t("Name"), t(
+            "You do not own this one (only with \u201eShow missing\u201c)."))
+        kopf(t("RUNS"))
+        zeile(theme.TEXT, "\u221e", t("Original (BPO): unlimited runs."))
+        zeile(theme.TEXT, "77", t("Copies (BPC): runs of all copies together."))
+        kopf(t("PROFIT, MARGIN, ISK/H"))
+        zeile(theme.GREEN, "+", t("Building earns money."))
+        zeile(theme.RED, "\u2212", t("Building loses money."))
+        zeile(theme.AMBER, t("no offer"), t(
+            "Nobody sells this item at the sell hub."))
+        zeile(theme.TEXT, "\u2013", t(
+            "No prices yet \u2013 run \u201eMarket scan\u201c, then load again."))
+        kopf(t("SOLD/DAY"))
+        zeile(theme.AMBER, "3", t("Thin market: fewer than {n} per day.").format(
+            n=f"{self.BAU_VOL_DUENN:g}"))
+        zeile(theme.RED, "0", t("Not traded in the last 30 days."))
+        zeile(theme.MUTED, "?", t("Market history is still loading."))
+        kopf(t("VS. 90D AVG"))
+        zeile(theme.TEXT, "+200 %", t(
+            "Price now compared with the 90-day average. A very high plus can "
+            "be a fake price."))
+        v.addStretch()
+
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setFixedWidth(250)
+        sc.setWidget(innen)
+        sc.setObjectName("Card")
+        return sc
+
+    def _bp_legende_umschalten(self, an):
+        """Legende zeigen/verstecken - die Wahl bleibt gemerkt."""
+        self.settings["bp_legende"] = bool(an)
+        config.save_settings_async(self.settings)
+        _w = getattr(self, "bp_legende", None)
+        if _w is not None:
+            _w.setVisible(bool(an))
+
     @staticmethod
     def _inventable_rows_from(owned_rows, invention_for_bpc):
         """Aus besessenen T1-Blueprints die ERFINDBAREN T2-Blueprints ableiten
@@ -28215,8 +29549,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         buy = (plan or {}).get("buy") or {}
         stock_used = (plan or {}).get("stock_used") or {}
         out = []
+        # (emm1442) TEILS GEKAUFT, TEILS GEBAUT (emm1441): das Item hat
+        # eine echte Bau-Zeile - "nicht eingeplant, Kaufen billiger" waere
+        # dort falsch.
+        _teil1442 = {int(_t) for _t, _q in
+                     ((plan or {}).get("teil_kauf") or {}).items()
+                     if float(_q or 0) > 0}
         for tid, q in buy.items():
-            if q > 0 and is_manufactured_fn(tid):
+            if q > 0 and is_manufactured_fn(tid) and tid not in _teil1442:
                 out.append((tid, int(q), "buy"))
         for tid, q in stock_used.items():
             if (q > 0 and tid not in (built_tids or set())
@@ -29256,14 +30596,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # (2) Ohne inv_skill_modifier gilt die Basis-Erfolgschance
                 #     OHNE Skills - der Best-Case hat Encryption V + beide
                 #     Datacore-Skills V = x1,4583 (1 + 5/40 + 10/30):
-                #     Invention-Kosten waren ~46 % zu hoch.
+                #     Invention-Kosten waren ~46 % zu hoch. (emm1467) Bei
+                #     drei Science-Skills (Capital-Teile, Jaeger) x1,625.
                 _floor_rig = (self._ME_RIG_PCT.get(2, 2.4)
                               * max(v for v, _l in self._SEC_LEVELS))
                 build_opts["rig_me_map"] = {
                     tid: _floor_rig for tid in recipes.product_to_bp}
-                _mod = 1.0 + 5 / 40.0 + 10 / 30.0
+                _ism = industry.bp_invention_skills_map()
                 build_opts["inv_skill_modifier"] = {
-                    bp: _mod for bp in recipes.invention_for_bpc}
+                    bp: industry.invention_best_modifier(_iv[0], _ism)
+                    for bp, _iv in recipes.invention_for_bpc.items()}
                 self._last_floor_opts = dict(build_opts)
             _diag = {}
             # emm587: Auto-Nachscan wie bei Daytrade - NUR "under" hat das
@@ -30021,27 +31363,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         selling = set(getattr(self, "_sell_order_ids", None) or set())
         return owned, selling
 
-    def _cart_conflict_filter(self, items, needed=None, qty_out=None,
-                              plan_stock=None, show_all=False,
-                              copy_mode=False, copy_qty=None):
-        from ..sprache import t as _txt   # `t` ist hier lokal belegt
-        """Warnt, wenn Items schon im Bestand oder in offenen Orders sind, bevor
-        sie in die Einkaufsliste wandern. items = [(tid, name)];
-        needed = optional {tid: benoetigte Menge} - damit zeigt der Dialog
-        Benoetigt/Besitze/Fehlt mit Ampelfarben statt nur „ist schon da".
-        qty_out = optionales dict; wird mit {tid: MENGE FUER DEN WAGEN}
-        gefuellt. Ohne das legt der Aufrufer die volle Plan-Menge in den
-        Wagen, obwohl der Dialog die Fehlmenge anzeigt - genau der vom
-        Nutzer gemeldete Fehler ("so kaufe ich viel zu viel ein").
-        Rueckgabe: die tatsaechlich hinzuzufuegende Liste (kann leer sein)."""
-        # "BUY DATACORES/DECRYPTORS" AUS HEISST AUS (Nutzer-Befund, Sitzung
-        # 20): "wenn ich keine Datacores kaufen will, dann will ich keine
-        # kaufen, Punkt." Die beiden Haken wirkten nur auf den Weg, der die
-        # Invention-Mengen NACHTRAEGLICH anhaengt (_plan_to_cart). Der
-        # Materialien-Reiter listet Datacores und Decryptoren aber als ganz
-        # normale Materialzeilen - ueber "Einkaufsliste erstellen" landeten
-        # sie trotzdem im Wagen und im Multibuy.
-        # HIER ist die richtige Stelle: beide Wege gehen durch diesen Filter.
+    def _einkauf_inv_aus(self):
+        """Invention-Material, das NICHT gekauft wird (emm1409, aus
+        `_cart_conflict_filter` herausgeloest - EINE Stelle fuer das
+        Einkaufsfenster des Bauplans und fuer die Liste, die er fuer die
+        Shopping list ablegt): die Schalter "Buy datacores/decryptors" und
+        erledigte Invention (emm637). -> Menge von type_ids."""
         _inv_aus = set()
         if not bool(self.settings.get("bau_buy_datacores", True)):
             for _i in (getattr(self, "_bd_invention_needs", None) or {}).values():
@@ -30077,6 +31404,33 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 (_fertig637 if _bp637 in _ged637 else _noch637).update(
                     _inv_posten(_i637 or {}))
             _inv_aus |= (_fertig637 - _noch637)
+        return _inv_aus
+
+    def _cart_conflict_filter(self, items, needed=None, qty_out=None,
+                              plan_stock=None, show_all=False,
+                              copy_mode=False, copy_qty=None):
+        from ..sprache import t as _txt   # `t` ist hier lokal belegt
+        """Warnt, wenn Items schon im Bestand oder in offenen Orders sind, bevor
+        sie in die Einkaufsliste wandern. items = [(tid, name)];
+        needed = optional {tid: benoetigte Menge} - damit zeigt der Dialog
+        Benoetigt/Besitze/Fehlt mit Ampelfarben statt nur „ist schon da".
+        qty_out = optionales dict; wird mit {tid: MENGE FUER DEN WAGEN}
+        gefuellt. Ohne das legt der Aufrufer die volle Plan-Menge in den
+        Wagen, obwohl der Dialog die Fehlmenge anzeigt - genau der vom
+        Nutzer gemeldete Fehler ("so kaufe ich viel zu viel ein").
+        Rueckgabe: die tatsaechlich hinzuzufuegende Liste (kann leer sein)."""
+        # "BUY DATACORES/DECRYPTORS" AUS HEISST AUS (Nutzer-Befund, Sitzung
+        # 20): "wenn ich keine Datacores kaufen will, dann will ich keine
+        # kaufen, Punkt." Die beiden Haken wirkten nur auf den Weg, der die
+        # Invention-Mengen NACHTRAEGLICH anhaengt (_plan_to_cart). Der
+        # Materialien-Reiter listet Datacores und Decryptoren aber als ganz
+        # normale Materialzeilen - ueber "Einkaufsliste erstellen" landeten
+        # sie trotzdem im Wagen und im Multibuy.
+        # HIER ist die richtige Stelle: beide Wege gehen durch diesen Filter.
+        # (emm1409) die Rechnung steht in `_einkauf_inv_aus` - dieselbe
+        # Menge nimmt der Bauplan aus der Liste, die er fuer die Shopping
+        # list ablegt (`_bd_einkauf_merken`).
+        _inv_aus = self._einkauf_inv_aus()
         if _inv_aus:
             items = [(t, n) for t, n in items if int(t) not in _inv_aus]
         owned, selling = self._owned_and_selling()
@@ -30151,7 +31505,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                          for _t, _n in items]
         non_conflict = [(t, n) for t, n in items if int(t) not in cids]
         dlg = MinimizableDialog(self._tool_parent())
-        dlg.setWindowTitle(_txt("Already on hand \u2013 what do you have where?"))
+        # EIN NAME FUER KNOPF UND FENSTER (emm1493, Nutzer-Bild 18.12.2026):
+        # im Bauplan oeffnet "Create shopping list" dieses Fenster - es hiess
+        # trotzdem "Already on hand ...". Der Titel bleibt fuer den Handel
+        # (dort warnt das Fenster vor dem, was man schon hat); der Bauplan
+        # (`copy_mode`) nennt seine Einkaufsliste beim Namen.
+        dlg.setWindowTitle(
+            _txt("Shopping list of this build plan") if copy_mode else
+            _txt("Already on hand \u2013 what do you have where?"))
         dlg.setMinimumWidth(820)
         # BREITER ALS DIE ALTEN 900 px (emm558, Nutzer-Screenshot: "ausserdem
         # ist jeweils die Namens Collumn abgeschnitten"). Neun Spalten, davon
@@ -30247,14 +31608,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         tree.setIconSize(QSize(22, 22))   # gleiche Groesse wie Material-/BP-Tab
         tree.setHeaderLabels([_txt("Item / character"), _txt("Required"), _txt("Owned"),
                               _txt("at build location"), _txt("Missing"),
-                              _txt("To cart"), _txt("Buffer"), _txt("m³"),
+                              _txt("To buy"), _txt("Buffer"), _txt("m³"),
                               _txt("Status")])
         tree.headerItem().setToolTip(6,
-            _txt("What the buffer adds on top – „To cart“ already "
-                 "contains it. 0 % means no extra."))
+            _txt("What the buffer adds on top \u2013 \u201eTo buy\u201c already contains it. 0 % means no extra."))
         tree.headerItem().setToolTip(7,
-            _txt("Packaged volume of the quantity in „To cart“ – the same "
-                 "value the build plan charges freight on."))
+            _txt("Packaged volume of the quantity in \u201eTo buy\u201c \u2013 the same value the build plan charges freight on."))
         # "GEBRAUCHT" IST DER VOLLE BEDARF - UND DAS MUSS DASTEHEN
         # (emm669, Nutzer-Befund 24.10.2026). Sein Amarr-Bild: Platinum
         # GEBRAUCHT 139'356, BESITZE 4'192, FEHLT 8'352. Wer die ersten
@@ -30409,9 +31768,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     # hervorgehoben, und der Tooltip sagt, wofuer sie gilt.
                     it.setForeground(5, QColor(theme.MUTED))
                     it.setToolTip(5, _txt(
-                        "Only relevant if you tick this row on purpose - the "
-                        "plan builds this item, so nothing goes to the cart "
-                        "for it."))
+                        "Only relevant if you tick this row on purpose - the plan builds this item, so nothing goes to the shopping list for it."))
                 # DIE RECHNUNG JE ZEILE AUSSCHREIBEN (emm669): der
                 # Spaltenkopf erklaert die Regel, diese Zeile nennt die
                 # Zahlen. `need - missing` ist exakt das, was der Plan
@@ -30502,11 +31859,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                 n=f"{_resv:,}".replace(",", "'"))
                             + (f" ({MainWindowHelpers.reservierung_text(_h9)})"
                                if _h9 else (f" ({_pl9})" if _pl9 else ""))
-                            + _txt(". This plan must therefore not schedule "
-                                "them. Release the reservation on the other "
-                                "plan's card ( button) or finish "
-                                "that plan \u2013 then it is freed "
-                                "automatically.")))
+                            + _txt(". This plan must therefore not schedule them. Release the reservation on the other plan's card (the lock button) or finish that plan \u2013 then it is freed automatically.")))
                     else:
                         it.setText(3, _txt("0  \u2013 not on site"))
                         it.setToolTip(3, _txt("NOTHING of it lies at the build location. You own it, but elsewhere \u2013 "
@@ -30617,8 +31970,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             """
             _s = float(self.settings.get("bau_buy_surplus", 0) or 0)
             tree.headerItem().setText(
-                5, _txt("To cart (+{p} %)").format(p=f"{_s:g}")
-                if _s > 0 else _txt("To cart"))
+                5, _txt("To buy (+{p} %)").format(p=f"{_s:g}")
+                if _s > 0 else _txt("To buy"))
             for _it, _roh, _tid in _puffer_zeilen:
                 if _roh is None:
                     _it.setText(5, "–"); _it.setText(6, ""); _it.setText(7, "–")
@@ -30662,7 +32015,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _nn = ", ".join(str(n) for _t, n in non_conflict[:6])
             if len(non_conflict) > 6:
                 _nn += f" \u2026 (+{len(non_conflict) - 6})"
-            note = QLabel(_txt("\u2795 Into the cart without demand ({n}): ").format(
+            note = QLabel(_txt("\u2795 Into the shopping list without demand ({n}): ").format(
                 n=len(non_conflict)) + _nn)
             note.setWordWrap(True)
             note.setStyleSheet(f"font-size:11px; color:{theme.GREEN};")
@@ -30715,6 +32068,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _copy_note = QLabel("")
             _copy_note.setWordWrap(True)
 
+            _kop1447 = [False]      # emm1447: hat `_copy_rows` kopiert?
+
             def _copy_rows(feld, was):
                 # Ein getippter, noch nicht bestaetigter Puffer gilt auch
                 # hier: wer die Zahl aendert und sofort auf Kopieren drueckt,
@@ -30754,6 +32109,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _posten, _skipped, _gebaut_raus = einkauf_posten(
                     rows, feld, getattr(self, "_bd_plan_builds", None),
                     nur_tids=_haken783)
+                # (emm1448) DER NAME FUERS SPIEL KOMMT FRISCH AUS DEM SPEICHER
+                # (den `resolve_names` und der Tageslauf heilen) - nicht aus
+                # der Zeile, die beim Oeffnen des Fensters entstand. Und was
+                # dann noch doppelt vergeben ist, wird GENANNT.
+                try:
+                    _nf1448 = store.cached_names(
+                        [int(_p[0]) for _p in _posten])
+                    _dp1448 = store.doppelte_namen_ids(
+                        [int(_p[0]) for _p in _posten])
+                except Exception:
+                    _nf1448, _dp1448 = {}, set()
+                _posten = [(_t, (_nf1448.get(int(_t)) or _n0), _q0)
+                           for _t, _n0, _q0 in _posten]
+                _dn1448 = [str(_n0) for _t, _n0, _q0 in _posten
+                           if int(_t) in _dp1448]
                 for _tid, _nm, _q in _posten:
                     # PUFFER wie im Einkaufswagen (Nutzer). Derselbe Helfer
                     # und dieselbe Einstellung `bau_buy_surplus`, die auch der
@@ -30784,6 +32154,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # Ueberschriften). Der Einkaufswagen schickt sie auch nicht.
                 from PySide6.QtWidgets import QApplication as _QA
                 _QA.clipboard().setText("\n".join(_lines))
+                _kop1447[0] = True
+                if copy_mode:
+                    self._cl_merken("einkauf")           # emm1431
                 _copy_note.setStyleSheet(f"color:{theme.GREEN}; "
                                          f"font-size:13px;")
                 _copy_note.setText(
@@ -30794,6 +32167,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         n=len(_gebaut_raus)) if _gebaut_raus else "")
                     + (_txt(" \u2013 {n} unticked, not copied").format(
                         n=_n_ab783) if _n_ab783 else ""))
+                if _dn1448:
+                    # (emm1448) sichtbar IM Dialog, amber statt gruen.
+                    _copy_note.setStyleSheet(f"color:{theme.AMBER}; "
+                                             f"font-size:13px;")
+                    _copy_note.setText(_copy_note.text() + " \u2013 " + _txt(
+                        "\u26a0 {n} name(s) are used by two different items "
+                        "in EVE ({names}) \u2013 check in the game that the "
+                        "right one was inserted.").format(
+                            n=len(_dn1448), names=", ".join(_dn1448[:3])))
                 self._flash_tip(
                     _txt("{n} {what} copied \u2713 \u2013 {k} without a resolved name "
                          "skipped ({names})").format(n=_n, what=was, k=len(_skipped),
@@ -30843,14 +32225,52 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # falls die Entscheidung nochmal kippt.
             # emm724 (Nutzer: "Copy ALL missing Materials / Copy: Jita /
             # Copy: 4-HWWF"): der Sammel-Knopf sagt ausdruecklich ALLE.
-            _b_miss = QPushButton(_txt("Copy ALL missing materials"))
+            # (emm1387) DER NAME SAGT, WOHIN (Nutzer 12.12.2026: "aendere den
+            # Copy all missing materials so dass man weiss das man direkt aus
+            # sell ordern kauft (clipboard)" -> "Ja, so nennen"): das Paar zum
+            # Knopf darueber, "-> Shopping list (buy orders)". Mit mehreren
+            # Kauf-Hubs heisst er weiter ausdruecklich ALL (emm724), s. u.
+            _b_miss = QPushButton(_txt("Copy for Multibuy (sell orders)"))
             _b_miss.setIcon(icons.icon("clipboard"))
             _b_miss.setStyleSheet(_amber)
-            _b_miss.setToolTip(_txt("Only what the PLAN does not cover \u2013 the actual shopping list. If the "
-                                    "top says \u201e0 to buy\u201c, there is nothing to copy here (built/covered does "
-                                    "not count as missing)."))
-            _b_miss.clicked.connect(
-                lambda: _copy_rows("missing", _txt("missing item(s)")))
+            _b_miss.setToolTip(_txt("Copies the list to the clipboard \u2013 paste it into Multibuy in the game to "
+                                    "buy straight from sell orders. Only what the PLAN does not cover \u2013 the "
+                                    "actual shopping list. If the top says \u201e0 to buy\u201c, there is nothing "
+                                    "to copy here (built/covered does not count as missing)."))
+            # (emm1430) auch hier: an welchem Hub wird gekauft?
+            # (emm1439) ERST KOPIEREN, DANN FRAGEN - die Frage haelt das
+            # Kopieren nicht auf.
+            def _miss_klick1445():
+                # (emm1445) SCHLUPFLOCH: ein im BUY-MODUS gerechneter Plan
+                # kauft grosse Mengen, die er im Sofortkauf selbst baute -
+                # wer diese Liste in Multibuy einfuegt, kauft sich doch
+                # durch das Orderbuch. Vorher fragen; bei Nein wird NICHTS
+                # kopiert (hier schuetzt die Frage das Geld, anders als die
+                # Hub-Frage).
+                if getattr(self, "_bd_buy_ansicht", False):
+                    from PySide6.QtWidgets import QMessageBox as _QMB1445
+                    _r1445 = _QMB1445.question(
+                        dlg, _txt("Plan is set to buy orders"),
+                        _txt("This build plan is calculated for your own "
+                             "buy orders (switch \u201eBuy\u201c). Its "
+                             "shopping list is not meant for buying right "
+                             "away: in Multibuy large quantities eat into "
+                             "the sell orders and cost more than the plan "
+                             "shows.\n\nCopy for Multibuy anyway?"),
+                        _QMB1445.Yes | _QMB1445.No, _QMB1445.No)
+                    if _r1445 != _QMB1445.Yes:
+                        self.statusBar().showMessage(_txt(
+                            "Nothing copied. For buying right away, switch "
+                            "the build plan to \u201eSell\u201c first."))
+                        return
+                # (emm1447) Die Hub-Frage nur, wenn wirklich etwas in die
+                # Zwischenablage ging - vorher kam sie auch nach "Nothing
+                # copied" und meldete danach "Copied for {hub}".
+                _kop1447[0] = False
+                _copy_rows("missing", _txt("missing item(s)"))
+                if _kop1447[0]:
+                    self._hub_kauf_bestaetigt()
+            _b_miss.clicked.connect(lambda: _miss_klick1445())
 
             # -> SHOPPING LIST (emm1256, Nutzer 05.12.2026: "da braucht es
             # einen button oder moeglichkeit aus der Shopping List im
@@ -30902,17 +32322,51 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 if self._shopping_liste_fragen(_neu, False, dlg):
                     dlg.reject()
                     self._zur_shopping_liste()
-            _b_wagen1256 = QPushButton(_txt("\u2192 Shopping list (buy orders)"))
+            # (emm1400, Nutzer 13.12.2026: "Wenn wir das so machen muessen wir
+            # im Bauplan auch nicht mehr den knopf haben 'Shopping List (Buy
+            # orders)' sondern der knopf muss ja dann nur noch heissen 'Go to
+            # Shopping List' und dann wird man zur shopping liste gebracht
+            # und es wird der Plan im Dropdown gewaehlt von dem aus man zur
+            # Shopping Liste gefuehrt wurde"). Die Liste leitet die Zeilen
+            # selbst aus dem eingefrorenen Plan ab - kopiert wird nichts
+            # mehr; `_in_den_wagen1256` liegt still.
+            def _zur_liste1400():
+                from .mw_helpers import sh_listen_eintraege
+                _pid = getattr(self, "_bd_open_plan_id", None)
+                _ok = _pid is not None and any(
+                    _e["waehlbar"] and _e["key"] == str(_pid)
+                    for _e in sh_listen_eintraege(self.settings))
+                if not _ok:
+                    _copy_note.setStyleSheet(f"color:{theme.AMBER}; "
+                                             f"font-size:13px;")
+                    _copy_note.setText(_txt(
+                        "Save and freeze this plan first \u2013 the shopping "
+                        "list only lists frozen build plans."))
+                    # DER KNOPF, DER FEHLT, BLINKT (emm1414, Nutzer-Bild
+                    # 13.12.2026: "wenn ich auf go to shopping List klicke
+                    # und Plan nicht gefreezet ist, sollte der Freeze Plan
+                    # button oben Blinken"): ungespeichert -> "Save build
+                    # plan", gespeichert aber nicht eingefroren -> "Freeze
+                    # plan". Derselbe Rahmen wie bei der Checkliste.
+                    _ziel1414 = getattr(
+                        self, "_bd_save_btn" if _pid is None else "_bd_frozen_btn",
+                        None)
+                    self._bd_liste_blink_ziel = _ziel1414        # b-Suite
+                    try:
+                        self._cl_blinken(_ziel1414, schlaege=20)
+                    except Exception as _e1414:
+                        self._log_exception("Go to Shopping List: blink",
+                                            str(_e1414))
+                    return
+                dlg.reject()
+                self._sh_listen_setzen(False, [str(_pid)])
+                self._cl_merken("einkauf")               # emm1431
+                self._zur_shopping_liste()
+            _b_wagen1256 = QPushButton(_txt("Go to Shopping List"))
             _b_wagen1256.setIcon(icons.icon("cart"))
             _b_wagen1256.setStyleSheet(_amber)
-            _b_wagen1256.setToolTip(_txt(
-                "Puts all missing materials on the shopping list in the left "
-                "sidebar \u2013 ticked rows only, quantities including the "
-                "buffer. They are added as buy orders: the Buy button there "
-                "copies the price that outbids the best buy order by one "
-                "tick. Only works while the shopping list is empty, so "
-                "nothing is bought twice."))
-            _b_wagen1256.clicked.connect(lambda: _in_den_wagen1256())
+            _b_wagen1256.setToolTip(_txt("Opens the shopping list in the left sidebar with this build plan chosen. The list works out what the plan is still missing by itself \u2013 buy there with buy orders or from sell orders. The plan must be saved and frozen."))
+            _b_wagen1256.clicked.connect(lambda: _zur_liste1400())
 
             # EINE EINKAUFSLISTE JE HUB (emm723, Nutzer 25.10.2026: "man
             # muesste dann ja 2 shoppinglists kreaieren koennen fuers
@@ -30993,6 +32447,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     return
                 from PySide6.QtWidgets import QApplication as _QA2
                 _QA2.clipboard().setText("\n".join(_lines_h))
+                if copy_mode:
+                    self._cl_merken("einkauf")           # emm1431
                 _copy_note.setStyleSheet(f"color:{theme.GREEN}; "
                                          f"font-size:13px;")
                 _copy_note.setText(
@@ -31041,6 +32497,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # jedes Hub-Knopfs nennt sie beim Namen (emm1219).
             _close = QPushButton(_txt("Close")); _close.clicked.connect(dlg.reject)
             _close.setIcon(icons.icon("close"))
+            if _hub_btns:
+                # neben "Copy: <Hub>" bleibt der Sammel-Knopf ALL (emm724).
+                _b_miss.setText(_txt("Copy ALL for Multibuy (sell orders)"))
             row.insertWidget(0, _b_miss)
             for _i_d, _bh_d in enumerate(_hub_btns):
                 row.insertWidget(1 + _i_d, _bh_d)
@@ -31141,9 +32600,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _rig = (self._ME_RIG_PCT.get(2, 2.4)
                         * max(v for v, _l in self._SEC_LEVELS))
                 opts["rig_me_map"] = {_pid: _rig for _pid in recipes.product_to_bp}
-                _mod = 1.0 + 5 / 40.0 + 10 / 30.0
+                _ism = industry.bp_invention_skills_map()
                 opts["inv_skill_modifier"] = {
-                    bp: _mod for bp in recipes.invention_for_bpc}
+                    bp: industry.invention_best_modifier(_iv[0], _ism)
+                    for bp, _iv in recipes.invention_for_bpc.items()}
             price_map = {s["type_id"]: s["sell_min"]
                          for s in snapshot if s["sell_min"] > 0}
             tree = industry.build_tree(tid, price_map.get, recipes, opts)
@@ -31242,7 +32702,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._fav_aktion(menu, tid, name, tabelle=self.hold_table, zeile=row)
         a_batch = None
         if len(sel_rows) > 1:
-            a_batch = menu.addAction(t("\u2192 selection into the cart ({n} items)").format(n=len(sel_rows)))
+            a_batch = menu.addAction(t("\u2192 selection into the shopping list ({n} items)").format(n=len(sel_rows)))
         chosen = menu.exec(self.hold_table.viewport().mapToGlobal(pos))
         if a_floor is not None and chosen == a_floor:
             self._show_floor_breakdown(
@@ -31255,14 +32715,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         elif chosen == a_buy:
             added = self._hold_add_rows([row])
             self.statusBar().showMessage(
-                t("{name} added to the shopping cart.").format(
+                t("{name} added to the shopping list.").format(
                     name=name.replace('\u2605 ', '')) if added else
-                t("Already in the shopping cart."))
+                t("Already in the shopping list."))
         elif a_batch is not None and chosen == a_batch:
             added = self._hold_add_rows(sel_rows)
-            self._flash_tip(t("{n} \u2192 shopping cart \u2713").format(n=added))
+            self._flash_tip(t("{n} \u2192 shopping list \u2713").format(n=added))
             self.statusBar().showMessage(
-                t("{n} swing items added to the shopping cart.").format(n=added))
+                t("{n} swing items added to the shopping list.").format(n=added))
 
     # ---- Region trading ----------------------------------------------------
     _RG_PRESETS = [
@@ -33700,17 +35160,17 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._fav_aktion(menu, tid, name, tabelle=self.rg_table, zeile=row)
         a_batch = None
         if len(sel_rows) > 1:
-            a_batch = menu.addAction(t("\u2192 selection into the cart ({n} items)").format(n=len(sel_rows)))
+            a_batch = menu.addAction(t("\u2192 selection into the shopping list ({n} items)").format(n=len(sel_rows)))
         chosen = menu.exec(self.rg_table.viewport().mapToGlobal(pos))
         if chosen == a_open:
             self.open_ingame_market(tid)
         elif chosen == a_buy:
             added = self._rg_add_rows([row])
-            self.statusBar().showMessage(t("{name} added to the shopping cart.").format(name=name) if added
-                                         else t("Already in the shopping cart."))
+            self.statusBar().showMessage(t("{name} added to the shopping list.").format(name=name) if added
+                                         else t("Already in the shopping list."))
         elif a_batch is not None and chosen == a_batch:
             added = self._rg_add_rows(sel_rows)
-            self._flash_tip(t("{n} \u2192 shopping cart \u2713").format(n=added))
+            self._flash_tip(t("{n} \u2192 shopping list \u2713").format(n=added))
             self.statusBar().showMessage(t("{n} items added to the shopping list.").format(n=added))
 
     # ---- shared order-ladder panel (Daytrade / Swing / Regional) -----------
@@ -33982,6 +35442,77 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             out[t] = {"sell": list(b.get("sell", [])), "buy": list(b.get("buy", [])),
                       "ids": dict(b.get("ids") or {})}     # emm322
         return out
+
+    def _struktur_system(self, structure):
+        """Sonnensystem einer Spieler-Struktur oder None (nur aus einem Job
+        rufen - fragt ESI, lange gemerkt)."""
+        try:
+            return esi.resolve_structure(
+                self.settings.get("client_id"), structure.get("character_id"),
+                structure["structure_id"]).get("solar_system_id")
+        except Exception:
+            return None
+
+    def _struktur_kauf_regional(self, structure, books, type_ids,
+                                order_update=False, eigene=(),
+                                ueberbieten=False):
+        """KAUF-ORDERS DER REGION IN DIE BUECHER EINER STRUKTUR (emm1471).
+
+        Discord Spaceballs 2 und Nutzer 17.12.2026: eine Kauf-Order in
+        Perimeter wurde nur gegen Orders in DERSELBEN Struktur gehalten -
+        "weil die maerkte funktionieren Regional nicht nur auf station
+        begrenzt". Der Struktur-Abruf liefert nur die eigenen Orders der
+        Struktur; die anderen Kauf-Orders der Region sind oeffentlich.
+        Dazu kommt, was die Struktur erreicht (`aussen`); fuer das Order
+        update zusaetzlich `hub_kauf` (s. `esi.fetch_type_orders`).
+        `eigene` = order_ids, die nie Konkurrenz sind. Aendert `books`;
+        ohne bekannte Region bleibt alles, wie es ist. -> System.
+
+        `ueberbieten` (emm1473, Shopping list und "Buy orders" im Bauplan):
+        es gibt noch keine Order - dann gilt die Reichweite, mit der der
+        Nutzer hier sonst kauft (`store.kauf_reichweite_am_ort`). Deckt sie
+        einen Handels-Hub ab, zaehlen auch dessen Orders mit. Ohne eigene
+        Kauf-Order am Ort wird nichts geraten."""
+        region = structure.get("region_id")
+        if not region or not type_ids:
+            return None
+        import concurrent.futures as cf
+        sysid = self._struktur_system(structure)
+        _eig = {int(_o) for _o in (eigene or ()) if _o}
+        _rw1473 = None
+        if ueberbieten:
+            _rw1473 = store.kauf_reichweite_am_ort(structure["structure_id"])
+            if _rw1473:
+                _eig |= store.eigene_offene_order_ids()
+
+        def _eins(_ti):
+            try:
+                return _ti, esi.fetch_type_orders(
+                    _ti, int(structure["structure_id"]), int(region),
+                    buy_reichweite=order_update, system=sysid)
+            except Exception:
+                return _ti, None
+        with cf.ThreadPoolExecutor(max_workers=6) as ex:
+            for _ti, _ext in ex.map(_eins, sorted(set(type_ids))):
+                _b = books.get(_ti)
+                if not _ext or _b is None:
+                    continue
+                _da = _b.setdefault("ids", {})
+                _neu = [_x for _x in (_ext.get("aussen") or [])
+                        if _x[2] not in _eig and _x[2] not in _da]
+                if _rw1473:
+                    _neu += [_x[:3] for _x in (_ext.get("hub_kauf") or [])
+                             if _x[2] not in _eig
+                             and hubs.eigene_order_deckt(_rw1473, sysid, _x[3])]
+                _b["aussen"] = _neu
+                _b["buy"] = sorted(list(_b.get("buy") or [])
+                                   + [(_x[0], _x[1]) for _x in _neu],
+                                   key=lambda _p: _p[0], reverse=True)
+                for _x in _neu:
+                    if _x[2] is not None:
+                        _da[int(_x[2])] = float(_x[0])
+                _b["hub_kauf"] = list(_ext.get("hub_kauf") or [])
+        return sysid
 
     def _hub_orders(self, type_id, region, station, structure=None):
         """Order-Leiter eines Items am aktiven Hub. NPC → Region+Station-Endpunkt;
@@ -34371,6 +35902,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         region, station, structure = self._active_hub()
 
         def job():
+            if structure and buy_side:               # emm1472: regional
+                _b1472 = self._structure_books(structure, [type_id])
+                self._struktur_kauf_regional(structure, _b1472, [type_id])
+                return _b1472[type_id][side]
             return self._hub_orders(type_id, region, station, structure)[side]
 
         def done(ladder):
@@ -34513,7 +36048,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return
         if added:
             b.setEnabled(False)
-            b.setText(t("\u2713 in the cart"))
+            b.setText(t("\u2713 in the list"))
             b.setToolTip(t("This item is already in the shopping list. Change the quantity there or "
                            "remove the item to add it again."))
         else:
@@ -34532,9 +36067,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             ctx["added"].add(type_id)
             self._set_ladder_button(ctx, True)
             ctx["info"].setText(t(
-                "{name} is already in the shopping cart \u2013 change the quantity there "
-                "or remove it first. (No double purchase.)").format(name=name))
-            self.statusBar().showMessage(t("{name} is already in the shopping cart.").format(name=name))
+                "{name} is already in the shopping list \u2013 change the quantity there or remove it first. (No double purchase.)").format(name=name))
+            self.statusBar().showMessage(t("{name} is already in the shopping list.").format(name=name))
             return
         qty = ctx["spin"].value()
         if qty <= 0:
@@ -34543,14 +36077,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         sugg = self._deal_default_qty(d) if (key == "day" and d) else 0
         store.add_shopping(type_id, name, qty, 0, 0,
                            source=("daytrade" if key == "day" else ""), sugg_qty=sugg)
-        self._flash_tip(t("added to the shopping cart \u2713"))
+        self._flash_tip(t("added to the shopping list \u2713"))
         ctx["added"].add(type_id)
         self._set_ladder_button(ctx, True)
         ctx["info"].setText(
-            "\u2713 " + t("{qty} {name} added to the shopping cart.").format(
+            "\u2713 " + t("{qty} {name} added to the shopping list.").format(
                 qty=f"{qty:,}".replace(",", "'"), name=name))
         self.statusBar().showMessage(
-            t("{qty} {name} added to the shopping cart.").format(
+            t("{qty} {name} added to the shopping list.").format(
                 qty=f"{qty:,}".replace(",", "'"), name=name))
         if hasattr(self, "_render_shopping"):
             self._render_shopping()
@@ -34571,6 +36105,216 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             f"QPushButton:hover {{ background:{theme.toenung(theme.RED, 0.34)}; "
             f"border:1px solid {theme.RED}; }}")
 
+    # ------------------------------------------------------------------
+    # DIE AUSWAHL "WOFUER?" - EINE FUER SHOPPING LIST, SELL LIST UND ORDER
+    # UPDATE (emm1475/emm1476, Nutzer 17.12.2026: "setzte die Dropdowns in
+    # allen Fenstern also Shopping List / Sell List / Order update an die
+    # selbe position lass sie etwa gleich aussehen, damit es einen
+    # wiedererkennungswert hat"): auf jeder Seite die OBERSTE Zeile, links
+    # die Beschriftung (ueberall gleich breit, damit die Knoepfe
+    # uebereinander stehen), dann der amberne Knopf mit der Liste zum
+    # Anhaken, dann das "?".
+    LISTEN_RAND = (14, 8, 14, 8)
+
+    def _listen_zeile(self, beschriftung, tipp, menue, hilfe):
+        """-> (Zeile, Knopf, "?"-Knopf) - die oberste Zeile einer Seite."""
+        stil = "font-weight:700;"
+        breit = 0
+        for _tx in (t("Shopping for:"), t("Selling for:"), t("Orders for:"),
+                    t("Profit from:"), t("Items from:")):
+            _l = QLabel(_tx)
+            _l.setStyleSheet(stil)
+            _l.ensurePolished()
+            breit = max(breit, _l.sizeHint().width())
+        z = QHBoxLayout()
+        z.setSpacing(10)
+        lb = QLabel(beschriftung)
+        lb.setStyleSheet(stil)
+        lb.setFixedWidth(breit + 4)
+        z.addWidget(lb)
+        b = QPushButton("")
+        b.setIcon(icons.icon("package"))
+        b.setCursor(Qt.PointingHandCursor)
+        b.setMinimumWidth(240)
+        b.setStyleSheet(
+            f"QPushButton{{padding:7px 16px; border:1px solid {theme.AMBER}; "
+            f"border-radius:{theme.RAD_GROSS}; color:{theme.AMBER}; background:transparent; "
+            f"font-weight:700; text-align:left;}}"
+            f"QPushButton:hover{{background:{theme.PANEL2};}}")
+        b.setToolTip(tipp)
+        b.clicked.connect(lambda _c=False: menue())
+        z.addWidget(b)
+        if hilfe is None:                # Profits hat (noch) keinen Rundgang
+            return z, b, None
+        h = self._hilfe_knopf(hilfe)
+        z.addWidget(h)
+        return z, b, h
+
+    # DREI SEITEN FILTERN NUR, WAS SIE ZEIGEN (Order update, Profits,
+    # Portfolio) - dieselbe Auswahl {"all", "trading", "plaene"} und dieselben
+    # drei Knoepfe darunter (emm1476/emm1477). `texte` = (alles, nur Handel,
+    # nur Bauplaene, Name des Handels-Eintrags).
+    @staticmethod
+    def _filter_gilt(wahl, eintraege):
+        """Die Schluessel, die mit dieser Auswahl wirklich gelten."""
+        from .mw_helpers import SH_TRADING
+        wahl = wahl or {}
+        alle = [e["key"] for e in eintraege]
+        if wahl.get("all"):
+            return alle
+        an = [k for k in alle if k != SH_TRADING
+              and k in {str(x) for x in (wahl.get("plaene") or [])}]
+        return ([SH_TRADING] if wahl.get("trading", True) or not an else []) + an
+
+    def _filter_text(self, wahl, eintraege, texte):
+        """Beschriftung des Knopfs."""
+        from .mw_helpers import SH_TRADING
+        if (wahl or {}).get("all"):
+            return self._listen_knopf_text([texte[0]])
+        gilt = self._filter_gilt(wahl, eintraege)
+        if gilt == [SH_TRADING]:
+            return self._listen_knopf_text([texte[1]])
+        if len(gilt) > 1 and set(gilt) == (
+                {e["key"] for e in eintraege} - {SH_TRADING}):
+            return self._listen_knopf_text([texte[2]])
+        return self._listen_knopf_text(
+            [texte[3] if e["key"] == SH_TRADING else e["label"]
+             for e in eintraege if e["key"] in gilt])
+
+    def _filter_box(self, wahl, eintraege, texte, setzen):
+        """Der Inhalt des Aufklapp-Menues; `setzen(wahl)` uebernimmt."""
+        from .mw_helpers import SH_TRADING
+
+        def _uebernehmen(an):
+            neu = {"all": len(an) == len(eintraege) and len(eintraege) > 1,
+                   "trading": SH_TRADING in an or not an,
+                   "plaene": [k for k in an if k != SH_TRADING]}
+            setzen(neu)
+            return self._filter_gilt(neu, eintraege)
+        return self._listen_box_bauen(
+            eintraege, set(self._filter_gilt(wahl, eintraege)), _uebernehmen,
+            texte[3] + (" (%d)" % eintraege[0]["zahl"]
+                        if eintraege[0].get("zahl") is not None else ""),
+            [(texte[0], "check", None),
+             (texte[1], "coins", [SH_TRADING]),
+             (texte[2], "hammer",
+              [e["key"] for e in eintraege if e["key"] != SH_TRADING])])
+
+    def _listen_box_bauen(self, eintraege, an, uebernehmen, standard,
+                          knoepfe):
+        """Der Inhalt des Aufklapp-Menues: eine Liste zum Anhaken, darunter
+        Knoepfe. `eintraege` wie `sh_listen_eintraege`; `an` = die
+        angehakten Schluessel; `uebernehmen(keys)` -> die Schluessel, die
+        danach wirklich gelten; `standard` = Text des ersten Eintrags;
+        `knoepfe` = [(Text, Symbol, Schluessel oder None = alle)].
+        -> Widget mit `_lw` und `_knoepfe`."""
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        from .mw_helpers import SH_TRADING
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(8, 8, 8, 8)
+        v.setSpacing(6)
+        lw = QListWidget()
+        lw.setMinimumWidth(340)
+        for e in eintraege:
+            _tx = standard if e["key"] == SH_TRADING else str(e["label"])
+            if not e["waehlbar"]:
+                _tx += "  " + t("(not frozen)")
+            elif e.get("archiv"):
+                _tx += "  " + t("(archived)")
+            it = QListWidgetItem(_tx)
+            it.setData(Qt.UserRole, e["key"])
+            if e["waehlbar"]:
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if e["key"] in an else Qt.Unchecked)
+            else:
+                it.setFlags(Qt.NoItemFlags)
+                it.setToolTip(t("Freeze this build plan first – only a frozen plan keeps the same materials."))
+            lw.addItem(it)
+        lw.setFixedHeight(min(12, max(2, lw.count())) * 30 + 8)
+        # LANGE PLAN-NAMEN LESBAR (emm1477): so breit wie der laengste,
+        # hoechstens 640 px - dahinter "..." statt einer Querleiste.
+        lw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lw.setTextElideMode(Qt.ElideRight)
+        lw.setMinimumWidth(max(340, min(640, lw.sizeHintForColumn(0) + 60)))
+        lw._uebernehmen = uebernehmen
+        lw.itemChanged.connect(lambda _it: self._listen_aus_liste(lw))
+
+        def _rechts(pos, _lw=lw):
+            _it = _lw.itemAt(pos)
+            if _it is None or not (_it.flags() & Qt.ItemIsUserCheckable):
+                return
+            _key = _it.data(Qt.UserRole)
+            if _key == SH_TRADING:
+                return
+            _m = kontext_menue(_lw)
+            _a = _m.addAction(t("Only this build plan"))
+            if _m.exec(_lw.viewport().mapToGlobal(pos)) == _a:
+                self._listen_haken(_lw, [_key])
+        kopier_menue(lw, _rechts)            # der EINE Menue-Weg (aa441)
+        v.addWidget(lw)
+        h = QHBoxLayout()
+        box._knoepfe = []
+        for _tx, _sym, _keys in knoepfe:
+            _b = QPushButton(_tx)
+            _b.setIcon(icons.icon(_sym))
+            _b.setEnabled(_keys is None or bool(_keys))   # nichts zu waehlen
+            _b.clicked.connect(
+                lambda _c=False, _k=_keys: self._listen_haken(lw, _k))
+            h.addWidget(_b)
+            box._knoepfe.append(_b)
+        h.addStretch(1)
+        v.addLayout(h)
+        box._lw = lw
+        return box
+
+    def _listen_haken(self, lw, keys):
+        """Haken in der Liste setzen: `keys` None = alle waehlbaren, sonst
+        genau diese. Dann uebernehmen."""
+        lw.blockSignals(True)
+        for _i in range(lw.count()):
+            _it = lw.item(_i)
+            if not (_it.flags() & Qt.ItemIsUserCheckable):
+                continue
+            _an = keys is None or _it.data(Qt.UserRole) in keys
+            _it.setCheckState(Qt.Checked if _an else Qt.Unchecked)
+        lw.blockSignals(False)
+        self._listen_aus_liste(lw)
+
+    def _listen_aus_liste(self, lw):
+        """Die Haken der Liste uebernehmen und danach zeigen, was wirklich
+        gilt (nichts angehakt = der Standard - sein Haken steht wieder)."""
+        def _waehlbar():
+            for _i in range(lw.count()):
+                _it = lw.item(_i)
+                if _it.flags() & Qt.ItemIsUserCheckable:
+                    yield _it
+        an = [_it.data(Qt.UserRole) for _it in _waehlbar()
+              if _it.checkState() == Qt.Checked]
+        gilt = set(lw._uebernehmen(an))
+        lw.blockSignals(True)
+        for _it in _waehlbar():
+            _it.setCheckState(Qt.Checked if _it.data(Qt.UserRole) in gilt
+                              else Qt.Unchecked)
+        lw.blockSignals(False)
+
+    def _listen_menue(self, knopf, box):
+        """Das Aufklapp-Menue unter dem Knopf - kehrt zurueck, wenn es zu ist."""
+        from PySide6.QtWidgets import QMenu, QWidgetAction
+        menu = QMenu(knopf)
+        wa1476 = QWidgetAction(menu)
+        wa1476.setDefaultWidget(box)
+        menu.addAction(wa1476)
+        menu.exec(knopf.mapToGlobal(knopf.rect().bottomLeft()))
+
+    @staticmethod
+    def _listen_knopf_text(teile):
+        """Beschriftung des Knopfs aus den gewaehlten Listen."""
+        if len(teile) > 2:
+            return t("{n} lists together").format(n=len(teile)) + "  ▾"
+        kurz = [_x if len(_x) <= 48 else _x[:47] + "…" for _x in teile]
+        return " + ".join(kurz) + "  ▾"
+
     def _build_shopping_tab(self):
         w = QWidget()
         # DIE WARNUNG STEHT DAUERHAFT AM ITEM (Nutzer 22.09.2026: "fuege die
@@ -34588,6 +36332,54 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._sh_ladders = {}
         self._sh_stats = {}          # type_id -> {daily_vol, avg} für den Vorschlag
         self._sh_sel_tid = None      # aktuell gewähltes Item im Vorschlag-Panel
+
+        # (emm1400) WOFUER WIRD EINGEKAUFT? Eigene, gut sichtbare Zeile
+        # (Nutzer 13.12.2026: "Das Bauplandropdown soll gut ersichtlich sein.
+        # damit man schnell merkt, ah okey ich kann da mehrere Einkaufslisten
+        # zusammenfuegen wenn ich will").
+        # (emm1476) Bauweise und Platz teilt sie sich mit Sell list und Order
+        # update (`_listen_zeile`); das "?" steht jetzt hier oben.
+        _lr1400, self.sh_listen_btn, self.sh_hilfe_btn = self._listen_zeile(
+            t("Shopping for:"),
+            t("Choose what this list shows: your standard trading list and/or the shopping lists of your frozen build plans. Tick several and their materials are added up; what you already own is deducted once."),
+            lambda: self._sh_listen_menue(), "shopping")
+        self.sh_plan_art = QComboBox()
+        self.sh_plan_art.addItem(t("Plan items: place buy orders"), "daytrade")
+        self.sh_plan_art.addItem(t("Plan items: buy from sell orders"), "")
+        self.sh_plan_art.setCurrentIndex(
+            1 if str(self.settings.get("sh_plan_art", "daytrade")) == "" else 0)
+        self.sh_plan_art.setToolTip(t("How the materials of the chosen build plans are bought. Buy orders: \u201eBuy order\u201c copies your order price, the total counts that price plus broker. Sell orders: the rows go into \u201eCopy multibuy\u201c. One row can differ \u2013 right-click it."))
+        self.sh_plan_art.currentIndexChanged.connect(
+            lambda _i=0: self._sh_plan_art_gesetzt())
+        ohne_mausrad(self.sh_plan_art)
+        _lr1400.addWidget(self.sh_plan_art)
+        self.sh_plan_hinweis = QLabel("")
+        self.sh_plan_hinweis.setObjectName("Muted")
+        _lr1400.addWidget(self.sh_plan_hinweis, 1)
+        self.sh_plan_stand = QLabel("")
+        self.sh_plan_stand.setObjectName("Muted")
+        _lr1400.addWidget(self.sh_plan_stand)
+        self.sh_plan_neu = QPushButton(t("Open build plan"))
+        self.sh_plan_neu.setIcon(icons.icon("eye"))
+        self.sh_plan_neu.setToolTip(t("Opens the chosen build plan. While it is open it recalculates every 10 minutes and updates this list with exactly what the plan wants to buy."))
+        self.sh_plan_neu.clicked.connect(lambda _c=False: self._sh_plan_bestand_neu())
+        _lr1400.addWidget(self.sh_plan_neu)
+        # (emm1427) der Knopf "Not bought after all" ist WEG: die Liste merkt
+        # sich nichts mehr, also gibt es nichts zurueckzuholen.
+        root.addLayout(_lr1400)
+        # Beschriftung schon beim Bauen; die Plan-Zeilen selbst entstehen
+        # erst beim Betreten der Seite (kein Bestands-Abruf beim Start).
+        self.sh_listen_btn.setText(self._sh_listen_text())
+        self.sh_plan_art.setVisible(bool(self._sh_listen_wahl()[1]))
+        self.sh_plan_neu.setVisible(len(self._sh_listen_wahl()[1]) == 1)
+        # (emm1406/emm1407) DIE LISTE SCHREIBT SICH FORT: alle 10 Minuten
+        # werden die Plan-Zeilen neu abgeleitet und die Wallet still
+        # nachgeholt (Kaeufe und Verkaeufe) - nur auf der sichtbaren Seite
+        # und nur mit gewaehltem Plan.
+        self._sh_plan_takt = QTimer(self)
+        self._sh_plan_takt.setInterval(600000)
+        self._sh_plan_takt.timeout.connect(lambda: self._sh_plan_takt_tick())
+        self._sh_plan_takt.start()
 
         head = QHBoxLayout()
         load = QPushButton(t("Load prices"))
@@ -34734,9 +36526,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             lambda _p: self._ord_next_taste_menue(_p, self._sh_next_btn))
         self._sh_next_btn_tooltip1260()
         head.addWidget(self._sh_next_btn)
-        head.addWidget(QLabel(t("Character:")))
         self.sh_char = QComboBox()
         head.addWidget(self.sh_char)
+        self.sh_char.hide()      # emm1428: gewaehlt wird nur noch oben
         self._sh_search = QLineEdit()
         _such_feld(self._sh_search)
         self._sh_search.setFixedWidth(160)
@@ -34744,9 +36536,6 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._sh_search.textChanged.connect(
             lambda t: self._apply_table_search(self.sh_table, t, 0))
         head.addWidget(self._sh_search)
-        # (emm1366) "?" - Rundgang durch diese Seite.
-        self.sh_hilfe_btn = self._hilfe_knopf("shopping")
-        head.addWidget(self.sh_hilfe_btn)
         head.addStretch()
         root.addLayout(head)
 
@@ -34790,7 +36579,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # wurde bewusst entfernt (Feature raus, vereinfacht den Wagen). Die
         # 'done'-Spalte in der DB bleibt aus Kompatibilität bestehen, wird aber
         # nicht mehr gelesen/geschrieben.
-        self.sh_table = QTableWidget(0, 11)
+        # (emm1401) 12 Spalten: die zwoelfte ("For") nennt bei Plan-Zeilen
+        # den Bauplan. Logisch HINTEN angehaengt (kein Spaltenindex
+        # verschiebt sich), sichtbar gleich hinter den Knoepfen.
+        # (emm1408) Spalte 12 "Bought": gekauft / Bedarf einer Plan-Zeile.
+        self.sh_table = QTableWidget(0, 13)
         self.sh_table.setSelectionBehavior(QTableWidget.SelectRows)
         # MEHRERE ZEILEN MARKIERBAR (emm976): Kaufart umstellen (emm973) und
         # "Add n items to favourites" gelten fuer alle markierten Zeilen.
@@ -34806,8 +36599,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Menge/Sofortkauf, also sichtbar; im Nullsec entscheidet der
         # Laderaum, nicht das ISK.
         self.sh_table.setHorizontalHeaderLabels(
-            [t("Item"), "", t("Qty"), t("\u00d8 buy now"), t("Buy order"), t("\u00d8 sale"),
-             t("Margin"), t("Proceeds (net)"), t("Profit"), t("m\u00b3"), ""])
+            [t("Item"), "", t("Qty"), t("Buy price"), t("Buy order"), t("Best sell"),
+             t("Margin"), t("Proceeds (net)"), t("Profit"), t("m\u00b3"), "",
+             t("Build plan"), t("Bought")])
         self.sh_table.setColumnHidden(4, True)
         self.sh_table.setColumnHidden(7, True)
         # NUTZER-UMENTSCHEIDUNG (Sitzung 8, woertlich): "Erwarteter Erloes
@@ -34831,6 +36625,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(10, QHeaderView.Fixed)     # Löschen
         self.sh_table.setColumnWidth(10, 80)
+        hdr.setSectionResizeMode(11, QHeaderView.ResizeToContents)   # For
+        hdr.moveSection(hdr.visualIndex(11), 2)
+        hdr.setSectionResizeMode(12, QHeaderView.ResizeToContents)   # Bought
+        hdr.moveSection(hdr.visualIndex(12), 3)
         self.sh_table.verticalHeader().setVisible(False)
         self.sh_table.cellChanged.connect(self._shopping_cell_changed)
         self.sh_table.horizontalHeader().setSectionsClickable(True)
@@ -34873,6 +36671,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.sh_t_cost.setStyleSheet(
             f"color:{theme.RED}; font-size:19px; font-weight:800;")
         self.sh_t_profit_c.setVisible(False)
+        self.sh_t_teile = QLabel("")
+        self.sh_t_teile.setObjectName("Muted")
+        self.sh_t_teile.setVisible(False)
+        tot.addWidget(self.sh_t_teile)
+        # (emm1431) Zeilen ohne Preis - amber, direkt neben der Summe.
+        self.sh_t_ohne = QLabel("")
+        self.sh_t_ohne.setStyleSheet(f"color:{theme.AMBER}; font-weight:700;")
+        self.sh_t_ohne.setToolTip(t(
+            "These items have no sell orders at the hub chosen at the top (or their prices are not loaded yet) \u2013 their rows show \u201e\u2014\u201c and count as 0. At another hub the list can cost far more."))
+        self.sh_t_ohne.setVisible(False)
+        tot.addWidget(self.sh_t_ohne)
+        # (emm1438) die Zahl, die das Multibuy-Fenster im Spiel zeigt.
+        self.sh_t_fenster = QLabel("")
+        self.sh_t_fenster.setObjectName("Muted")
+        self.sh_t_fenster.setToolTip(t(
+            "The Multibuy window in EVE prices every item at the most expensive order needed, times the whole quantity. \u201eTotal cost\u201c here adds up every sell order at its own price \u2013 so the window shows more. Only rows that \u201eCopy multibuy\u201c copies are counted."))
+        self.sh_t_fenster.setVisible(False)
+        tot.addWidget(self.sh_t_fenster)
+        tot.addStretch(1)
         root.addLayout(tot)
 
         # ---- Buy-Order suggestion for the selected item --------------------
@@ -34935,7 +36752,451 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.tabs.addTab(w, t("Shopping list"))
         self._render_shopping()
 
+    # ---- (emm1400) "SHOPPING FOR": TRADING LIST UND BAUPLAENE ----------
+    def _sh_listen_wahl(self):
+        """(trading, [Plan-keys]) - die gemerkte Auswahl, bereinigt."""
+        from .mw_helpers import sh_listen_eintraege, sh_listen_wahl
+        return sh_listen_wahl(self.settings, sh_listen_eintraege(self.settings))
+
+    def _sh_rows(self):
+        """Die Zeilen der Shopping list: die gespeicherte Standard trading
+        list (wenn angehakt) plus die ABGELEITETEN Zeilen der gewaehlten
+        Bauplaene (`_sh_plan_rows`, negative id)."""
+        trading, plaene = self._sh_listen_wahl()
+        rows = list(store.list_shopping()) if trading else []
+        if plaene:
+            rows += list(getattr(self, "_sh_plan_rows", None) or [])
+        return rows
+
+    def _sh_plan_kaufart(self, tid):
+        """Kaufart einer Plan-Zeile: die eigene (Knopf der Zeile), sonst die
+        aus dem Schalter "Plan items"."""
+        _ka = self.settings.get("sh_plan_kaufart") or {}
+        if str(tid) in _ka:
+            return str(_ka[str(tid)] or "")
+        return str(self.settings.get("sh_plan_art", "daytrade") or "")
+
+    def _sh_konto_fortschreiben(self):
+        """Neue Wallet-Transaktionen auf die abgelegten Einkaufslisten ALLER
+        aktiven, eingefrorenen Plaene buchen (emm1407/emm1409,
+        `sh_konto_buchen`): Kaeufe als "unterwegs", Verkaeufe dagegen, und
+        die Klick-Marken schrumpfen um das, was die Wallet jetzt zeigt.
+        Gemerkt wird je CHARAKTER die hoechste gebuchte Transaktion
+        (`sh_tx_bis`) - die Wallets der Charaktere kommen zu verschiedenen
+        Zeiten, eine gemeinsame Marke haette die spaetere uebersprungen.
+        Was vor der ersten Liste eines Plans geschah, bucht
+        `sh_konto_buchen` ihm nicht.
+        -> Anzahl gebuchter Transaktionen."""
+        import time as _t1407
+        import datetime as _dt1407
+        from .. import lagerorte
+        from .mw_helpers import sh_konto_buchen
+        try:
+            # ERST lesen, wie weit die Wallet reicht, DANN die Transaktionen
+            # - nie umgekehrt (sonst gaelte ein Abruf als gebucht, dessen
+            # Transaktionen hier noch fehlen).
+            wallet_ts = store.tx_synced_min()
+            _seit = _dt1407.datetime.fromtimestamp(
+                _t1407.time() - 14 * 86400, _dt1407.timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ")
+            tx = store.get_transactions(since=_seit, mit_eigen=True) or []
+        except Exception as _e1407:
+            self._log_exception("Shopping list: wallet", str(_e1407))
+            return 0
+        _alt = self.settings.get("sh_tx_bis")
+        bis = ({str(_k): int(_v) for _k, _v in _alt.items()}
+               if isinstance(_alt, dict) else {})
+        hoch, neu = dict(bis), []
+        for _x in tx:
+            try:
+                _id = int(_x.get("transaction_id"))
+                _c = str(int(_x.get("character_id") or 0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if _id > int(bis.get(_c) or 0):
+                neu.append(_x)
+            if _id > int(hoch.get(_c) or 0):
+                hoch[_c] = _id
+        neu.sort(key=lambda _x: int(_x.get("transaction_id")))
+        staende = [(str(_p.get("id")), _p["einkauf_stand"])
+                   for _p in lagerorte.plaene_fuer_lagerorte(self.settings)
+                   if isinstance(_p.get("einkauf_stand"), dict)
+                   and isinstance(_p["einkauf_stand"].get("zeilen"), dict)]
+        marken = self.settings.get("sh_plan_gekauft")
+        if not isinstance(marken, dict):
+            marken = {}
+        n = sh_konto_buchen(staende, neu, marken, wallet_ts)
+        self.settings["sh_plan_gekauft"] = marken
+        if neu or hoch != bis:
+            self.settings["sh_tx_bis"] = hoch
+            config.save_settings_async(self.settings)
+        return n
+
+    def _sh_plan_neu_rechnen(self):
+        """Die Plan-Zeilen neu ableiten: was den gewaehlten Plaenen fehlt
+        (seit emm1406 die EIGENE Einkaufsliste jedes Plans, `sh_plan_rest`), mit
+        Puffer, minus was hier als gekauft/bestellt gemerkt ist. Ohne Daten
+        wird der Abruf angestossen. -> Anzahl Zeilen."""
+        import time as _t1400
+        trading, plaene = self._sh_listen_wahl()
+        self._sh_plan_rows = []
+        _hin = ""
+        _aelt1406 = None
+        # (emm1413) IST EINER DER GEWAEHLTEN PLAENE GERADE OFFEN, legt er
+        # seine Liste JETZT ab - nicht erst beim naechsten ESI-Abruf (gerade
+        # eingefroren, gerade gespeichert, "Go to Shopping List").
+        try:
+            _offen1413 = getattr(self, "_bd_open_plan_id", None)
+            if (plaene and _offen1413 is not None
+                    and str(_offen1413) in {str(_k) for _k in plaene}):
+                self._bd_einkauf_merken(frisch=False)
+        except Exception as _e1413:
+            self._log_exception("Shopping list: list of the open build plan",
+                                str(_e1413))
+        if plaene:
+            # (emm1406) QUELLE IST DER BAUPLAN SELBST: jeder gewaehlte Plan
+            # traegt seine zuletzt abgelegte Einkaufsliste (`einkauf_stand`,
+            # geschrieben von `_bd_einkauf_merken`).
+            _je_id = {str(_p.get("id")): _p
+                      for _p in (self.settings.get("bau_saved_plans") or [])
+                      if isinstance(_p, dict)}
+            # (emm1427) EINE NORMALE EINKAUFSLISTE: kein Klick-Merker, keine
+            # Wallet-Buchung, nichts "erledigt" - `sh_plan_zeilen_einfach`.
+            _staende, _ohne = [], []
+            for _k in plaene:
+                _p = _je_id.get(str(_k)) or {}
+                _lab = str(_p.get("label") or _p.get("item_name") or _k)
+                _st = _p.get("einkauf_stand")
+                if (not isinstance(_st, dict)
+                        or not isinstance(_st.get("zeilen"), dict)):
+                    _ohne.append(_lab)
+                    continue
+                _staende.append((str(_k), _lab, _st))
+            from .mw_helpers import sh_plan_zeilen_einfach
+            self._sh_plan_rows = sh_plan_zeilen_einfach(
+                _staende, self._sh_plan_kaufart,
+                weg=self.settings.get("sh_plan_weg"))
+            if _staende:
+                _aelt1406 = min(float(_s[2].get("ts") or 0) for _s in _staende)
+            if _ohne:
+                _hin = t("Open {namen} once \u2013 then its shopping list appears here.").format(
+                    namen=", ".join(_ohne))
+            elif not self._sh_plan_rows:
+                _hin = t("The chosen build plans are missing nothing.")
+        if plaene and not trading:
+            # die Handliste ist abgewaehlt - sagen, dass sie noch da ist.
+            _n_tr1400 = len(store.list_shopping())
+            if _n_tr1400:
+                _hin = (_hin + "  " if _hin else "") + t(
+                    "Standard trading list not shown ({n} item(s)).").format(
+                        n=_n_tr1400)
+        if hasattr(self, "sh_plan_hinweis"):
+            self.sh_plan_hinweis.setText(_hin)
+            self.sh_plan_art.setVisible(bool(plaene))
+            self.sh_listen_btn.setText(self._sh_listen_text())
+            # (emm1406) von wann ist die aelteste der gezeigten Plan-Listen?
+            # Der Knopf daneben oeffnet den Plan (bei genau einem) - offen
+            # rechnet er alle 10 Minuten neu und schreibt seine Liste fort.
+            self.sh_plan_neu.setVisible(len(plaene) == 1)
+            self.sh_plan_stand.setText(
+                t("Build plan list from {m} min ago").format(
+                    m=max(0, int((_t1400.time() - _aelt1406) // 60)))
+                if _aelt1406 else "")
+        return len(self._sh_plan_rows)
+
+    def _sh_listen_text(self):
+        """Beschriftung des Knopfs "Shopping for"."""
+        from .mw_helpers import sh_listen_eintraege
+        trading, plaene = self._sh_listen_wahl()
+        _lab = {e["key"]: e["label"] for e in sh_listen_eintraege(self.settings)}
+        return self._listen_knopf_text(
+            ([t("Standard trading list")] if trading else []) + [
+                str(_lab.get(k) or k) for k in plaene])
+
+    def _sh_listen_setzen(self, trading, plaene, preise=True):
+        """Auswahl merken, Plan-Zeilen neu ableiten, Liste zeichnen.
+        `preise=False`: ohne Preisabruf - waehrend im Aufklapp-Menue noch
+        gehakt wird; die Preise holt `_sh_listen_fertig` beim Schliessen."""
+        self.settings["sh_listen"] = {"trading": bool(trading),
+                                      "plaene": [str(_p) for _p in (plaene or [])]}
+        self.settings["sh_plan_weg"] = []      # emm1427: neue Auswahl = alles da
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1400:
+            self._log_exception("Shopping list: selection", str(_e1400))
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+        if preise:
+            self._sh_preise_nachladen()
+
+    def _sh_listen_fertig(self):
+        """Die Auswahl ist getroffen - das Aufklapp-Menue ist zu (Nutzer
+        13.12.2026: "aendere ich im Shopping dropdown was in der Liste soll
+        sie die shopping List automatisch aktualisieren, und preise holen"):
+        Liste neu ableiten und die Preise ALLER gezeigten Zeilen frisch
+        holen - EINMAL, nicht bei jedem Haken. -> True, wenn Preise geholt
+        werden."""
+        self._sh_plan_seite_gezeigt()
+        if self._sh_rows():
+            self.shopping_load_prices()
+            return True
+        return False
+
+    def _sh_preise_nachladen(self):
+        """Orderbuecher holen, wenn Zeilen ohne Preis da sind - nur auf der
+        sichtbaren Seite (kein Netz im Hintergrund)."""
+        try:
+            if self.tabs.currentWidget() is not getattr(self, "_shopping_w", None):
+                return False
+        except Exception:
+            return False
+        rows = self._sh_rows()
+        if rows and any(r["type_id"] not in self._sh_ladders for r in rows):
+            self.shopping_load_prices()
+            return True
+        return False
+
+    def _sh_listen_liste_bauen(self):
+        """Der Inhalt des Aufklapp-Menues (`_listen_box_bauen`): Standard
+        trading list, eingefrorene Plaene; nicht eingefrorene grau mit
+        Grund; darunter "All" und "Only the standard trading list"."""
+        from .mw_helpers import sh_listen_eintraege, SH_TRADING
+        trading, plaene = self._sh_listen_wahl()
+
+        def _uebernehmen(an):
+            self._sh_listen_setzen(SH_TRADING in an,
+                                   [k for k in an if k != SH_TRADING],
+                                   preise=False)
+            _tr, _pl = self._sh_listen_wahl()
+            return ([SH_TRADING] if _tr else []) + list(_pl)
+        _ein1480 = sh_listen_eintraege(self.settings)
+        return self._listen_box_bauen(
+            _ein1480,
+            ({SH_TRADING} if trading else set()) | set(plaene), _uebernehmen,
+            t("Standard trading list"),
+            [(t("All"), "check", None),
+             (t("Only the standard trading list"), "cart", [SH_TRADING]),
+             # (emm1480) wie in Order update, Profits und Portfolio
+             (t("Only build plans"), "hammer",
+              [_e["key"] for _e in _ein1480
+               if _e["waehlbar"] and _e["key"] != SH_TRADING])])
+
+    def _sh_listen_haken(self, lw, keys):
+        """Haken setzen und uebernehmen (`_listen_haken`)."""
+        self._listen_haken(lw, keys)
+
+    def _sh_listen_menue(self):
+        """Das Aufklapp-Menue unter dem Knopf "Shopping for"."""
+        self._listen_menue(self.sh_listen_btn, self._sh_listen_liste_bauen())
+        self._sh_listen_fertig()
+
+    def _sh_plan_art_gesetzt(self):
+        """Schalter "Plan items": Kaufart ALLER Plan-Zeilen; eigene
+        Kaufarten einzelner Zeilen werden dabei vergessen."""
+        self.settings["sh_plan_art"] = str(self.sh_plan_art.currentData() or "")
+        self.settings["sh_plan_kaufart"] = {}
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1400:
+            self._log_exception("Shopping list: plan buy mode", str(_e1400))
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+
+    def _sh_plan_marke(self, posten, art, preis=None):
+        """Plan-Zeilen als gekauft ("sofort") oder bestellt ("order") merken:
+        [(type_id, Stueck)]. Gemerkt wird JE PLAN (aus `plan_rest` der
+        Zeile), damit ein Kauf dem Plan gutgeschrieben wird, fuer den er
+        gedacht war (emm1409). Ein Order-Klick merkt sich dazu den kopierten
+        `preis` und die hoechste Kauf-Order-Nummer, die es bis jetzt gab -
+        daran wird die Order erkannt, wenn sie im Spiel auftaucht (emm1411).
+        -> Anzahl gemerkter Items."""
+        import time as _t1400
+        from .mw_helpers import sh_marke_setzen
+        posten = [(int(_t), int(_q)) for _t, _q in (posten or []) if int(_q or 0) > 0]
+        if not posten:
+            return 0
+        _marken = self.settings.get("sh_plan_gekauft")
+        if not isinstance(_marken, dict):
+            _marken = {}
+        _jetzt = _t1400.time()
+        _je_tid = {int(_r["type_id"]): _r
+                   for _r in (getattr(self, "_sh_plan_rows", None) or [])}
+        _vor1411 = None
+        if str(art) == "order":
+            try:
+                _vor1411 = store.max_kauf_order_id()
+            except Exception as _e1411:
+                self._log_exception("Shopping list: order number", str(_e1411))
+        _n = 0
+        for _tid, _q in posten:
+            _fuer, _rest = [], _q
+            for _pid, _pq in ((_je_tid.get(_tid) or {}).get("plan_rest") or []):
+                _a = min(_rest, int(_pq))
+                if _a > 0:
+                    _fuer.append((_pid, _a))
+                    _rest -= _a
+            if not _fuer:
+                continue
+            _marken = sh_marke_setzen(_marken, _tid, _fuer, str(art), _jetzt,
+                                      preis=preis, oid_vor=_vor1411)
+            _n += 1
+        self.settings["sh_plan_gekauft"] = _marken
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1400:
+            self._log_exception("Shopping list: bought marks", str(_e1400))
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+        return _n
+
+    def _sh_plan_bestand_neu(self):
+        """Knopf "Open build plan" (emm1406; hiess in emm1401 "Refresh
+        stock"): den EINEN gewaehlten Bauplan oeffnen - offen rechnet er
+        neu und schreibt seine Einkaufsliste fort (`_bd_einkauf_merken`).
+        -> True, wenn geoeffnet wird."""
+        _tr, plaene = self._sh_listen_wahl()
+        if len(plaene) != 1:
+            return False
+        p = next((_p for _p in (self.settings.get("bau_saved_plans") or [])
+                  if isinstance(_p, dict) and str(_p.get("id")) == str(plaene[0])),
+                 None)
+        if p is None:
+            return False
+        self._open_saved_plan(p.get("id"))
+        return True
+
+    def _sh_plan_marken_loeschen(self, tids=None):
+        """Knopf "Not bought after all": alle Klick-Merker vergessen - oder
+        (Rechtsklick auf eine Zeile, emm1401) alles, was die Liste fuer die
+        uebergebenen Items als gekauft fuehrt: ihre Merker UND, bei den
+        gewaehlten Plaenen, was aus der Wallet als "unterwegs" gebucht ist
+        (emm1409 - der Weg zurueck, falls die Liste etwas zu Unrecht als
+        gekauft fuehrt)."""
+        if tids:
+            _m1401 = dict(self.settings.get("sh_plan_gekauft") or {})
+            _weg1409 = {str(int(_t1401)) for _t1401 in tids}
+            for _k1409 in _weg1409:
+                _m1401.pop(_k1409, None)
+            self.settings["sh_plan_gekauft"] = _m1401
+            _wahl1409 = {str(_k) for _k in self._sh_listen_wahl()[1]}
+            for _p1409 in (self.settings.get("bau_saved_plans") or []):
+                if not isinstance(_p1409, dict) or str(_p1409.get("id")) not in _wahl1409:
+                    continue
+                _kt1409 = ((_p1409.get("einkauf_stand") or {}).get("konto")
+                           if isinstance(_p1409.get("einkauf_stand"), dict) else None)
+                if isinstance(_kt1409, dict):
+                    for _k1409 in _weg1409:
+                        _kt1409.pop(_k1409, None)
+        else:
+            self.settings["sh_plan_gekauft"] = {}
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1400:
+            self._log_exception("Shopping list: bought marks", str(_e1400))
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+
+    def _sh_geklickt_ohne_order(self):
+        """Die gezeigten Plan-Zeilen, auf denen "Buy order" / "Next"
+        geklickt wurde, ohne dass EVE dazu eine Kauf-Order gezeigt hat
+        (emm1419, `sh_klicks_ohne_order`). -> Zeilen."""
+        from .mw_helpers import sh_klicks_ohne_order
+        if not self._sh_listen_wahl()[1]:
+            return []
+        _m = self.settings.get("sh_plan_gekauft") or {}
+        return [r for r in (getattr(self, "_sh_plan_rows", None) or [])
+                if sh_klicks_ohne_order(_m, r.get("type_id"))]
+
+    def _sh_buy_klick(self, preis, name, zeile):
+        """Knopf "Buy order" einer Zeile: Kauf-Order-Preis kopieren. Eine
+        Plan-Zeile gilt danach als bestellt - seit emm1416 bei JEDER
+        Kaufart (vorher nur bei "Buy order"): der Knopf heisst jetzt so,
+        und wer ihn drueckt, gibt eine Order auf. Bliebe die Zeile offen,
+        naehme "Copy multibuy" sie danach noch einmal mit."""
+        self._copy_buy_price(preis, name)
+        if preis and (zeile or {}).get("plan") and not zeile.get("erledigt"):
+            self._sh_plan_marke([(zeile["type_id"], zeile["qty"])], "order",
+                                preis=preis)
+        self._hub_kauf_bestaetigt()          # emm1430/1439: NACH dem Kopieren
+
+    def _sh_plan_daten_neu(self):
+        """Ein Bauplan hat seine Einkaufsliste neu abgelegt: Plan-Zeilen
+        neu (emm1406; vorher kamen die Daten aus "Stock locations")."""
+        _tr, plaene = self._sh_listen_wahl()
+        if not plaene:
+            return
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+        self._sh_preise_nachladen()
+
+    def _sh_plan_takt_tick(self):
+        """Der 5-Minuten-Takt (emm1406): nur auf der sichtbaren Seite und
+        nur mit gewaehltem Plan. -> True, wenn neu abgeleitet wurde."""
+        try:
+            if self.tabs.currentWidget() is not getattr(self, "_shopping_w", None):
+                return False
+        except Exception:
+            return False
+        if not self._sh_listen_wahl()[1]:
+            return False
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+        # (emm1427) keine Wallet mehr: die Liste bucht keine Kaeufe.
+        return True
+
+    def _sh_plan_wallet_holen(self, immer=False):
+        """Wallet UND eigene Orders still von EVE nachholen (derselbe Abruf
+        wie "Refresh" auf der Transaktions-Seite; er speichert auch die
+        Orders samt Historie) - gebucht wird kurz danach. Der Takt ruft mit
+        `immer`; beim OEFFNEN der Seite (emm1410: wer von einer anderen Seite
+        zurueckkommt, saehe sonst bis zum naechsten Takt den alten Stand)
+        hoechstens alle 10 Minuten. -> True, wenn geholt wird."""
+        import time as _t1410
+        if not self._sh_listen_wahl()[1]:
+            return False
+        _jetzt = _t1410.time()
+        if not immer and _jetzt - float(
+                getattr(self, "_sh_wallet_geholt", 0) or 0) < 600:
+            return False
+        self._sh_wallet_geholt = _jetzt
+        try:
+            self.sync_transactions_now(silent=True)
+            QTimer.singleShot(30000, lambda: self._sh_plan_nach_sync())
+        except Exception as _e1407:
+            self._log_exception("Shopping list: wallet sync", str(_e1407))
+            return False
+        return True
+
+    def _sh_plan_nach_sync(self):
+        """Nach dem stillen Wallet-Abruf: buchen und neu zeichnen."""
+        if not self._sh_listen_wahl()[1]:
+            return False
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+        return True
+
+    def _sh_plan_seite_gezeigt(self):
+        """Die Shopping list wird gezeigt: Plan-Zeilen neu ableiten (aus
+        den abgelegten Listen der Plaene) und zeichnen. Seit emm1427 ohne
+        Wallet-Abruf - die Liste bucht keine Kaeufe mehr."""
+        self._sh_plan_neu_rechnen()
+        self._render_shopping()
+
     def _remove_shopping(self, rid):
+        if isinstance(rid, int) and rid < 0:
+            # (emm1427) AUCH EINE PLAN-ZEILE LAESST SICH LOESCHEN - wie in
+            # jeder Einkaufsliste. Gemerkt in `sh_plan_weg`, bis die Auswahl
+            # "Shopping for" neu gesetzt oder die Liste geleert wird (vorher,
+            # emm1400: "it disappears once you own the material").
+            _weg1427 = [int(_x) for _x in (self.settings.get("sh_plan_weg") or [])
+                        if str(_x).lstrip("-").isdigit()]
+            if -rid not in _weg1427:
+                _weg1427.append(-rid)
+            self.settings["sh_plan_weg"] = _weg1427
+            config.save_settings_async(self.settings)
+            self._sh_plan_neu_rechnen()
+            self._render_shopping()
+            return
         store.remove_shopping(rid)
         # allow re-adding from the ladder panels again + refresh any shown button
         cart = self._cart_ids()
@@ -34966,19 +37227,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             order_price = self._overbid_price(best_buy)
             fb = market.fill_buy(lad["sell"], qty)
             buy_now_avg = fb["avg"]
-            acq_price = order_price if order_price > 0 else buy_now_avg
-            cost = acq_price * qty * (1 + broker)
+            # (emm1389) DIESELBE Rechnung wie die Tabelle - vorher rechnete
+            # die Sortierung jede Zeile als Kauf-Order, die Tabelle jede als
+            # Sofortkauf.
+            _stk1389, cost, _a1389 = sh_zeile_kosten(
+                qty, buy_now_avg, order_price, broker,
+                (r.get("source") or "") == "daytrade")
             net = best_sell * qty * (1 - tax - broker)
         else:
             best_sell = cost = net = 0.0; order_price = 0.0; buy_now_avg = 0.0
+            _stk1389 = 0.0
         profit = net - cost
         # m3 (Spalte 9, emm846): Volumenkarte am Fenster zwischengespeichert
         # (_sh_volmap wird je Render in _render_shopping frisch gesetzt).
         _vol = (getattr(self, "_sh_volmap", None) or {}).get(
             int(r["type_id"]), 0.0) * qty
-        return {0: (r.get("name") or "").lower(), 2: qty, 3: buy_now_avg,
+        return {0: (r.get("name") or "").lower(), 2: qty, 3: _stk1389,
                4: order_price, 5: best_sell, 6: cost, 7: net, 8: profit,
-               9: _vol}.get(col, 0)
+               9: _vol, 11: str(r.get("plan_fuer") or "").lower(),
+               12: int(r.get("plan_gekauft") or 0)}.get(col, 0)
 
     def _shopping_sort_by(self, col):
         cur_col, cur_asc = getattr(self, "_sh_sort", (None, True))
@@ -35014,7 +37281,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         in genau der Reihenfolge, die gerade auf dem Bildschirm steht."""
         tax = self.settings["sales_tax_pct"] / 100.0
         broker = self.settings["broker_fee_pct"] / 100.0
-        rows = store.list_shopping()
+        rows = self._sh_rows()                  # emm1400: + Plan-Zeilen
         # VOLUMEN EINMAL je Durchlauf (emm846) und VOR der Sortierung -
         # _shopping_sort_value (Spalte 9) liest diese Karte. Im Render
         # nach der Sortierung gefuellt waere der ERSTE m3-Klick nach dem
@@ -35048,8 +37315,19 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.sh_table.setRowCount(len(rows))
         tot_cost = tot_rev = tot_profit = 0.0
         _n_est = 0          # Zeilen, deren Kosten nur geschaetzt sind
+        _n_order1389 = 0    # Zeilen zum Kauf-Order-Preis (emm1389)
+        _tot_plan1401 = 0.0  # davon: Zeilen aus Bauplaenen (emm1401)
+        _n_ohne1431 = 0      # Zeilen ohne Preis: zaehlen in der Summe mit 0
+        _mb_oben1438 = 0.0   # was das Multibuy-Fenster im Spiel zeigen wird
+        _mb_hier1438 = 0.0   # dieselben Zeilen in "Total cost"
         for i, r in enumerate(rows):
             qty = r["qty"]
+            # (emm1389) DIE KAUFART ENTSCHEIDET UEBER DEN PREIS DER ZEILE:
+            # "Buy order" kostet den Order-Preis + Broker, "Instant" den
+            # Sofortkauf ueber die Tiefe - `mw_helpers.sh_zeile_kosten`.
+            _order1389 = ((r.get("source") or "") == "daytrade")
+            _stk1389, _art1389 = 0.0, "sofort"
+            _marg1438 = 0.0      # teuerste noetige Order dieser Zeile
             lad = self._sh_ladders.get(r["type_id"])
             if lad:
                 best_buy = lad["buy"][0][0] if lad.get("buy") else 0.0
@@ -35057,13 +37335,17 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 order_price = self._overbid_price(best_buy)
                 fb = market.fill_buy(lad["sell"], qty)
                 buy_now_avg = fb["avg"]; short = fb["short"]
+                _marg1438 = float(fb.get("marginal") or 0.0)
                 sell_avg = best_sell
                 # RECHENBASIS = SOFORTKAUF (Nutzer-Ansage, Layout-Runde 3:
                 # "Marge von Buy-Preis zu Direktverkauf in den Sell-Ordern").
                 # Sofort aus den Sell-Orders kaufen kostet KEINEN Broker
                 # (nur Order-AUFGEBEN kostet Broker); verkauft wird per
                 # Sell-Order -> Steuer + Broker auf der Verkaufsseite.
-                cost = buy_now_avg * qty
+                _stk1389, cost, _art1389 = sh_zeile_kosten(
+                    qty, buy_now_avg, order_price, broker, _order1389)
+                if _art1389 == "order":
+                    _n_order1389 += 1
                 net = best_sell * qty * (1 - tax - broker)
             else:
                 # OHNE ORDERBUCH TROTZDEM EINE HAUSNUMMER (Nutzer: "im
@@ -35088,7 +37370,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 if cost:
                     _n_est += 1
             profit = net - cost
-            tot_cost += cost; tot_rev += net; tot_profit += profit
+            # (emm1400) eine als gekauft/bestellt gemerkte Plan-Zeile kostet
+            # nichts mehr.
+            if not r.get("erledigt"):
+                tot_cost += cost; tot_rev += net; tot_profit += profit
+                if r.get("plan"):
+                    _tot_plan1401 += cost
+                if cost <= 0:
+                    _n_ohne1431 += 1
+                # (emm1438) NUR SOFORTKAUF-ZEILEN gehen ins Multibuy.
+                if _art1389 != "order":
+                    _mb_hier1438 += cost
+                    _mb_oben1438 += (qty * _marg1438) if _marg1438 > 0 else cost
             qty_txt = f"{qty:,}".replace(",", "'")
             if short:
                 qty_txt += f" (−{short:,})".replace(",", "'")
@@ -35112,7 +37405,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             tag = ""
             if _teuer:
                 tag = "❗ " + tag
-            nm_it = QTableWidgetItem(tag + store.item_name_rein(r["name"]))
+            nm_it = QTableWidgetItem(
+                tag + store.item_name_rein(r["name"])
+                # "GEKAUFT" / "BESTELLT" NUR MIT BELEG AUS EVE (emm1421,
+                # Nutzer am Bild 13.12.2026: "da steht jetzt in gruen einfach
+                # gekauft stimmt aber gar nicht ich habe nur auf multibuy
+                # geklickt ... das soll erst da stehen wenn ESI Buy orders
+                # oder sofort einkaufstransaktionen findet"). Ein KLICK heisst
+                # nur "kopiert": "bought" steht erst bei einem Kauf aus der
+                # Wallet ("unterwegs"), "ordered" erst, wenn EVE die Order
+                # zeigt (`plan_order_offen`).
+                + ((" " + (
+                    (t("(ordered \u2013 waiting)")
+                     if int(r.get("plan_order_offen") or 0) > 0
+                     else t("(price copied \u2013 waiting for EVE)"))
+                    if r.get("erledigt") == "order"
+                    else t("(bought \u2013 the plan does not count it yet)")
+                    if r.get("erledigt") == "unterwegs"
+                    else t("(copied \u2013 waiting for EVE)")))
+                   if r.get("erledigt") else ""))
             _fnm = nm_it.font(); _fnm.setBold(True); nm_it.setFont(_fnm)
             nm_it.setFlags(nm_it.flags() & ~Qt.ItemIsEditable)
             in_order = (getattr(self, "_sh_mark_orders", False)
@@ -35120,6 +37431,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             f = nm_it.font(); f.setBold(in_order); nm_it.setFont(f)
             src_txt = {"daytrade": "Daytrade", "swing": "Swing"}.get(
                 src, t("manual/portfolio"))
+            _plan_tip1400 = ""
+            if r.get("plan"):                               # emm1400
+                src_txt = t("build plan")
+                _plan_tip1400 = "\n" + t("Needed by: {liste}.").format(
+                    liste=", ".join(
+                        f"{_a} {_b:,}".replace(",", "'")
+                        for _a, _b in (r.get("plan_bedarf") or [])) or "\u2014")
             _teuer_hinweis = t(
                 " ❗ This item alone costs {cost} – at least 10 % of your "
                 "{budget} target budget. It has no quantity suggestion to scale "
@@ -35136,11 +37454,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 # sieht es ueberhaupt erst.
                 nm_it.setText(nm_it.text() + " " + t("(order running)"))
                 nm_it.setToolTip(t("Source: {src}. You already have an open buy order for "
-                                   "this item in game.").format(src=src_txt) + _teuer_hinweis)
+                                   "this item in game.").format(src=src_txt)
+                                 + _plan_tip1400 + _teuer_hinweis)
             else:
                 nm_it.setForeground(QColor(theme.TEXT))
                 nm_it.setToolTip(t("Source: {src}.").format(src=src_txt)
-                                 + _teuer_hinweis)
+                                 + _plan_tip1400 + _teuer_hinweis)
             nm_it.setData(Qt.UserRole, r["id"])
             nm_it.setData(Qt.UserRole + 1, r["type_id"])
             icon = self._table_icon(r["type_id"])
@@ -35151,7 +37470,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # col 1: Buy + Öffnen (moved here, right after the name)
             act = QWidget(); al = QHBoxLayout(act); al.setContentsMargins(4, 2, 4, 2)
             al.setSpacing(12)
-            copyb = _btn_icon(QPushButton(t("Buy")), "cart")
+            # (emm1416, Nutzer 13.12.2026: "nenne Buy aber Buy Order")
+            copyb = _btn_icon(QPushButton(t("Buy order")), "cart")
             copyb.setCursor(Qt.PointingHandCursor)
             copyb.setToolTip(t("Buy order price to the clipboard \u2013 paste it into the price field of the "
                                "buy order in game (outbids the best buy by exactly one valid EVE tick \u2192 "
@@ -35162,7 +37482,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 f"QPushButton:hover{{background:{theme.AMBER}; color:{theme.BG};}}")
             knopf_passend(copyb)            # emm861: Breite aus dem Hint
             copyb.clicked.connect(
-                lambda _, pr=order_price, nm=store.item_name_rein(r["name"]): self._copy_buy_price(pr, nm))
+                lambda _, pr=order_price, nm=store.item_name_rein(r["name"]), _rw=r: self._sh_buy_klick(pr, nm, _rw))
             if not order_price:
                 copyb.setEnabled(False)
             openb = QPushButton(t("Open"))
@@ -35184,28 +37504,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 f"QPushButton:hover{{background:{theme.CYAN_FILL}; color:{theme.CYAN};}}")
             knopf_passend(qtyb)             # emm861
             qtyb.clicked.connect(lambda _, q=qty: self._copy_qty(q))
-            # KAUFART ALS KNOPF (emm979): sagt in Worten, wie die Zeile
-            # gekauft wird, und schaltet beim Klick um.
-            _dt979 = (src == "daytrade")
-            artb = QPushButton(t("Buy order") if _dt979 else t("Instant"))
-            artb.setCursor(Qt.PointingHandCursor)
-            artb.setToolTip(
-                (t("Buy order: you place your own, cheaper buy order and wait. "
-                   "NOT part of \u201eCopy multibuy\u201c.") if _dt979 else
-                 t("Instant: bought right away from the sell orders. Part of "
-                   "\u201eCopy multibuy\u201c."))
-                + "\n" + t("Click to switch."))
-            _f979 = theme.AMBER if _dt979 else theme.CYAN
-            artb.setStyleSheet(
-                f"QPushButton{{background:transparent; border:1px solid {_f979}; "
-                f"color:{_f979}; border-radius:{theme.RAD}; padding:2px 6px;}}"
-                f"QPushButton:hover{{background:{theme.PANEL2};}}")
-            knopf_passend(artb)
-            artb.clicked.connect(
-                lambda _, _rid=r["id"], _neu=("" if _dt979 else "daytrade"):
-                    self._shopping_kaufart([_rid], _neu))
+            # DER KAUFART-KNOPF DER ZEILE (emm979 "Buy order"/"Instant") IST
+            # WEG (emm1416, Nutzer 13.12.2026: "material sofort kaufen machen
+            # wir ueber Copy Multibuy den andere knopf braucht es nicht meh").
+            # Zwei gelbe Knoepfe "Buy" und "Buy order" nebeneinander waren
+            # nicht auseinanderzuhalten. Die Kaufart einer Zeile stellt
+            # weiter der Rechtsklick um (`_shopping_kaufart`), die aller
+            # Plan-Zeilen der Schalter "Plan items".
             al.addWidget(copyb); al.addWidget(openb); al.addWidget(qtyb)
-            al.addWidget(artb); al.addStretch()
+            al.addStretch()
             self.sh_table.setCellWidget(i, 1, act)
 
             # data columns 2..8
@@ -35218,9 +37525,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 self.sh_table.setItem(i, col, it)
                 return it
-            q3 = put(2, qty_txt, editable=True)
+            q3 = put(2, qty_txt, editable=not r.get("plan"))   # emm1400
             q3.setToolTip(t("Click = copy quantity \u00b7 double-click = change quantity"))
-            put(3, isk(buy_now_avg, suffix=False) if buy_now_avg else "—")
+            if short:
+                # (emm1428) "(-140)" stand ohne jede Erklaerung da.
+                q3.setToolTip(q3.toolTip() + "\n" + t(
+                    "(\u2212{n}): the sell orders at this hub do not hold that many \u2013 {n} are missing.").format(
+                        n=f"{short:,}".replace(",", "'")))
+            # (emm1389) Spalte 3 zeigt den Preis, mit dem die Zeile RECHNET:
+            # bei "Buy order" den Order-Preis (amber, Klick kopiert ihn),
+            # sonst den Sofortkauf - Menge x diese Zahl ist die Summe (bei
+            # Kauf-Orders kommt der Broker dazu).
+            _p1389 = put(3, isk(_stk1389, suffix=False) if _stk1389 else "—")
+            if _art1389 == "order":
+                _p1389.setForeground(QColor(theme.AMBER))
+                _p1389.setData(Qt.UserRole, order_price)
+                _p1389.setToolTip(t("Your buy order price: one tick above the best buy order. Click copies it. The total adds the broker fee. Buying the whole quantity instantly from the sell orders would cost \u00d8 {sofort} each.").format(
+                    sofort=isk(buy_now_avg, suffix=False) if buy_now_avg else "\u2014"))
+            elif _stk1389:
+                _p1389.setToolTip(t("Average price when you buy the whole quantity right now from the sell orders."))
             bo = put(4, isk(order_price, suffix=False) if order_price else "—")
             if order_price:
                 bo.setForeground(QColor(theme.AMBER))
@@ -35236,6 +37559,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                          else theme.RED))
                 mit.setToolTip(t("Buy instantly, sell via sell order (after tax + broker on the selling "
                                  "side)."))
+                if _art1389 == "order":
+                    mit.setToolTip(t("Buy via your own buy order (order price + broker), sell via sell order (after tax + broker on the selling side)."))
             put(7, isk(net, suffix=False) if net else "—")
             pit = put(8, isk(profit, suffix=False) if (cost or net) else "—")
             if cost or net:
@@ -35243,6 +37568,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 pit.setToolTip(t("Profit in ISK: buy instantly from the sell orders, sell via your own "
                                  "sell order (tax + broker on the selling side). Quantity \u00d7 (net sale \u2212 "
                                  "instant purchase)."))
+                if _art1389 == "order":
+                    pit.setToolTip(t("Profit in ISK: buy via your own buy order (order price + broker), sell via your own sell order (tax + broker on the selling side)."))
 
             # col 9: m3 der Zeile (emm846) - aus der SDE; ohne Eintrag
             # ehrlich ein Strich, nicht 0 (0 ist eine Messung).
@@ -35257,6 +37584,47 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 vit = put(9, "\u2014")
                 vit.setToolTip(t("No volume in the SDE \u2013 \u201eLoad "
                                  "recipes\u201c refreshes it."))
+
+            # col 11 (emm1401): WOFUER - der Bauplan der Zeile, bei mehreren
+            # alle; Zeilen der Standard trading list tragen einen Strich.
+            _fuer1401 = QTableWidgetItem(str(r.get("plan_fuer") or "\u2014"))
+            _fuer1401.setFlags(_fuer1401.flags() & ~Qt.ItemIsEditable)
+            _fuer1401.setForeground(QColor(
+                theme.CYAN if r.get("plan") else theme.MUTED))
+            if r.get("plan"):
+                _fuer1401.setToolTip(_plan_tip1400.strip())
+            self.sh_table.setItem(i, 11, _fuer1401)
+            # col 12 (emm1408, Nutzer 13.12.2026: "so dass man in der
+            # Einkaufsliste sieht wieviel von was schon gekauft wurde also
+            # 45/90 Tritanium -> Order is Open"): gekauft / Bedarf, dahinter
+            # was in einer Kauf-Order aus dieser Liste noch aussteht.
+            _bt1408 = "\u2014"
+            if r.get("plan"):
+                _bt1408 = (f"{int(r.get('plan_gekauft') or 0):,} / "
+                           f"{int(r.get('plan_soll') or 0):,}").replace(",", "'")
+                if int(r.get("plan_order_offen") or 0) > 0:
+                    _bt1408 += "  \u00b7  " + t("{n} on order").format(
+                        n=f"{int(r['plan_order_offen']):,}".replace(",", "'"))
+            # (emm1410) seit wann das Gekaufte unterwegs ist - ab 1 Tag
+            # genannt, ab 2 Tagen amber (s. Hinweiszeile).
+            _tage1410 = 0
+            if r.get("plan") and r.get("plan_unterwegs_seit"):
+                import time as _zeit1410
+                _tage1410 = int((_zeit1410.time() - float(
+                    r["plan_unterwegs_seit"])) // 86400)
+                if _tage1410 >= 1:
+                    _bt1408 += "  \u00b7  " + t("on the way for {d} d").format(
+                        d=_tage1410)
+            _b1408 = QTableWidgetItem(_bt1408)
+            _b1408.setFlags(_b1408.flags() & ~Qt.ItemIsEditable)
+            _b1408.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            _b1408.setForeground(QColor(
+                theme.GREEN if int(r.get("plan_gekauft") or 0) > 0 else theme.MUTED))
+            if r.get("plan"):
+                _b1408.setToolTip(t("Bought so far / what the chosen build plans need. \u201eOn order\u201c: still open in a buy order you placed from this list."))
+            if _tage1410 >= 2:
+                _b1408.setForeground(QColor(theme.AMBER))
+            self.sh_table.setItem(i, 12, _b1408)
 
             # col 10: ausblenden (temporär) + löschen (permanent)
             rmw = QWidget(); rl = QHBoxLayout(rmw); rl.setContentsMargins(2, 2, 6, 2)
@@ -35279,7 +37647,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             rl.addWidget(rmb)
             self.sh_table.setCellWidget(i, 10, rmw)
 
-            if in_order:                       # ganze Zeile rot markieren
+            if r.get("erledigt"):              # emm1400: erledigte Plan-Zeile grau
+                for c in (0, 2, 3, 4, 5, 6, 7, 8, 9):
+                    cell = self.sh_table.item(i, c)
+                    if cell:
+                        cell.setForeground(QColor(theme.MUTED))
+            elif in_order:                     # ganze Zeile rot markieren
                 for c in (0, 2, 3, 4, 5, 6, 7, 8, 9):
                     cell = self.sh_table.item(i, c)
                     if cell:
@@ -35307,7 +37680,48 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
               "\u201eLoad prices\u201c fetches the real order book.").format(
                 n=_n_est, total=len(rows))
             if _n_est else
-            t("Calculated from the real order depth of the chosen hub."))
+            (t("Buy-order rows: your order price \u00d7 quantity + broker fee. Instant rows: real order depth of the chosen hub.")
+             if _n_order1389 else
+             t("Calculated from the real order depth of the chosen hub.")))
+        # (emm1401) ZWEI SUMMEN, wenn Handelsliste UND Bauplaene gezeigt
+        # werden: die Karte bleibt die Gesamtzahl, daneben die Teile.
+        _tr1401, _pl1401 = self._sh_listen_wahl()
+        self.sh_table.setColumnHidden(11, not _pl1401)
+        # SPALTE "BOUGHT" AUSGEBLENDET (emm1421, Nutzer 13.12.2026: "lass die
+        # Bought spalte einfach komplett weg, zu verwirrend") - ERSETZT
+        # emm1408 fuer die Anzeige. Wie die Spalten 4/6/7/8 bleibt sie als
+        # Daten stehen, sichtbar ist sie nie.
+        self.sh_table.setColumnHidden(12, True)
+        if hasattr(self, "sh_t_teile"):
+            _zeigen1401 = bool(_pl1401) and _tr1401 and tot_cost > 0
+            self.sh_t_teile.setVisible(_zeigen1401)
+            if _zeigen1401:
+                self.sh_t_teile.setText(t(
+                    "Standard trading list: {a}  \u00b7  Build plans: {b}").format(
+                        a=isk(tot_cost - _tot_plan1401), b=isk(_tot_plan1401)))
+        # (emm1431) DIE SUMME SAGT, WAS IHR FEHLT. Nutzer-Bild 13.12.2026:
+        # am Hub RD-G2R stand "Total cost 658'860'475", gerechnet aus 5 von
+        # 12 Zeilen - die anderen 7 gab es dort nicht zu kaufen ("\u2014")
+        # und zaehlten still mit 0; in Jita kostete dieselbe Liste 3,8 Mrd.
+        if hasattr(self, "sh_t_ohne"):
+            self.sh_t_ohne.setVisible(bool(_n_ohne1431))
+            if _n_ohne1431:
+                self.sh_t_ohne.setText(t(
+                    "{n} of {total} rows have no price at this hub \u2013 not in the total").format(
+                        n=_n_ohne1431, total=len(rows)))
+        # (emm1438, Nutzer 14.12.2026: "Wir machen alles ausser Swing trade")
+        # DIE ZAHL DES MULTIBUY-FENSTERS DANEBEN. Das Fenster im Spiel zeigt
+        # je Item die teuerste noetige Order x die ganze Menge; "Total cost"
+        # rechnet jede Order zu ihrem Preis. Ohne diese Zahl standen bei ihm
+        # 4,07 Mrd hier gegen 4,26 Mrd im Spiel nebeneinander.
+        if hasattr(self, "sh_t_fenster"):
+            _zeig1438 = (_mb_oben1438 - _mb_hier1438
+                         > max(1.0, 0.0005 * _mb_hier1438))
+            self.sh_t_fenster.setVisible(bool(_zeig1438))
+            if _zeig1438:
+                self.sh_t_fenster.setText(t(
+                    "In-game Multibuy window: up to {x}").format(
+                        x=isk(_mb_oben1438)))
         self.sh_t_rev.setText(isk(tot_rev))
         self.sh_t_profit.setText(isk(tot_profit))
         self.sh_t_profit.setStyleSheet(
@@ -35320,22 +37734,27 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if hasattr(self, "_sh_copy_btn"):
             copyable_rows = [r for r in rows if (r.get("source") or "") != "daytrade"]
             daytrade_open = [r for r in rows if (r.get("source") or "") == "daytrade"]
-            self._sh_copy_btn.setEnabled(bool(copyable_rows))
-            if copyable_rows:
-                tip = t("Copies build-plan/swing/manual items (name + quantity) as a "
-                        "multibuy for the immediate purchase from sell orders.")
+            # (emm1415) offene Plan-Zeilen auf "Buy order": der Knopf nimmt
+            # sie, wenn keine Sofortkauf-Zeile mehr offen ist (shopping_copy).
+            _offen1415 = [r for r in copyable_rows if not r.get("erledigt")]
+            _um1415 = [r for r in daytrade_open
+                       if r.get("plan") and not r.get("erledigt")]
+            # (emm1419) ... oder Zeilen, die nur angeklickt sind.
+            self._sh_copy_btn.setEnabled(bool(
+                copyable_rows or _um1415 or self._sh_geklickt_ohne_order()))
+            if _um1415 and not _offen1415:
+                self._sh_copy_btn.setToolTip(t(
+                    "The build plan rows are set to \u201eBuy order\u201c. Clicking "
+                    "copies them as multibuy anyway \u2013 for buying right away "
+                    "from sell orders, in case you change your mind."))
+            elif copyable_rows:
+                tip = t("Copies every row that is not set to \u201eBuy order\u201c (name + quantity) as a multibuy for buying right away from sell orders.")
                 if daytrade_open:
-                    tip += t(" {n} daytrade item(s) in the list are deliberately NOT "
-                             "copied \u2013 they need their own buy order (see the "
-                             "buy-order suggestion above), otherwise you accidentally "
-                             "buy at the expensive sell price instead of placing a "
-                             "cheap buy order yourself.").format(n=len(daytrade_open))
+                    tip += t(" {n} row(s) set to \u201eBuy order\u201c are deliberately NOT copied \u2013 they need their own buy order, otherwise you buy at the expensive sell price instead of placing a cheap buy order yourself.").format(n=len(daytrade_open))
                 self._sh_copy_btn.setToolTip(tip)
             else:
                 self._sh_copy_btn.setToolTip(
-                    t("Only daytrade items in the list (or list empty) \u2013 they "
-                      "do NOT belong in the multibuy. Use the buy order "
-                      "suggestion above instead.")
+                    t("Only \u201eBuy order\u201c rows in the list (or list empty) \u2013 they do NOT belong in the multibuy. Place a buy order for them instead.")
                     if daytrade_open else
                     t("Shopping list is empty \u2013 nothing to copy."))
         # FEHLENDE ITEM-BILDER NACHHOLEN (Nutzer-Fund, Sitzung 8: "da fehlen
@@ -35350,18 +37769,21 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     # ---- Verkaufsliste (sell list) -----------------------------------------
     def _build_sell_tab(self):
         w = QWidget(); root = QVBoxLayout(w)
-        root.setContentsMargins(16, 16, 16, 16); root.setSpacing(10)
-        title = QLabel(t("Sell list"))
-        title.setStyleSheet("font-size:15px; font-weight:700;")
-        # (emm1366) "?" NEBEN DEM TITEL - in der Knopfzeile darunter
-        # machte es die breiteste Zeile des Fensters noch breiter.
-        _trow1366 = QHBoxLayout(); _trow1366.setContentsMargins(0, 0, 0, 0)
-        _trow1366.setSpacing(10)
-        _trow1366.addWidget(title)
-        self.sl_hilfe_btn = self._hilfe_knopf("sell")
-        _trow1366.addWidget(self.sl_hilfe_btn)
-        _trow1366.addStretch()
-        root.addLayout(_trow1366)
+        root.setContentsMargins(*self.LISTEN_RAND); root.setSpacing(7)
+        # (emm1475) WAS WIRD VERKAUFT? - dieselbe Zeile wie "Shopping for".
+        # Der Titel ist weg: er verschob die Zeile, und wie die Seite heisst,
+        # sagt die Leiste links.
+        _lr1475, self.sl_listen_btn, self.sl_hilfe_btn = self._listen_zeile(
+            t("Selling for:"),
+            t("Choose what this list shows: your standard trading list (what is "
+              "ready to sell) and/or the end products of your build plans. Every "
+              "end product is listed with its build cost, the price at this hub "
+              "and your profit."),
+            lambda: self._sell_listen_menue(), "sell")
+        self.sl_listen_hinweis = QLabel("")
+        self.sl_listen_hinweis.setObjectName("Muted")
+        _lr1475.addWidget(self.sl_listen_hinweis, 1)
+        root.addLayout(_lr1475)
         # Layout-Programm (Nutzer): der Erklaertext ist raus - die Ablauf-
         # Erklaerung lebt in den Tooltips der Knoepfe weiter, die Flaeche
         # gehoert der Liste.
@@ -35385,8 +37807,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         copy_list.clicked.connect(self._sell_copy_list)
         clear = QPushButton(t("Clear list")); clear.setObjectName("Danger")
         clear.setIcon(icons.icon("trash"))
-        clear.setToolTip(t("Clears the display and resets the ticks. \u201eRefresh\u201c fills it again from "
-                           "the portfolio."))
+        clear.setToolTip(t("Clears the display and resets the ticks. Tools \u203a \u201eFill from portfolio\u201c fills it again."))
         clear.clicked.connect(self._sell_clear)
         self._sell_target_mode = False
         target_btn = _btn_icon(QPushButton(t("All at target price")), "target")
@@ -35590,21 +38011,32 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # SPALTE 8 "Build plan" (emm1245): aus welchem Bauplan die Zeile
         # geschickt wurde. Hinten angehaengt - die Spalten 0-7 behalten ihre
         # Nummern (Klick, Sortierung und Pruefungen haengen daran).
-        self.sell_table = QTableWidget(0, 9)
+        # (emm1475) dazu 9 Einkauf, 10 "Build", 11 "Margin %" und 12 der
+        # empfohlene Preis (Ziel-Marge) - angehaengt, sichtbar an ihrem Platz.
+        self.sell_table = QTableWidget(0, 13)
         self.sell_table.setHorizontalHeaderLabels(
-            [t("Sold"), t("Item"), "", t("Qty"), t("Current sell"), t("Sell price"),
-             t("Proceeds (net)"), t("Exp. profit"), t("Build plan")])
+            [t("Done"), t("Item"), "", t("Qty"), t("Current sell"), t("Sell price"),
+             t("Proceeds (net)"), t("Exp. profit"), t("Build plan"),
+             t("\u00d8 buy"), t("Build"), t("Margin %"), ""])
         # Amber-Hauch der Bauplan-Zeilen: setBackground wirkt in MoMas
         # Tabellen nicht (emm904) - der Zellton-Zeichner malt ihn.
         self._ton_delegate904(self.sell_table)
         sh = self.sell_table.horizontalHeader()
         sh.setSectionResizeMode(0, QHeaderView.Fixed)       # erledigt-Haken
-        self.sell_table.setColumnWidth(0, 84)
+        self.sell_table.setColumnWidth(0, 70)
         sh.setSectionResizeMode(1, QHeaderView.Stretch)     # Item-Name
         sh.setSectionResizeMode(2, QHeaderView.Fixed)       # Preis/Öffnen-Buttons
         self.sell_table.setColumnWidth(2, 290)      # + Fracht-Kiste
-        for col in range(3, 9):
+        for col in range(3, 13):
             sh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        # (emm1475) Der Plan-Name darf das Item nicht zusammendruecken: feste
+        # Breite, der ganze Name steht im Mouseover.
+        sh.setSectionResizeMode(8, QHeaderView.Interactive)
+        self.sell_table.setColumnWidth(8, 150)
+        sh.moveSection(sh.visualIndex(9), sh.visualIndex(3) + 1)
+        sh.moveSection(sh.visualIndex(10), sh.visualIndex(9) + 1)
+        sh.moveSection(sh.visualIndex(11), sh.visualIndex(5) + 1)
+        sh.moveSection(sh.visualIndex(12), sh.visualIndex(11) + 1)
         # Nutzer: "Erloes und erw. Gewinn kann weg, unnoetige Info" -
         # ausgeblendet, nicht geloescht (Summen unten rechnen weiter).
         self.sell_table.setColumnHidden(6, True)
@@ -35680,6 +38112,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._sell_rows = []
         self._sell_done = set()      # type_ids, die als erledigt durchgestrichen sind
         self._sell_live = {}         # type_id -> aktueller niedrigster Sell (Live-Fetch)
+        self._sell_live_hub = None   # emm1475: Hub dieser Preise ...
+        self._sell_live_da = set()   # ... und wonach dort gefragt wurde
+        self.sl_listen_btn.setText(
+            self._listen_knopf_text([t("Standard trading list")]))
 
     def _undercut_price(self, best_sell):
         """Groesster gueltiger EVE-Preis STRIKT unter dem besten Sell - damit
@@ -35832,6 +38268,49 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes) == QMessageBox.Yes
 
+    def _sell_halter(self):
+        """Die Zeilen, aus denen die Sell list entsteht (emm1417): die
+        Portfolio-Zeilen des gewaehlten Charakters - und ein SELBSTGEBAUTES
+        Item ohne Einkaufspreis traegt die Baukosten je Stueck aus seinen
+        ERLEDIGTEN Bauplaenen.
+
+        NUTZER 13.12.2026: "rutschen auch selbst gebaute sachen von einem
+        Bauplan (wenn bauplan abgeschlossen) automatisch in die Sell list
+        wenn die sachen in Jita liegen?" - "aber Baupreis haben wir ja?" -
+        "genau" - "falls die margin es zulaesst".
+
+        KEINE NEUE RECHNUNG: `_pf_mit_baukosten` ist dieselbe Funktion, mit
+        der das Portfolio diese Zeilen bewertet (emm1293) - die Sell list
+        zeigt damit, was dort auf SELL steht. Ob eine Zeile in die Liste
+        kommt, entscheidet danach wie bei gekaufter Ware `_sell_ready`
+        (Ziel-Marge erreicht, liegt am Hub, steht nicht schon im Markt).
+        Vorher blieb die Sell list bei den ROHEN Zeilen: Selbstgebautes
+        stand im Portfolio auf SELL und fehlte hier, bis jemand an der
+        Plan-Karte "Sell list" drueckte.
+        Welche Items so dazukamen, steht in `_sell_auto_info` (fuer die
+        Spalte "Build plan"). -> Zeilen."""
+        rows = list(self._filtered_holdings() or [])
+        self._sell_auto_info = {}
+        try:
+            rows, _mit = self._pf_mit_baukosten(rows)
+        except Exception as _e1417:
+            self._log_exception("Sell list: build cost", str(_e1417))
+            return rows
+        _bau = getattr(self, "_pf_bau_kosten", None) or {}
+        for h in rows:
+            if h.type_id not in _mit:
+                continue
+            _b = _bau.get(h.type_id) or {}
+            self._sell_auto_info[h.type_id] = {
+                "plaene": [str(_x) for _x in (_b.get("plaene") or [])],
+                "bau_menge": int(_b.get("qty") or 0),
+                "bau_kosten": float(_b.get("cost_unit") or 0.0),
+                "im_bestand": int(h.quantity or 0), "mehr": 0,
+                "frozen": bool(_b.get("frozen", True)), "auto": True}
+        # (emm1426) gekauft UND gebaut an zwei Orten: der Preis der Stueck
+        # am gewaehlten Hub - dieselbe Zahl wie die Portfolio-Zeile dort.
+        return [self._pf_am_hub_bepreist(h) for h in rows]
+
     def _sell_bau_zeilen(self):
         """Die aus einem Bauplan in die Sell list geschickten Endprodukte
         (emm1245) -> ({type_id: Holding}, {type_id: info}).
@@ -35909,6 +38388,275 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                           "mehr": max(0, _im - int(e["qty"])),
                           "frozen": bool(e.get("frozen"))}
         return aus_h, aus_i
+
+    # ------------------------------------------------------------------
+    # SELL LIST FUER BAUPLAENE (emm1475, Nutzer 17.12.2026: "In der Sell List
+    # will ich auch ein Bauplan Dropdown ... Soll gleich funktionieren wie
+    # die Buy List fuer Bauplaene einfach fuer das verkaufen der gebauten
+    # Items. Ich will sehen was der einzelbaupreis ist/war und zu welchem
+    # Preis ich es verkaufen wuerde, wuerde ich untercutten und wieviel %
+    # Margin ich bekomme Plus was die empfohlene verkaufspreis waere").
+    def _sell_listen_eintraege(self):
+        from .mw_helpers import sell_listen_eintraege
+        return sell_listen_eintraege(self.settings, self._bau_durchgang_gemerkt(),
+                                     self._bestand_am_hub())
+
+    def _sell_listen_wahl(self):
+        """(trading, [Plan-Schluessel]) - die gemerkte Auswahl, bereinigt."""
+        from .mw_helpers import sh_listen_wahl
+        if not (self.settings.get("sell_listen") or {}).get("plaene"):
+            return True, []                # der Standard, ohne Nachschlagen
+        return sh_listen_wahl(self.settings, self._sell_listen_eintraege(),
+                              "sell_listen")
+
+    def _sell_listen_text(self):
+        trading, plaene = self._sell_listen_wahl()
+        _lab = ({e["key"]: e["label"] for e in self._sell_listen_eintraege()}
+                if plaene else {})
+        return self._listen_knopf_text(
+            ([t("Standard trading list")] if trading else []) + [
+                str(_lab.get(k) or k) for k in plaene])
+
+    def _sell_listen_setzen(self, trading, plaene, preise=True):
+        """Auswahl merken und die Liste zeichnen. `preise=False`: waehrend
+        im Menue noch gehakt wird - die Preise holt `_sell_listen_fertig`."""
+        self.settings["sell_listen"] = {
+            "trading": bool(trading), "plaene": [str(_p) for _p in (plaene or [])]}
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1475:
+            self._log_exception("Sell list: selection", str(_e1475))
+        self._sell_hidden_ids = set()
+        self._render_sell_list()
+        if preise:
+            self._sell_listen_fertig()
+
+    def _sell_listen_fertig(self):
+        """Die Auswahl ist getroffen: Preise am Hub EINMAL holen."""
+        if self.settings.get("client_id"):
+            self._sell_load_prices()
+
+    def _sell_listen_box(self):
+        from .mw_helpers import SH_TRADING
+        trading, plaene = self._sell_listen_wahl()
+
+        def _uebernehmen(an):
+            self._sell_listen_setzen(SH_TRADING in an,
+                                     [k for k in an if k != SH_TRADING],
+                                     preise=False)
+            _tr, _pl = self._sell_listen_wahl()
+            return ([SH_TRADING] if _tr else []) + list(_pl)
+        _ein1480 = self._sell_listen_eintraege()
+        return self._listen_box_bauen(
+            _ein1480,
+            ({SH_TRADING} if trading else set()) | set(plaene), _uebernehmen,
+            t("Standard trading list"),
+            [(t("All"), "check", None),
+             (t("Only the standard trading list"), "cart", [SH_TRADING]),
+             (t("Only build plans"), "hammer",                  # emm1480
+              [_e["key"] for _e in _ein1480
+               if _e["waehlbar"] and _e["key"] != SH_TRADING])])
+
+    def _sell_listen_menue(self):
+        """Das Aufklapp-Menue unter dem Knopf "Selling for"."""
+        self._listen_menue(self.sl_listen_btn, self._sell_listen_box())
+        self._sell_listen_fertig()
+
+    def _sell_plan_kosten(self, key):
+        """Die Endprodukte EINES gewaehlten Plans mit ihren Baukosten, in der
+        Form von `store.bau_kostenbasis_alle`. KEINE neue Rechnung: ein
+        gespeicherter Plan ueber `_plan_kosten_fest` (Plan-Karte, Profits),
+        ein archivierter aus seinem gemerkten Bau-Durchgang."""
+        p = next((_p for _p in (self.settings.get("bau_saved_plans") or [])
+                  if isinstance(_p, dict) and str(_p.get("id")) == str(key)), None)
+        if p is not None:
+            _sig = (str(key), (p.get("frozen") or {}).get("ts"), p.get("qty"),
+                    str(p.get("enden")), p.get("extra_cost"),
+                    p.get("own_trip_cost"), self.settings.get("bau_extra_cost"))
+            _c = getattr(self, "_sell_kosten_cache", None)
+            if _c is None:
+                _c = self._sell_kosten_cache = {}
+            if _sig not in _c:                  # der Schnappschuss ist gepackt
+                _c[_sig] = list(self._plan_kosten_fest(p) or [])
+            name = str(p.get("label") or p.get("item_name") or "?")
+            zeilen = [(_z[0], _z[1], _z[2]) for _z in _c[_sig]]
+        else:
+            _g = [_x for _x in self._bau_durchgang_gemerkt()
+                  if str(_x.get("plan_id")) == str(key)]
+            _neu = max((float(_x.get("runde") or 0) for _x in _g), default=0.0)
+            _g = [_x for _x in _g if float(_x.get("runde") or 0) == _neu]
+            name = str(_g[0].get("plan_name") or key) if _g else str(key)
+            zeilen = [(_x["type_id"], _x["qty"], _x["cost_unit"]) for _x in _g]
+        return [{"type_id": int(_t), "plan_id": str(key), "plan_name": name,
+                 "name": "", "qty": int(_q), "cost_unit": float(_k),
+                 "sell_unit": 0.0, "frozen": True} for _t, _q, _k in zeilen]
+
+    def _sell_hub_preis(self, tid, vom_scan):
+        """Der billigste Sell dieses Items AM GEWAEHLTEN HUB, 0 = unbekannt
+        oder kein Angebot. Nur Preise DIESES Hubs: die live geholten, sonst
+        der letzte Markt-Scan, wenn er von hier stammt (`vom_scan`) - ein
+        Jita-Preis in einer Nullsec-Struktur waere eine falsche Zahl."""
+        if (self._sell_live_hub is not None
+                and self._sell_live_hub == self.g_hub.currentData()):
+            _l = (self._sell_live or {}).get(tid)
+            if _l or tid in self._sell_live_da:
+                return float(_l or 0.0)
+        if not vom_scan:
+            return 0.0
+        return float(((getattr(self, "_prices", None) or {}).get(tid)
+                      or {}).get("sell_min") or 0.0)
+
+    def _sell_plan_zeilen(self, keys):
+        """Die Endprodukte der gewaehlten Bauplaene ({type_id: Holding},
+        {type_id: info}) - Gegenstueck zu `_sell_bau_zeilen`. MENGE: was am
+        gewaehlten Hub liegt, hoechstens die Menge der Plaene; liegt nichts
+        da, 0 (die Zeile bleibt: Baukosten, Preis und Gewinn will man auch
+        vorher sehen). Steht ein Item in zwei Plaenen, gilt der Schnitt nach
+        Menge (`bau_kostenbasis_je_item`)."""
+        from .mw_helpers import bau_kostenbasis_je_item
+        ein = []
+        for _k in keys:
+            try:
+                ein += self._sell_plan_kosten(_k)
+            except Exception:
+                import traceback as _tb1475
+                self._log_exception("Sell list: build plan", _tb1475.format_exc())
+        je = bau_kostenbasis_je_item(ein)
+        if not je:
+            return {}, {}
+        _hub = self._bestand_am_hub()
+        _gef = {getattr(h, "type_id", None): h
+                for h in (self._filtered_holdings() or [])}
+        _echt = bool(self.settings.get("use_assets", False)
+                     and getattr(self, "_assets_ok", False))
+        try:
+            _scan = (str(store.get_scan_label() or "").strip()
+                     == str(self._active_hub_label() or "").strip())
+        except Exception:
+            _scan = False
+        _namen = store.cached_names(list(je))
+        _tax, _brk = self._sell_gebuehren()[:2]
+        aus_h, aus_i = {}, {}
+        for tid, e in je.items():
+            _im = None
+            if _hub is not None:
+                _im = int(_hub.get(tid, 0) or 0)
+            elif _echt:
+                _im = int(getattr(_gef.get(tid), "quantity", 0) or 0)
+            _menge = int(e["qty"]) if _im is None else min(_im, int(e["qty"]))
+            _sell = self._sell_hub_preis(tid, _scan)
+            _k, _n = float(e["cost_unit"]), _sell * (1 - _tax - _brk)
+            h = market.Holding(
+                type_id=tid, name=str(_namen.get(tid) or tid), quantity=_menge,
+                avg_buy=_k, jita_sell_min=_sell, net_unit=_n,
+                margin_pct=((_n - _k) / _k * 100.0 if _sell > 0 else 0.0),
+                profit_total=((_n - _k) * _menge if _sell > 0 else 0.0))
+            h.aus_bauplan = True             # keine Einkaufs-Fracht
+            h.hub_preis = True               # s. `_sell_jetzt`
+            aus_h[tid] = h
+            aus_i[tid] = {"plaene": list(e["plaene"]), "bau_menge": e["qty"],
+                          "bau_kosten": _k, "im_bestand": _im or 0,
+                          "mehr": max(0, (_im or 0) - int(e["qty"])),
+                          "frozen": True, "wahl": True,
+                          "fehlt_am_hub": _im is not None and _im <= 0}
+        return aus_h, aus_i
+
+    def _sell_jetzt(self, h):
+        """Der aktuelle Sell-Preis einer Zeile - EINE Stelle fuer Anzeige,
+        Sortieren und Kopieren (emm1475)."""
+        if getattr(h, "hub_preis", False):
+            return h.jita_sell_min or 0.0    # schon der Preis dieses Hubs
+        return (getattr(self, "_sell_live", {}) or {}).get(h.type_id) \
+            or (h.jita_sell_min or 0.0)
+
+    def _sell_empfehlung(self, h):
+        """Der Preis fuer genau die Ziel-Marge aus den Einstellungen
+        (Einkauf bzw. Baukosten + Fracht, nach Steuer und Broker) - 0 ohne
+        bekannte Kosten."""
+        if not (h.avg_buy or 0) > 0:
+            return 0.0
+        _t, _b = self._sell_gebuehren()[:2]
+        return float(self._optimal_sell_price(self._kostenbasis(h), _t, _b) or 0.0)
+
+    def _sell_marge(self, h, price):
+        """Gewinn in % der Kosten nach allen Gebuehren, None ohne Kosten
+        oder ohne Preis."""
+        _c = self._kostenbasis(h) if (h.avg_buy or 0) > 0 else 0.0
+        if _c <= 0 or not price:
+            return None
+        _t, _b = self._sell_gebuehren()[:2]
+        return (price * (1 - _t - _b) - _c) / _c * 100.0
+
+    def _sell_einkauf_bau(self, h):
+        """(Einkauf, Baukosten) je Stueck einer Zeile - dieselbe Aufteilung
+        wie im Portfolio (`einkauf_bau_teilen`, emm1474)."""
+        from .mw_helpers import einkauf_bau_teilen, hub_ort_id
+        if (getattr(self, "_sell_bau_info", None) or {}).get(h.type_id):
+            return einkauf_bau_teilen(h.avg_buy, gebaut=True)
+        _mix = ((getattr(self, "_pf_bau_mix", None) or {}).get(
+            self._pf_char_cid()) or {}).get(h.type_id)
+        if not _mix:
+            return einkauf_bau_teilen(h.avg_buy)
+        try:
+            _ort = hub_ort_id(self.g_hub.currentData())
+            _art = self._pf_am_ort_bepreist(h, _ort)[1] if _ort else None
+        except Exception:
+            _art = None
+        _roh = next((_x.avg_buy for _x in (self._filtered_holdings() or [])
+                     if _x.type_id == h.type_id), h.avg_buy)
+        return einkauf_bau_teilen(
+            h.avg_buy, gebaut=_art == "built", gekauft=_art == "bought",
+            mix=_mix, mix_preis=_roh,
+            bau=((getattr(self, "_pf_bau_kosten", None) or {}).get(h.type_id)
+                 or {}).get("cost_unit"))
+
+    SELL_ITEM_BREITE = 220      # so schmal wird die Item-Spalte hoechstens
+
+    def _sell_kopf1475(self, rows):
+        """Kopf der Sell list nach dem Zeichnen (emm1475): der empfohlene
+        Preis nennt die Ziel-Marge, Spalten ohne Inhalt sind weg (Einkauf
+        ohne Gekauftes, "Build" und "Build plan" ohne Gebautes), und die
+        Zeile oben sagt, was vom gewaehlten Plan (noch) nicht hier liegt."""
+        _tab = self.sell_table
+        _k = _tab.horizontalHeaderItem(12)
+        if _k is not None:
+            _k.setText(t("Price for {pct} %").format(
+                pct=f"{float(self.settings.get('target_margin', 0) or 0):g}"))
+            _k.setToolTip(t("The price that earns your target margin from the "
+                            "settings. Click a price to copy it."))
+
+        def _hat(col):
+            return any(_tab.item(_r, col) is not None
+                       and _tab.item(_r, col).text() not in ("", "\u2014")
+                       for _r in range(_tab.rowCount()))
+        for _c in (9, 10):
+            _tab.setColumnHidden(_c, not _hat(_c))
+        # ist oben genau EIN Plan gewaehlt, sagt die Spalte "Build plan" in
+        # jeder Zeile dasselbe wie der Knopf - dann gehoert der Platz dem Item.
+        _tr1475, _pl1475 = self._sell_listen_wahl()
+        _tab.setColumnHidden(8, not _hat(8) or (not _tr1475 and len(_pl1475) == 1))
+        # DAS ITEM BLEIBT LESBAR: reicht der Platz nicht, scrollt die Tabelle
+        # quer, statt die Namen auf zwei Buchstaben zu druecken (am Bild
+        # gemessen, 17.12.2026: 78 px bei 1'750 px Fensterbreite).
+        _hv = _tab.horizontalHeader()
+        _rest = sum(
+            max(_tab.sizeHintForColumn(_c), _hv.sectionSizeHint(_c))
+            if _hv.sectionResizeMode(_c) == QHeaderView.ResizeToContents
+            else _tab.columnWidth(_c)
+            for _c in range(_tab.columnCount())
+            if _c != 1 and not _tab.isColumnHidden(_c))
+        if _tab.viewport().width() - _rest < self.SELL_ITEM_BREITE:
+            _hv.setSectionResizeMode(1, QHeaderView.Interactive)
+            _tab.setColumnWidth(1, self.SELL_ITEM_BREITE)
+        else:
+            _hv.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.sl_listen_btn.setText(self._sell_listen_text())
+        _info = getattr(self, "_sell_bau_info", None) or {}
+        _wahl = [h for h in rows if (_info.get(h.type_id) or {}).get("wahl")]
+        _weg = sum(1 for h in _wahl if _info[h.type_id].get("fehlt_am_hub"))
+        self.sl_listen_hinweis.setText(
+            t("{n} of {m} end products do not lie at this hub.").format(
+                n=_weg, m=len(_wahl)) if _weg else "")
 
     def _sell_bau_entfernen(self, tid):
         """Eine Bauplan-Zeile aus der Sell list nehmen (emm1245). Die
@@ -36133,6 +38881,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._sell_geladen_at = 0
         self._sell_hidden_ids = (getattr(self, "_sell_hidden_ids", None)
                                  or set()) - {_z5[0] for _z5 in _zl}
+        # (emm1475) DER PLAN IST OBEN GEWAEHLT, wie bei "Go to Shopping List";
+        # ein nicht eingefrorener steht nicht zur Wahl - seine Zeilen gehoeren
+        # zur Standard trading list, also muss die an sein.
+        if n:
+            if any(_e["waehlbar"] and _e["key"] == str(_spid1254)
+                   for _e in self._sell_listen_eintraege()):
+                self._sell_listen_setzen(False, [str(_spid1254)], preise=False)
+            elif not self._sell_listen_wahl()[0]:
+                self._sell_listen_setzen(True, self._sell_listen_wahl()[1],
+                                         preise=False)
         self._render_sell_list()
         if n and self._sell_liste_fragen(n, not _frz1250):
             self._go_tab("sell")
@@ -36276,11 +39034,24 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         Sofortkauf, steht im Multibuy; "daytrade" = eigene Buy-Order.
         -> Anzahl umgestellter Zeilen."""
         _n = 0
+        _plan1400 = False
         for _rid in (ids or []):
             if _rid is None:
                 continue
+            if isinstance(_rid, int) and _rid < 0:
+                # (emm1400) Plan-Zeile: kein Datenbank-Eintrag - die Kaufart
+                # dieses Items wird gemerkt.
+                _ka1400 = dict(self.settings.get("sh_plan_kaufart") or {})
+                _ka1400[str(-_rid)] = str(quelle or "")
+                self.settings["sh_plan_kaufart"] = _ka1400
+                _plan1400 = True
+                _n += 1
+                continue
             store.update_shopping(_rid, source=quelle)
             _n += 1
+        if _plan1400:
+            config.save_settings_async(self.settings)
+            self._sh_plan_neu_rechnen()
         if _n:
             self._render_shopping()
             self._flash_tip(t("{n} row(s) changed \u2713").format(n=_n))
@@ -36293,6 +39064,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _c2 = self.sh_table.item(int(row), 2)
         if _c0 is None or _c2 is None:
             return
+        if isinstance(_c0.data(Qt.UserRole), int) and _c0.data(Qt.UserRole) < 0:
+            # (emm1400) Plan-Zeile: ihre Menge kommt aus dem Bauplan.
+            self._flash_tip(t("This row comes from a build plan \u2013 its quantity follows the plan."))
+            return
         _alt = int("".join(ch for ch in _c2.text() if ch.isdigit()) or 1)
         _neu = self._menge_fragen(
             store.item_name_rein(_c0.text()) or _c0.text(), _alt, 2_000_000_000)
@@ -36303,9 +39078,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     def _sell_sort_value(self, h, col, target_mode, tax, broker):
         """Berechnet denselben Wert wie die jeweilige Spalte beim Rendern -
         wiederverwendet für Klick-Sortierung."""
-        sell_now = (getattr(self, "_sell_live", {}) or {}).get(h.type_id) \
-            or (h.jita_sell_min or 0.0)
+        sell_now = self._sell_jetzt(h)
         price, _quelle = self._sell_zeilen_preis(h, sell_now, target_mode)
+        if col in (9, 10):                       # emm1475
+            return self._sell_einkauf_bau(h)[col - 9] or 0.0
+        if col == 11:
+            _m1475 = self._sell_marge(h, price)
+            return -1e12 if _m1475 is None else _m1475
+        if col == 12:
+            return self._sell_empfehlung(h)
         _q972 = self._sell_menge(h)              # emm972: Menge von Hand
         net = price * _q972 * (1 - tax - broker)
         cost = self._kostenbasis(h) * _q972
@@ -36345,17 +39126,22 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Werte aus den Einstellungen, egal wer oben gewaehlt war.
         tax, broker, _fee_qu1246 = self._sell_gebuehren()
         target_mode = getattr(self, "_sell_target_mode", False)
-        if target_mode:
+        # (emm1475) WAS ZEIGT DIE LISTE? - "Selling for" oben.
+        _trade1475, _plan1475 = self._sell_listen_wahl()
+        if not _trade1475:
+            rows = []
+        elif target_mode:
             # ALLE gekauften Items - unabhängig von Marktlage/Marge-Status,
             # der Preis kommt aus der Ziel-Marge, nicht aus "ist der Markt
             # gerade günstig".
-            rows = [h for h in self._filtered_holdings()
+            # (emm1417) `_sell_halter`: Selbstgebautes mit seinen Baukosten.
+            rows = [h for h in self._sell_halter()
                    if (h.avg_buy or 0) > 0]
         else:
             # Nur "verkaufsbereit" laut Portfolio-Signal.
             # emm873: Preisquelle EINMAL pruefen, nicht je Zeile
             _qok873 = self._pf_price_source_ok()
-            rows = [h for h in self._filtered_holdings()
+            rows = [h for h in self._sell_halter()
                     if self._sell_ready(h, _qok873)]
         # (emm1277) nur, was am gewaehlten Hub liegt - mit der Menge dort.
         # Gilt fuer beide Modi (auch "All at target price").
@@ -36372,13 +39158,30 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # hier niemand, ob die Ziel-Marge gerade erreicht ist. Steht das
         # Item schon als Portfolio-Zeile da, ERSETZT die Bauplan-Zeile sie
         # (eine Zeile je Item, mit der Kostenbasis aus dem Plan).
-        _bau_h1245, _bau_i1245 = self._sell_bau_zeilen()
+        _bau_h1245, _bau_i1245 = (self._sell_bau_zeilen() if _trade1475
+                                  else ({}, {}))
+        if not _trade1475:
+            self._sell_auto_info = {}
+        if _plan1475:
+            # (emm1475) die Endprodukte der gewaehlten Plaene - sie gehen vor
+            _ph1475, _pi1475 = self._sell_plan_zeilen(_plan1475)
+            _bau_h1245 = dict(_bau_h1245)
+            _bau_h1245.update(_ph1475)
+            _bau_i1245 = dict(_bau_i1245)
+            _bau_i1245.update(_pi1475)
         if _bau_h1245:
             rows = [_bau_h1245.get(h.type_id, h) for h in rows]
             _da1245 = {h.type_id for h in rows}
             rows += [_hb for _tb, _hb in _bau_h1245.items()
                      if _tb not in _da1245]
-        self._sell_bau_info = _bau_i1245
+        # (emm1417) dazu die Zeilen, die VON SELBST aus erledigten Plaenen
+        # kamen - eine geschickte Zeile desselben Items geht vor.
+        _da1417 = {h.type_id for h in rows}
+        _info1417 = {_t: _i for _t, _i in
+                     (getattr(self, "_sell_auto_info", None) or {}).items()
+                     if _t in _da1417}
+        _info1417.update(_bau_i1245 or {})
+        self._sell_bau_info = _info1417
         _alle = len(rows)
         if getattr(self, "_sell_hide_orders", False):
             rows = [h for h in rows if not self._hat_order("buy", h.type_id)]
@@ -36416,8 +39219,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # Aktueller Live-Marktpreis - wird unten IMMER für die "Jetzt"-Spalte
             # gebraucht, unabhängig vom Modus (vorher nur im Undercut-Zweig
             # berechnet -> UnboundLocalError im Ziel-Preis-Modus).
-            sell_now = (getattr(self, "_sell_live", {}) or {}).get(h.type_id) \
-                or (h.jita_sell_min or 0.0)
+            sell_now = self._sell_jetzt(h)
             # Preis und WIE DIE ZAHL HEISST kommen aus einer Hand
             # (_sell_zeilen_preis). Der Live-Sell geht dabei vor dem
             # moeglicherweise alten Portfolio-Preis, damit der Undercut
@@ -36457,12 +39259,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # AUCH HIER NUR DIESER CHARAKTER: die Zeile ist sein Bestand,
             # also muss es auch SEINE Verkaufs-Order sein, die "steht schon
             # im Markt" bedeutet.
+            # (emm1425) ... UND NUR AM GEWAEHLTEN HUB: `_sell_order_am_hub`.
             in_order = (getattr(self, "_sell_mark_orders", False)
-                        and self._hat_order("sell", h.type_id))
+                        and self._sell_order_am_hub(h.type_id))
             f = nm.font(); f.setStrikeOut(done); f.setBold(in_order); nm.setFont(f)
             if in_order:
                 nm.setForeground(QColor(theme.RED))
-                nm.setToolTip(t("You already have an open sell order for this item in game. "
+                nm.setToolTip(t("You already have an open sell order for this item at this hub. "
                                 "(Double-click copies the name.)"))
             else:
                 nm.setForeground(QColor(theme.MUTED if done else theme.TEXT))
@@ -36525,6 +39328,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     n=f"{int(h.quantity or 0):,}".replace(",", "'")) + "\n"
                  if _hand972 else "")
                 + t("Click = copy quantity \u00b7 double-click = change quantity"))
+            _bi1475 = (getattr(self, "_sell_bau_info", None) or {}).get(h.type_id) or {}
+            if _bi1475.get("fehlt_am_hub"):
+                _q3_972.setForeground(QColor(theme.MUTED))
+                _q3_972.setToolTip(t(
+                    "None of it lies at the hub chosen at the top \u2013 the "
+                    "build plan makes {n}.").format(
+                        n=f"{int(_bi1475['bau_menge']):,}".replace(",", "'")))
             _num(4, isk(sell_now, suffix=False) if sell_now else "—")
             pit = _num(5, isk(price, suffix=False) if price else "—")
             if price:
@@ -36568,6 +39378,44 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                             isk=isk(_n1248 - _c1248)))
             _num(6, isk(net, suffix=False) if net else "—", theme.GREEN)
             has_cost = (h.avg_buy or 0) > 0
+            # (emm1475) EINKAUF | BAU | MARGE | EMPFOHLENER PREIS
+            _ek1475, _bk1475 = self._sell_einkauf_bau(h)
+            _ekz1475 = _num(9, isk(_ek1475, suffix=False) if _ek1475 else "\u2014",
+                            None if _ek1475 else theme.MUTED)
+            _bkz1475 = _num(10, isk(_bk1475, suffix=False) if _bk1475 else "\u2014",
+                            theme.AMBER if _bk1475 else theme.MUTED)
+            if _ek1475:
+                _ekz1475.setToolTip(t("Your average purchase price per unit."))
+            if _bk1475:
+                _bkz1475.setToolTip(t("Build cost per unit \u2013 all costs of the "
+                                      "build plan."))
+            _mg1475 = self._sell_marge(h, price)
+            _ziel1475 = float(self.settings.get("target_margin", 0) or 0)
+            _unter1475 = _mg1475 is not None and round(_mg1475, 1) < _ziel1475
+            _mgz1475 = _num(
+                11, "\u2014" if _mg1475 is None else f"{_mg1475:+.1f} %",
+                theme.MUTED if _mg1475 is None else theme.RED if _mg1475 < 0
+                else theme.AMBER if _unter1475 else theme.GREEN)
+            if _mg1475 is not None:
+                _mgz1475.setToolTip(t(
+                    "Your profit in percent of the cost if you sell at the "
+                    "price on the left \u2013 after sales tax and broker fee: "
+                    "{isk} per unit.").format(
+                        isk=isk(price * (1 - tax - broker) - self._kostenbasis(h))))
+            _rp1475 = self._sell_empfehlung(h)
+            _rpz1475 = _num(12, isk(_rp1475, suffix=False) if _rp1475 else "\u2014",
+                            theme.AMBER if _unter1475 else theme.MUTED)
+            if _rp1475:
+                _rpz1475.setData(Qt.UserRole, _rp1475)
+                _rpz1475.setData(Qt.UserRole + 2, "ziel")
+                _frp1475 = _rpz1475.font()
+                _frp1475.setUnderline(True)
+                _frp1475.setBold(_unter1475)
+                _rpz1475.setFont(_frp1475)
+                _rpz1475.setToolTip(t(
+                    "Click copies this price. It earns exactly your target "
+                    "margin of {pct} % after all fees \u2013 use it when the "
+                    "market price would be too low.").format(pct=f"{_ziel1475:g}"))
             gcol = theme.GREEN if profit >= 0 else theme.RED
             git = _num(7, isk(profit, suffix=False) if has_cost else "—",
                        gcol if has_cost else theme.MUTED)
@@ -36591,7 +39439,24 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     "the purchase price.").format(
                         cost=isk(_bi1245["bau_kosten"]),
                         n=f"{int(_bi1245['bau_menge']):,}".replace(",", "'"))
-                if not _bi1245["im_bestand"]:
+                if _bi1245.get("auto"):
+                    # (emm1417) von selbst hier, nicht geschickt
+                    _tip1245 = t(
+                        "Built by a completed build plan: {cost} per unit "
+                        "(build cost). It is listed by itself because it lies "
+                        "at this hub and reaches your target margin. The "
+                        "target price and the profit use the build cost as "
+                        "the purchase price.").format(
+                            cost=isk(_bi1245["bau_kosten"]))
+                if _bi1245.get("wahl"):
+                    # (emm1475) oben unter "Selling for" gewaehlt
+                    _tip1245 = " + ".join(_bi1245["plaene"]) + "\n" + t(
+                        "End product of the build plan chosen at the top: {n} "
+                        "unit(s) at {cost} build cost per unit (all costs of "
+                        "the plan).").format(
+                            cost=isk(_bi1245["bau_kosten"]),
+                            n=f"{int(_bi1245['bau_menge']):,}".replace(",", "'"))
+                elif not _bi1245["im_bestand"]:
                     _tip1245 += "\n" + t(
                         "Not in your assets yet – the quantity is the "
                         "quantity of the build plan.")
@@ -36614,7 +39479,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self.sell_table.setItem(i, 8, _bp1245)
             if _bi1245:
                 _ton1245 = QColor(theme.AMBER); _ton1245.setAlpha(28)
-                for c in (1, 3, 4, 5, 8):
+                for c in (1, 3, 4, 5, 8, 9, 10, 11, 12):
                     cell = self.sell_table.item(i, c)
                     if cell:
                         cell.setData(TON_ROLLE, _ton1245)
@@ -36634,6 +39499,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     default=0)
         if _w861:
             self.sell_table.setColumnWidth(2, _w861 + 6)
+        self._sell_kopf1475(rows)               # emm1475: nach der Knopf-Spalte
         self.sell_t_rev.setText(isk(tot_rev))
         # Fehlende Item-Bilder nachholen (gleiche Luecke wie im Wagen):
         # cache-only vormerken allein holt nichts - Nachtrag anstossen.
@@ -36647,7 +39513,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     n=len(rows), k=_weg)
                 if _weg else t("{n} Item(s)").format(n=len(rows)))
             # (emm1277) ... und sie sagt, dass der ORT mitentscheidet.
-            if self._bestand_am_hub() is not None:
+            if self._bestand_am_hub() is not None and not _plan1475:
                 self.sell_t_count.setText(
                     self.sell_t_count.text() + "  \u00b7  "
                     + t("only what is stored at the selected hub"))
@@ -36706,6 +39572,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if not price:
             self.statusBar().showMessage(t("No sale price available."))
             return
+        # (emm1430) der Preis der Sell list gilt fuer den Hub oben; der Preis
+        # der Plan-Karte ("bauplan") kommt aus den Baukosten - ohne Frage.
+        _fragen1439 = quelle != "bauplan"
         if float(price).is_integer():
             txt = str(int(price))
         else:
@@ -36751,6 +39620,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 "Sale price {price} for {name} copied \u2013 paste it into the price field of "
                 "the sell order in game (undercuts the best sell by one tick).").format(
                 price=isk(price), name=name))
+        if _fragen1439:
+            self._hub_kauf_bestaetigt("sell")     # emm1439: NACH dem Kopieren
 
     def _apply_table_search(self, table, text, name_col=0,
                             alle_spalten=False):
@@ -36936,7 +39807,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 QApplication.clipboard().setText(_txt972)
                 self._flash_tip(t("Quantity {n} copied \u2713").format(n=_txt972))
             return
-        if col != 5:                       # Verkaufspreis-Spalte
+        if col not in (5, 12):             # Verkaufspreis, Empfehlung (emm1475)
             return
         it = self.sell_table.item(row, col)
         if not it:
@@ -36967,7 +39838,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         m.addSeparator()
         a_hide = m.addAction(" " + t("Hide temporarily"))
         a_bau1245 = None
-        if int(tid) in (getattr(self, "_sell_bau_info", None) or {}):
+        # (emm1417) eine VON SELBST gekommene Zeile hat nichts Geschicktes
+        # zu entfernen - fuer sie gibt es "Hide temporarily".
+        _bi1417 = (getattr(self, "_sell_bau_info", None) or {}).get(int(tid))
+        if _bi1417 and not _bi1417.get("auto") and not _bi1417.get("wahl"):
             a_bau1245 = m.addAction(" " + t("Remove from the sell list"))
         a_fracht = None
         if self._fracht_satz() > 0:
@@ -36993,17 +39867,32 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     def _build_orders_tab(self):
         from PySide6.QtWidgets import QTabWidget
         w = QWidget(); root = QVBoxLayout(w)
-        root.setContentsMargins(14, 10, 14, 10); root.setSpacing(8)
-        title = QLabel(t("Order update")); title.setStyleSheet("font-size:15px; font-weight:700;")
-        # (emm1366) "?" NEBEN DEM TITEL - in der Knopfzeile darunter
-        # machte es die breiteste Zeile des Fensters noch breiter.
-        _trow1366 = QHBoxLayout(); _trow1366.setContentsMargins(0, 0, 0, 0)
-        _trow1366.setSpacing(10)
-        _trow1366.addWidget(title)
-        self.ord_hilfe_btn = self._hilfe_knopf("orders")
-        _trow1366.addWidget(self.ord_hilfe_btn)
-        _trow1366.addStretch()
-        root.addLayout(_trow1366)
+        root.setContentsMargins(*self.LISTEN_RAND); root.setSpacing(7)
+        # (emm1476) WELCHE ORDERS? - dieselbe Zeile wie "Shopping for" und
+        # "Selling for", statt des Titels.
+        _lr1476, self.ord_listen_btn, self.ord_hilfe_btn = self._listen_zeile(
+            t("Orders for:"),
+            t("Which orders this page shows: your trade orders and/or the orders "
+              "of your build plans. A buy order gets its build plan when you "
+              "place it with \u201eBuy order\u201c in the shopping list, or by "
+              "right-click \u2192 \u201eBelongs to build plan\u201c. A sell order "
+              "belongs to a build plan when it sells what the plan built."),
+            lambda: self._ord_listen_menue(), "orders")
+        self.ord_plan_vorschlag = _btn_icon(QPushButton(""), "plus")
+        self.ord_plan_vorschlag.setCursor(Qt.PointingHandCursor)
+        self.ord_plan_vorschlag.setToolTip(t(
+            "Open buy orders for material your frozen build plans still miss. Assign "
+            "them and the shopping list stops asking for what is already on order."))
+        self.ord_plan_vorschlag.clicked.connect(
+            lambda: self._ord_plan_vorschlaege_zeigen())
+        self.ord_plan_vorschlag.setVisible(False)
+        _lr1476.addWidget(self.ord_plan_vorschlag)
+        # WAS DIE AUSWAHL VERSTECKT, STEHT DANEBEN - mit der Zahl der
+        # Orders, die angepasst werden muessten.
+        self.ord_listen_hinweis = QLabel("")
+        self.ord_listen_hinweis.setStyleSheet(f"color:{theme.AMBER};")
+        _lr1476.addWidget(self.ord_listen_hinweis, 1)
+        root.addLayout(_lr1476)
         # Layout-Programm: Erklaertext raus (lebt in den Tooltips weiter);
         # der EVE-Cache-Hinweis (~20 Min) haengt jetzt am Pruefen-Knopf.
 
@@ -37035,7 +39924,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         + "\n" + t("Buy orders are compared against every order whose range "
                                    "reaches this hub \u2013 region-wide orders from other "
                                    "systems included."))
-        load.clicked.connect(self._load_order_mods)
+        # (emm1399) ueber `_ord_pruefen_klick`: auf dem dritten Reiter prueft
+        # derselbe Knopf die auslaufenden Orders.
+        load.clicked.connect(lambda _c=False: self._ord_pruefen_klick())
         head.addWidget(load)
         self._ord_step_toggle = QPushButton("▶ " + t("Work-through mode"))
         self._ord_step_toggle.setIcon(icons.icon("play"))
@@ -37158,12 +40049,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             "filled one."))
         self._ord_erl_spin.editingFinished.connect(self._ord_erledigt_gesetzt)
         head.addWidget(self._ord_erl_spin)
-        head.addWidget(QLabel(t("Character:")))
         self.ord_char = QComboBox()
         self.ord_char.setToolTip(t("Only check the orders of this character (you change orders per "
                                    "character in game anyway). \u201eOpen\u201c opens the market at this character."))
         self.ord_char.currentIndexChanged.connect(lambda _=0: self._load_order_mods())
+        # (emm1391) die Karte "Orders running out" folgt dieser Auswahl.
+        self.ord_char.currentIndexChanged.connect(lambda _=0: self._pf_ablauf_fuellen())
         head.addWidget(self.ord_char)
+        self.ord_char.hide()      # emm1428: gewaehlt wird nur noch oben
+        # (emm1411) WELCHE KAUF-ORDER GEHOERT ZU WELCHEM BAUPLAN (Nutzer
+        # 13.12.2026: "MoMa muss ab jetzt immer wissen welche Items in Order
+        # update zu einem Bauplan gehoeren") - die Auswahl dafuer steht seit
+        # emm1476 in der obersten Zeile ("Orders for").
         head.addStretch()
         root.addLayout(head)
         self._step_mode = False
@@ -37181,18 +40078,36 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         tab_icon(self._orders_inner, sell_page, t("Sell orders (undercut?)"),
                  "coins")
         root.addWidget(self._orders_inner, 1)
+        # (emm1397, 13.12.2026) "ORDERS RUNNING OUT" ALS DRITTER REITER
+        # (Nutzer am Bild des Teilers aus emm1391: "Orders running out bitte
+        # einfach als 3ten Tab neben Sell orders machen. ansonsten haben wir
+        # dafuer keinen Platz und dann bitte weniger als Excel Liste sondern
+        # auch gleich gestalten wie Buy orders und Sell orders ohne diese
+        # vertikalen Striche in weiss"). Der Teiler vom selben Tag ist
+        # wieder weg. Als Reiter-Seite ohne Karten-Rahmen und ohne eigenen
+        # Titel - den traegt der Reiter.
+        self._ord_ablauf_karte = self._pf_ablauf_karte()
+        self._ord_ablauf_karte.setObjectName("")
+        self._ord_ablauf_karte.layout().setContentsMargins(0, 6, 0, 0)
+        self._pf_ablauf_titel.setVisible(False)
+        tab_icon(self._orders_inner, self._ord_ablauf_karte,
+                 t("Orders running out"), "clock")
+        QTimer.singleShot(0, lambda: self._pf_ablauf_fuellen())
 
         self._orders_w = w
         self.tabs.addTab(w, t("Order update"))
         self._ordmod_buy = []
         self._ordmod_sell = []
+        # (emm1476) schon vor dem ersten Laden sagt der Knopf, was gilt.
+        self.ord_listen_btn.setText(
+            self._listen_knopf_text([t("Only trade orders")]))
 
     def _make_order_table(self, is_buy):
         # ZWEI ZUSATZSPALTEN NUR FUER SELL (Nutzer, Sitzung 9: "damit ich
         # neben dem Item vergleichen kann, zu welchem Preis ich es damals
         # eingekauft habe" + Marge beim Unterbieten auf einen Blick).
         from ..sprache import t as _txt   # `t` ist hier lokal belegt
-        t = QTableWidget(0, 7 if is_buy else 9)
+        t = QTableWidget(0, 8 if is_buy else 9)
         # KEINE QT-Sortierung (Auftrag A, Sitzung 9): die letzte Spalte traegt
         # Zell-Widgets (Aktionsknoepfe), Qts Sortierung liess die Zeilen ohne
         # ihre Knoepfe zurueck. SORTIERBAR IST SIE TROTZDEM (Nutzer 27.09.2026:
@@ -37213,7 +40128,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if is_buy:
             t.setHorizontalHeaderLabels(
                 [_txt("Item"), _txt("Your order"), last, _txt("Status"),
-                 _txt("New price"), _txt("Redo"), ""])
+                 _txt("New price"), _txt("Redo"), "", _txt("Build plan")])
+            t.horizontalHeaderItem(7).setToolTip(
+                _txt("The build plan this buy order belongs to (set when you place it "
+                     "with \u201eBuy order\u201c in the shopping list, or by right-click)."))
         else:
             t.setHorizontalHeaderLabels(
                 [_txt("Item"), _txt("Your order"), last, _txt("\u00d8 purchase"),
@@ -37225,16 +40143,27 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _txt("NET margin (after tax + broker of your order character) IF you reprice "
                      "to the new price \u2013 i.e. undercut the best sell."))
         h = t.horizontalHeader()
+        # (emm1398) SPALTEN VERSCHIEBBAR (Nutzer 13.12.2026: "auch hier kann
+        # man bei order updates nirgends die columns verschieben bitte
+        # nachtraeglich fixen jetzt"). Die Reihenfolge merkt
+        # `_spalten_merken`; siehe `SPALTEN_VERSCHIEBBAR`.
+        h.setSectionsMovable(True)
         h.setSectionResizeMode(0, QHeaderView.Stretch)
         _nc = t.columnCount()
-        for c in range(1, _nc - 1):
-            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(_nc - 1, QHeaderView.Fixed)
-        t.setColumnWidth(_nc - 1, 190)
+        # (emm1411) die Aktions-Spalte ist bei Buy nicht mehr die letzte:
+        # dahinter liegt logisch "For", sichtbar steht sie gleich nach "Item".
+        _akt = 6 if is_buy else 8
+        for c in range(1, _nc):
+            if c != _akt:
+                h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(_akt, QHeaderView.Fixed)
+        t.setColumnWidth(_akt, 190)
+        if is_buy:
+            h.moveSection(h.visualIndex(7), 1)
         h.setSectionsClickable(True)
         h.setSortIndicatorShown(False)          # erst nach dem ersten Klick
         h.sectionClicked.connect(lambda c, ib=is_buy: self._ord_sortieren(ib, c))
-        t.horizontalHeaderItem(_nc - 2).setToolTip(
+        t.horizontalHeaderItem(_akt - 1).setToolTip(
             _txt("How often this order has already been repriced via \u201e\u25b6 Work-through "
                  "mode\u201c. Every repricing costs a broker fee again (Advanced Broker "
                  "Relations lowers it but does not make it free) - after many repricings "
@@ -37278,7 +40207,32 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         a_int_std = None
         if str(int(tid)) in (self.settings.get("ord_intervall_item") or {}):
             a_int_std = m.addAction(t("Use the default interval again"))
+        # (emm1411) EINE KAUF-ORDER VON HAND EINEM BAUPLAN ZUORDNEN - fuer
+        # alles, was die Automatik nicht erkennt (vor dem Upgrade bestellt,
+        # von Hand im Spiel aufgegeben).
+        a_plan1411 = {}
+        _oid1411 = cell.data(Qt.UserRole + 2)
+        if table is getattr(self, "buyord_table", None) and _oid1411:
+            from .. import lagerorte
+            _akt1411 = [(str(_p.get("id")),
+                         str(_p.get("label") or _p.get("item_name") or _p.get("id")))
+                        for _p in lagerorte.plaene_fuer_lagerorte(self.settings)]
+            if _akt1411:
+                m.addSeparator()
+                _sub1411 = m.addMenu(t("Belongs to build plan"))
+                _hat1411 = set(self._ord_plan_namen().get(
+                    int(_oid1411), ((), ""))[0])
+                for _pid1411, _lab1411 in _akt1411:
+                    _a1411 = _sub1411.addAction(_lab1411)
+                    _a1411.setCheckable(True)
+                    _a1411.setChecked(_pid1411 in _hat1411)
+                    a_plan1411[_a1411] = _pid1411
+                _sub1411.addSeparator()
+                a_plan1411[_sub1411.addAction(t("No build plan"))] = None
         chosen = m.exec(table.viewport().mapToGlobal(pos))
+        if chosen in a_plan1411:
+            self._ord_plan_zeile_zuordnen(int(_oid1411), a_plan1411[chosen])
+            return
         if chosen == a_chart:
             self._open_chart_for(tid, cell.text())
         elif chosen == a_open:
@@ -37334,9 +40288,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _issued735 = {}    # {order_id: ESI `issued`} fuer die Intervall-Uhr (emm735)
         _stand883 = {}     # {order_id: Last-Modified je Charakter} (emm883)
         _vtot928 = {}      # {order_id: volume_total} (emm928)
+        _reichw1471 = {}   # {order_id: eigene Reichweite} (emm1471)
+        _eigene1471 = set()     # alle eigenen Orders, egal an welchem Ort
 
         def job():
             import concurrent.futures as cf
+            import time as _zt1481
+            _z0 = _zt1481.perf_counter()
             myorders = []
             for cid in cid_list:
                 try:
@@ -37344,6 +40302,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         tid = o.get("type_id")
                         if not tid:
                             continue
+                        if o.get("order_id"):
+                            _eigene1471.add(int(o["order_id"]))
+                            if o.get("is_buy_order"):
+                                _reichw1471[int(o["order_id"])] = o.get("range")
                         if o.get("location_id") != active_loc:   # nur Orders am aktiven Hub
                             _lid = o.get("location_id")
                             if _lid:
@@ -37387,8 +40349,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 if int(_e884["type_id"]) not in tids:
                     tids.append(int(_e884["type_id"]))
             books = {}
+            _sys1471 = None
+            _z1 = _zt1481.perf_counter()
+            _kauf1471 = {_ti for _ti, _p, _b, _oid, _cid, _v in myorders if _b}
             if structure:                       # Upwell: ein Orderbuch-Fetch für alles
                 books = self._structure_books(structure, tids)
+                _sys1471 = self._struktur_kauf_regional(
+                    structure, books, _kauf1471, order_update=True,
+                    eigene=_eigene1471)
             else:
               with cf.ThreadPoolExecutor(max_workers=6) as ex:
                 # BUY-Seite MIT REICHWEITE (emm408): das Order-Update
@@ -37403,6 +40371,22 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         books[_ti] = f.result()
                     except Exception:
                         books[_ti] = {"buy": [], "sell": []}
+            # (emm1471) KONKURRENZ AM HANDELS-HUB: welche Hub-Orders deckt
+            # die EIGENE Order ab? Je Order entschieden - zwei Orders auf
+            # dasselbe Item koennen verschiedene Reichweiten haben.
+            _hubpreis1471 = {}
+            for _ti, _p, _b, _oid, _cid, _v in myorders:
+                _hk = (books.get(_ti) or {}).get("hub_kauf") if _b else None
+                if not _hk or not _oid:
+                    continue
+                if _sys1471 is None and not structure:
+                    _sys1471 = hubs.station_system(station)
+                _best = [_x[0] for _x in _hk if _x[2] not in _eigene1471
+                         and hubs.eigene_order_deckt(
+                             _reichw1471.get(int(_oid)), _sys1471, _x[3])]
+                if _best:
+                    _hubpreis1471[int(_oid)] = float(max(_best))
+            _z2 = _zt1481.perf_counter()
             try:
                 names = esi.resolve_names(tids)     # ESI-Fallback für fehlende Namen
             except Exception:
@@ -37432,12 +40416,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return {"orders": myorders, "books": books, "names": names,
                     "hub": active_loc, "andere": _andere,
                     "issued": dict(_issued735), "stand883": dict(_stand883),
-                    "erledigt884": _erl884, "vtot928": dict(_vtot928)}
+                    "erledigt884": _erl884, "vtot928": dict(_vtot928),
+                    "hubpreis1471": _hubpreis1471,
+                    "zeit1481": (_z1 - _z0, _z2 - _z1,
+                                 _zt1481.perf_counter() - _z2)}
 
         self._ord_laeuft = True
 
         def done(res):
             import time as _t_ord2
+            _tab1481 = _t_ord2.time()
             self._ord_laeuft = False
             # Merken, WANN und fuer WELCHEN Hub geladen wurde - danach
             # entscheidet _on_tab_changed, ob neu geholt werden muss.
@@ -37616,6 +40604,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     "gebuehr", 0.0) or 0.0)
                 if is_buy:
                     best = max((p for p, _v in (book.get("buy") or [])), default=0.0)
+                    # (emm1471) ... und die Orders an einem Handels-Hub, den
+                    # DIESE Order mit ihrer Reichweite abdeckt.
+                    _hub1471 = float((res.get("hubpreis1471") or {}).get(
+                        order_id) or 0.0)
+                    _fremd1471 = bool(
+                        _hub1471 > best or (best > price + 1e-6 and any(
+                            _x[0] >= best for _x in (book.get("aussen") or []))))
+                    best = max(best, _hub1471)
                     flag = best > price + 1e-6                      # überboten
                     newp = self._overbid_price(best) if flag else price
                     # Lohnt das Höherbieten noch? Nach Broker beim Kauf UND Steuer+Broker
@@ -37643,6 +40639,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     loss = bool(flag and best_sell > 0 and _netto911 < _basis911)
                     buy_rows.append({"tid": tid, "name": names.get(tid, f"#{tid}"),
                                      "mine": price, "best": best, "flag": flag,
+                                     "best_fremd": _fremd1471,
                                      "newp": newp, "best_sell": best_sell, "loss": loss,
                                      "order_id": order_id, "char_id": char_id,
                                      "mod_count": mod_count, "cum_fee": cum_fee,
@@ -37839,6 +40836,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     _karte975["danach"]()
                 return
             self._ordmod_buy = buy_rows
+            import time as _zeit1413
+            self._ordmod_buy_ts = _zeit1413.time()   # emm1413: wie frisch?
             self._ordmod_sell = sell_rows
             try:                              # emm974: Karte im Portfolio
                 self._pf_ablauf_fuellen()
@@ -37849,8 +40848,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # frische Daten → Abarbeiten-Zustand + Markierungen zurücksetzen
             self._step_state = {"buy": {"idx": 0, "prev": None, "done": set()},
                                 "sell": {"idx": 0, "prev": None, "done": set()}}
-            nb = sum(1 for r in buy_rows if r["flag"])
-            ns = sum(1 for r in sell_rows if r["flag"])
+            # (emm1476) gezaehlt wird, was die Auswahl "Orders for" zeigt.
+            from .mw_helpers import ord_wahl_passt as _owp1476
+            _wahl1476 = getattr(self, "_ord_wahl", None)
+            nb = sum(1 for r in buy_rows if r["flag"]
+                     and _owp1476(_wahl1476, r.get("bau_pids") or []))
+            ns = sum(1 for r in sell_rows if r["flag"]
+                     and _owp1476(_wahl1476, r.get("bau_pids") or []))
+            # (emm1481) WO DIE LADEZEIT BLEIBT (Nutzer 18.12.2026: "Order
+            # update muss sehr lange laden") - nur Protokoll.
+            try:
+                _z1481 = res.get("zeit1481") or (0.0, 0.0, 0.0)
+                self._log_step(
+                    "order update: own orders %.1fs (%d chars) | market "
+                    "%.1fs (%d items) | names %.1fs | table %.1fs" % (
+                        _z1481[0], len(cid_list), _z1481[1],
+                        len(res.get("books") or {}), _z1481[2],
+                        _t_ord2.time() - _tab1481))
+            except Exception as _e1481:
+                self._log_exception("Order update: timing", str(_e1481))
             nl = sum(1 for r in sell_rows if r.get("loss"))
             # HINWEIS AUF ANDERE ORTE - vor allem, wenn hier gar nichts steht.
             _and = res.get("andere") or []
@@ -37883,6 +40899,352 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
         self._run(Worker(job), done, fail_cb=_ord_fehler)
 
+    # ------------------------------------------------------------------
+    # ORDER UPDATE: WELCHE KAUF-ORDER GEHOERT ZU WELCHEM BAUPLAN (emm1411)
+    # Die Wahrheit sind die Klick-Marken der Shopping list
+    # (`sh_plan_gekauft`, `mw_helpers.sh_order_plaene`) - hier wird nur
+    # gezeigt, gefiltert und von Hand zugeordnet.
+    # ------------------------------------------------------------------
+    def _ord_plan_namen(self):
+        """{Order-Nummer: ([Plan-id, ...], "Plan A + Plan B")} - nur Plaene,
+        die es noch gibt."""
+        from .mw_helpers import sh_order_plaene
+        lab = {str(_p.get("id")): str(_p.get("label") or _p.get("item_name")
+                                      or _p.get("id"))
+               for _p in (self.settings.get("bau_saved_plans") or [])
+               if isinstance(_p, dict)}
+        aus = {}
+        for _oid, _pids in sh_order_plaene(
+                self.settings.get("sh_plan_gekauft")).items():
+            _da = [_x for _x in _pids if _x in lab]
+            if _da:
+                aus[int(_oid)] = (_da, " + ".join(lab[_x] for _x in _da))
+        return aus
+
+    def _ord_plan_vermerken(self, rows, is_buy):
+        """Jede Kauf-Order-Zeile bekommt ihren Bauplan ("bau_pids",
+        "bau_fuer"), und der Filter der Kopfzeile wirkt - an der EINEN
+        Stelle, aus der Anzeige UND "Next" ihre Reihenfolge nehmen.
+        EINE PLAN-ORDER IST KEIN HANDEL: die Verlust-Warnung ("no profit",
+        "fees eat the profit") rechnet mit dem Wiederverkauf und gilt fuer
+        Bau-Material nicht - sie ist fuer zugeordnete Orders aus (der
+        Handels-Wert bleibt in "loss_handel" und kommt zurueck, wenn die
+        Zuordnung geloest wird)."""
+        wahl = getattr(self, "_ord_wahl", None)
+        from .mw_helpers import ord_wahl_passt
+        if not is_buy:
+            # (emm1476) VERKAUFS-ORDERS: der Plan, dessen gebaute Stueck sie
+            # verkaufen (`bau_plaene`, emm1269).
+            _id1476 = self._ord_plan_schluessel()
+            for r in rows:
+                r["bau_pids"] = [_id1476.get(str(_n), "n:" + str(_n))
+                                 for _n in (r.get("bau_plaene") or []) if _n]
+            return [r for r in rows if ord_wahl_passt(wahl, r["bau_pids"])]
+        self._ord_marken_pflegen()      # erst zuordnen, was neu aufgetaucht ist
+        namen = self._ord_plan_namen()
+        aus = []
+        for r in rows:
+            try:
+                _pids, _name = namen.get(int(r.get("order_id") or 0), ((), ""))
+            except (TypeError, ValueError):
+                _pids, _name = (), ""
+            r["bau_pids"], r["bau_fuer"] = list(_pids), _name
+            if "loss_handel" not in r:
+                r["loss_handel"] = (r.get("loss"), r.get("fee_wiped_out"))
+            if _pids:
+                r["loss"], r["fee_wiped_out"] = False, False
+            else:
+                r["loss"], r["fee_wiped_out"] = r["loss_handel"]
+            if ord_wahl_passt(wahl, _pids):
+                aus.append(r)
+        return aus
+
+    def _ord_plan_schluessel(self):
+        """{Plan-Name: Plan-Schluessel} der gespeicherten Plaene."""
+        aus = {}
+        for _p in (self.settings.get("bau_saved_plans") or []):
+            if isinstance(_p, dict):
+                aus.setdefault(str(_p.get("label") or _p.get("item_name")
+                                   or _p.get("id")), str(_p.get("id")))
+        return aus
+
+    def _sh_kauf_orders(self, jetzt=None):
+        """DIE EIGENEN KAUF-ORDERS FUER SHOPPING LIST UND ORDER UPDATE - EINE
+        STELLE (emm1413): die gespeicherten (alle offenen und die der
+        letzten 30 Tage, `store.kauf_orders_fuer_liste`) und dazu, was Order
+        update gerade frisch von EVE hat und was noch NICHT gespeichert ist
+        (gespeichert wird mit dem Wallet-Abruf) - eine eben aufgegebene Order
+        stuende sonst bis dahin ohne Vermerk, und im Trockenlauf mit echten
+        Daten zeigte die Shopping list eine frisch zugeordnete Order als
+        "gekauft" statt als "in Order". Die frischen Zeilen ERGAENZEN nur
+        (hoechstens 20 Minuten alt); was gespeichert ist, gilt - eine alte
+        Zeile aus Order update darf keine gefuellte Order wieder oeffnen.
+        Nichts wird geschrieben."""
+        import time as _t1413
+        import datetime as _dt1413
+        jetzt = _t1413.time() if jetzt is None else float(jetzt)
+        orders = list(store.kauf_orders_fuer_liste(_dt1413.datetime.fromtimestamp(
+            jetzt - 30 * 86400, _dt1413.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")) or [])
+        try:
+            if jetzt - float(getattr(self, "_ordmod_buy_ts", 0) or 0) < 1200:
+                _bekannt = {int(_o.get("order_id") or 0) for _o in orders}
+                for _r in (getattr(self, "_ordmod_buy", None) or []):
+                    try:
+                        if (_r.get("erledigt884") or not _r.get("order_id")
+                                or int(_r["order_id"]) in _bekannt):
+                            continue
+                        _rest = int(_r.get("vol_remain") or 0)
+                        orders.append({
+                            "order_id": int(_r["order_id"]),
+                            "type_id": int(_r["tid"]),
+                            "price": float(_r.get("mine") or 0.0),
+                            "issued": _r.get("issued"),
+                            "volume_total": int(_r.get("vol_total") or _rest),
+                            "volume_remain": _rest, "state": "open"})
+                    except (TypeError, ValueError, KeyError):
+                        continue
+        except Exception as _e1413:
+            self._log_exception("Shopping list: fresh orders", str(_e1413))
+        return orders
+
+    def _ord_marken_pflegen(self):
+        """Die Klick-Marken gegen die gespeicherten Orders fortschreiben
+        (`sh_marken_pflegen`: neu aufgetauchte Orders zuordnen, geloeschte
+        freigeben) - damit Order update den Vermerk zeigt, auch wenn die
+        Shopping list gerade nicht offen ist. -> (Marken, Orders)."""
+        import time as _t1411
+        import datetime as _dt1411
+        from .mw_helpers import sh_marken_pflegen
+        marken = self.settings.get("sh_plan_gekauft")
+        if not isinstance(marken, dict):
+            marken = {}
+        # (emm1427) NUR NOCH ORDER-KLICKS: die Shopping list merkt sich keine
+        # Sofortkaeufe mehr - was davon noch gespeichert ist, faellt weg.
+        _nur1427 = {}
+        for _k1427, _v1427 in marken.items():
+            _l1427 = [_c for _c in (_v1427 or [])
+                      if isinstance(_c, dict) and _c.get("art") == "order"]
+            if _l1427:
+                _nur1427[_k1427] = _l1427
+        if _nur1427 != marken:
+            self.settings["sh_plan_gekauft"] = marken = _nur1427
+            config.save_settings_async(self.settings)
+        orders = []
+        try:
+            _jetzt = _t1411.time()
+            orders = self._sh_kauf_orders(_jetzt)
+            if marken:
+                neu = sh_marken_pflegen(marken, orders, _jetzt,
+                                        store.tx_synced_min())
+                if neu != marken:
+                    self.settings["sh_plan_gekauft"] = marken = neu
+                    config.save_settings_async(self.settings)
+        except Exception as _e1411:
+            self._log_exception("Order update: build plan marks", str(_e1411))
+        return marken, orders
+
+    def _ord_plan_vorschlaege(self, marken=None, orders=None):
+        """Offene Kauf-Orders, die zu einem eingefrorenen Bauplan passen
+        koennten (`sh_order_vorschlaege` ueber ALLE aktiven Plaene).
+        -> (Vorschlaege, {Order-Nummer: Order})."""
+        import time as _t1411
+        from .. import lagerorte
+        from .mw_helpers import sh_plan_rest, sh_order_vorschlaege
+        try:
+            if marken is None or orders is None:
+                marken, orders = self._ord_marken_pflegen()
+            staende = [(str(_p.get("id")),
+                        str(_p.get("label") or _p.get("item_name") or _p.get("id")),
+                        _p["einkauf_stand"])
+                       for _p in lagerorte.plaene_fuer_lagerorte(self.settings)
+                       if isinstance(_p.get("einkauf_stand"), dict)
+                       and isinstance(_p["einkauf_stand"].get("zeilen"), dict)]
+            if not staende:
+                return [], {}
+            zeilen = sh_plan_rest(staende, marken, orders, _t1411.time(),
+                                  lambda _tid: "")
+            return (sh_order_vorschlaege(zeilen, marken, orders),
+                    {int(_o.get("order_id") or 0): _o for _o in orders})
+        except Exception as _e1411:
+            self._log_exception("Order update: build plan suggestions", str(_e1411))
+            return [], {}
+
+    # ------------------------------------------------------------------
+    # AUSWAHL "ORDERS FOR" (emm1476, Nutzer 17.12.2026: "Order updates soll
+    # auch only trade Orders im dropdown moeglich sein und dies soll standard
+    # ausgewaehlt sein"). `_ord_wahl` (None = nur Handels-Orders) gilt bis
+    # zum Schliessen von MoMa; beim Start steht wieder der Standard.
+    def _ord_listen_eintraege(self):
+        """[{key, label, waehlbar, ...}] - "Trade orders", dann JEDER aktive,
+        eingefrorene Bauplan und jeder, zu dem hier eine Order steht, mit der
+        Zahl seiner Orders (emm1413: auch mit 0, sonst sieht es aus, als
+        fehle der Plan)."""
+        from .. import lagerorte
+        from .mw_helpers import SH_TRADING
+        lab = {_k: _n for _n, _k in self._ord_plan_schluessel().items()}
+        zahl, handel = {}, 0
+        for _r in ((getattr(self, "_ordmod_buy", None) or [])
+                   + (getattr(self, "_ordmod_sell", None) or [])):
+            _pids = _r.get("bau_pids") or []
+            handel += 0 if _pids else 1
+            for _x in _pids:
+                zahl[_x] = zahl.get(_x, 0) + 1
+        plaene = {}
+        try:
+            for _p in lagerorte.plaene_fuer_lagerorte(self.settings):
+                plaene.setdefault(str(_p.get("id")), None)
+        except Exception as _e1413:
+            self._log_exception("Order update: build plan filter", str(_e1413))
+        for _x in zahl:
+            plaene.setdefault(_x, None)
+        return [{"key": SH_TRADING, "label": None, "waehlbar": True,
+                 "zahl": handel}] + [
+            {"key": _x, "waehlbar": True, "zahl": zahl.get(_x, 0),
+             "label": "%s (%d)" % (
+                 lab.get(_x) or (_x[2:] if _x.startswith("n:") else _x),
+                 zahl.get(_x, 0))} for _x in plaene]
+
+    @staticmethod
+    def _ord_listen_texte():
+        return (t("All orders"), t("Only trade orders"),
+                t("Only build plan orders"), t("Trade orders"))
+
+    def _ord_listen_gilt(self, eintraege):
+        """Die Schluessel, die gerade wirklich gelten."""
+        return self._filter_gilt(getattr(self, "_ord_wahl", None), eintraege)
+
+    def _ord_listen_text(self):
+        return self._filter_text(getattr(self, "_ord_wahl", None),
+                                 self._ord_listen_eintraege(),
+                                 self._ord_listen_texte())
+
+    def _ord_listen_setzen(self, wahl):
+        """Auswahl uebernehmen und beide Listen neu zeichnen; "Next" beginnt
+        wieder oben."""
+        self._ord_wahl = wahl
+        for _st in (getattr(self, "_step_state", None) or {}).values():
+            _st["prev"], _st["idx"] = None, 0
+        self._rerender_order_tables()
+
+    def _ord_listen_box(self):
+        return self._filter_box(getattr(self, "_ord_wahl", None),
+                                self._ord_listen_eintraege(),
+                                self._ord_listen_texte(),
+                                self._ord_listen_setzen)
+
+    def _ord_listen_menue(self):
+        """Das Aufklapp-Menue unter dem Knopf "Orders for"."""
+        self._listen_menue(self.ord_listen_btn, self._ord_listen_box())
+
+    def _ord_listen_auffrischen(self, is_buy=True):
+        """Knopf, Vorschlag, Reiter-Zahlen und der Hinweis auf Verstecktes.
+        (emm1481) Die Zeilen tragen ihren Bauplan schon (`bau_pids`, gesetzt
+        beim Zeichnen) - hier wird nichts noch einmal aus dem Speicher
+        geholt; Vorschlaege nur mit der Kauf-Liste, wie vor emm1476."""
+        if not hasattr(self, "ord_listen_btn"):
+            return
+        from .mw_helpers import ord_wahl_passt
+        if is_buy:
+            marken, orders = self._ord_marken_pflegen()
+            _n_v = len(self._ord_plan_vorschlaege(marken, orders)[0])
+            self.ord_plan_vorschlag.setText(
+                t("Assign to build plans ({n})").format(n=_n_v))
+            self.ord_plan_vorschlag.setVisible(_n_v > 0)
+        wahl = getattr(self, "_ord_wahl", None)
+        weg = weg_anpassen = 0
+        for _i, (_roh, _titel) in enumerate((
+                (getattr(self, "_ordmod_buy", None) or [],
+                 t("Buy orders ({n} to adjust)")),
+                (getattr(self, "_ordmod_sell", None) or [],
+                 t("Sell orders ({n} to adjust)")))):
+            _flag = 0
+            for _r in _roh:
+                if ord_wahl_passt(wahl, _r.get("bau_pids") or []):
+                    _flag += 1 if _r.get("flag") else 0
+                elif not _r.get("erledigt884"):
+                    weg += 1
+                    weg_anpassen += 1 if _r.get("flag") else 0
+            if _roh:
+                self._orders_inner.setTabText(_i, _titel.format(n=_flag))
+        self.ord_listen_btn.setText(self._ord_listen_text())
+        self.ord_listen_hinweis.setText(
+            t("{n} more order(s) hidden, {k} of them to adjust \u2013 choose "
+              "\u201eAll orders\u201c to see them.").format(n=weg, k=weg_anpassen)
+            if weg else "")
+
+    def _ord_plan_zuordnen(self, order, pid):
+        """Eine Kauf-Order einem Bauplan zuordnen (`pid` None: loesen) -
+        `sh_order_zuordnen`; danach beide Seiten neu. -> True."""
+        import time as _t1411
+        from .mw_helpers import sh_order_zuordnen
+        marken = self.settings.get("sh_plan_gekauft")
+        self.settings["sh_plan_gekauft"] = sh_order_zuordnen(
+            marken if isinstance(marken, dict) else {}, order, pid, _t1411.time())
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1411:
+            self._log_exception("Order update: build plan marks", str(_e1411))
+        return True
+
+    def _ord_plan_nach_zuordnung(self):
+        """Nach einer Zuordnung: Order update und Shopping list neu."""
+        self._rerender_order_tables()
+        try:
+            self._sh_plan_neu_rechnen()
+            self._render_shopping()
+        except Exception as _e1411:
+            self._log_exception("Order update: shopping list refresh", str(_e1411))
+
+    def _ord_plan_zeile_zuordnen(self, oid, pid):
+        """Rechtsklick auf eine Kauf-Order: "Belongs to build plan"."""
+        r = next((_x for _x in (getattr(self, "_ordmod_buy", None) or [])
+                  if _x.get("order_id") == oid and not _x.get("erledigt884")), None)
+        if r is None:
+            return False
+        self._ord_plan_zuordnen(
+            {"order_id": oid, "type_id": r["tid"],
+             "volume_remain": int(r.get("vol_remain") or 0),
+             "volume_total": int(r.get("vol_total") or r.get("vol_remain") or 0)},
+            pid)
+        self._ord_plan_nach_zuordnung()
+        return True
+
+    def _ord_plan_vorschlaege_zeigen(self, fragen=True):
+        """Knopf "Assign to build plans (n)": die Vorschlaege zeigen und -
+        nach EINER Bestaetigung - zuordnen. Eine geratene Zuordnung darf
+        die Einkaufsliste nie von selbst kuerzen, deshalb die Frage.
+        -> Anzahl zugeordneter Orders."""
+        vs, je_oid = self._ord_plan_vorschlaege()
+        if not vs:
+            return 0
+        lab = {str(_p.get("id")): str(_p.get("label") or _p.get("item_name")
+                                      or _p.get("id"))
+               for _p in (self.settings.get("bau_saved_plans") or [])
+               if isinstance(_p, dict)}
+        if fragen:
+            _zeilen = [(_v["name"] or "#%d" % _v["type_id"]) + "  \u00d7 "
+                       + f"{int(_v['rest']):,}".replace(",", "'") + "  \u2192  "
+                       + str(lab.get(_v["pid"], _v["pid"])) for _v in vs[:15]]
+            if len(vs) > 15:
+                _zeilen.append("\u2026")
+            if QMessageBox.question(
+                    self, t("Assign buy orders to build plans"),
+                    t("These open buy orders are for material your frozen build "
+                      "plans still miss. Count them for the build plan? The shopping "
+                      "list then stops asking for what is already on order.")
+                    + "\n\n" + "\n".join(_zeilen)) != QMessageBox.Yes:
+                return 0
+        _n = 0
+        for _v in vs:
+            _o = je_oid.get(int(_v["order_id"]))
+            if _o:
+                self._ord_plan_zuordnen(_o, _v["pid"])
+                _n += 1
+        self._ord_plan_nach_zuordnung()
+        self._flash_tip(t("{n} buy order(s) assigned.").format(n=_n))
+        return _n
+
     def _rerender_order_tables(self):
         """Beide Order-Tabellen aus den GEMERKTEN Zeilen neu zeichnen (kein
         ESI) - Rueckruf des Bilder-Nachtrags."""
@@ -37903,6 +41265,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return float(r.get("mine") or 0)
         if col == 2:
             return float(r.get("best") or 0) or None
+        if is_buy and col == 7:     # (emm1411) "For": Bauplan der Order
+            return str(r.get("bau_fuer") or "").lower() or None
         off = 0 if is_buy else 2
         if not is_buy and col == 3:
             return float(r.get("cost") or 0) or None
@@ -37929,6 +41293,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         angehaengt - sonst koennte ein Kopf-Klick sie zwischen die
         lebenden Orders mischen, und "Next" liefe auf eine Order zu, die
         es nicht mehr gibt. Untereinander: das Neueste zuerst."""
+        rows = self._ord_plan_vermerken(rows, is_buy)       # emm1411
         _erl884 = [r for r in rows if r.get("erledigt884")]
         rows = [r for r in rows if not r.get("erledigt884")]
         _erl884.sort(key=lambda r: (float(r["erledigt884"].get("alter_s") or 0),
@@ -37949,7 +41314,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         Die Aktions-Spalte sortiert nicht. Der Work-through-Zaehler dieser
         Seite beginnt danach wieder oben (die Reihenfolge ist eine andere)."""
         table = self.buyord_table if is_buy else self.sellord_table
-        if col >= table.columnCount() - 1:
+        if col == (6 if is_buy else 8):     # die Aktions-Spalte (emm1411)
             return
         key = "buy" if is_buy else "sell"
         self._ord_sort = dict(getattr(self, "_ord_sort", None) or {})
@@ -37983,6 +41348,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # -> wartet. Verlust-Zeilen bleiben rot (Finger weg gilt immer).
             _fa735, _rest735, _tage735, _std735 = self._ord_faellig(r)
             _wartet735 = bool(flag and not loss and not _fa735)
+            if is_buy:
+                # (emm1411) Spalte "For": der Bauplan dieser Kauf-Order.
+                _f1411 = QTableWidgetItem(r.get("bau_fuer") or "\u2014")
+                _f1411.setForeground(QColor(
+                    theme.AMBER if r.get("bau_fuer") else theme.MUTED))
+                table.setItem(i, 7, _f1411)
             nm = QTableWidgetItem(r["name"]); nm.setData(Qt.UserRole + 1, r["tid"])
             nm.setData(Qt.UserRole + 2, r.get("order_id"))
             _oic = self._table_icon(r["tid"])
@@ -38008,7 +41379,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 table.setItem(i, col, it)
                 return it
             num(1, isk(r["mine"], suffix=False), r["mine"])
-            num(2, isk(r["best"], suffix=False) if r["best"] else "—", r["best"])
+            _bz1471 = num(2, isk(r["best"], suffix=False) if r["best"] else "—", r["best"])
+            if r.get("best_fremd"):
+                _bz1471.setToolTip(t(
+                    "This buy order is at another place in the region. Because "
+                    "of the order ranges it competes with yours."))
             # Sell-Zusatzspalten: Oe-Einkauf + Marge-beim-Nachbessern. Die
             # Folgespalten ruecken um _off nach rechts (Buy bleibt bei 7).
             _off = 0
@@ -38253,6 +41628,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # paar Icons die Orders komplett neu aus ESI laden. Nur neu ZEICHNEN,
         # aus den bereits gemerkten Zeilen.
         self._icon_prefetch_pending(self._rerender_order_tables)
+        self._ord_listen_auffrischen(is_buy)    # emm1411/emm1476
 
     def _copy_order_price(self, price, name, loss=False, fee_wiped=False,
                           is_buy=True, best_sell=0, cost=0, mod_count=0, cum_fee=0,
@@ -38514,7 +41890,20 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             pass
         return super().nativeEvent(eventType, message)
 
+    def _ord_pruefen_klick(self):
+        """Knopf "Check orders" (emm1399). Auf dem Reiter "Orders running
+        out" prueft er die auslaufenden Orders, jede an IHREM Ort
+        (`_pf_ablauf_pruefen_alle`); sonst wie bisher die Orders am Hub
+        (`_load_order_mods`)."""
+        if self._orders_inner.currentIndex() == 2:
+            return self._pf_ablauf_pruefen_alle()
+        return self._load_order_mods()
+
     def _ord_step_next(self):
+        # (emm1397) Auf dem dritten Reiter geht "Next" die auslaufenden
+        # Orders durch - nicht still die Sell-Liste dahinter.
+        if self._orders_inner.currentIndex() == 2:
+            return self._pf_ablauf_next()
         buy = self._orders_inner.currentIndex() == 0
         key = "buy" if buy else "sell"
         table = self.buyord_table if buy else self.sellord_table
@@ -38834,6 +42223,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         except Exception:
             _weg1250 = 0
         self._sell_bau_info = {}
+        # (emm1475) die Bauplaene sind abgewaehlt - zurueck kommen sie ueber
+        # "Selling for" (wie `shopping_clear`).
+        if self._sell_listen_wahl()[1]:
+            self.settings["sell_listen"] = {"trading": True, "plaene": []}
+            config.save_settings_async(self.settings)
+        self._sell_kopf1475([])
         if hasattr(self, "sell_t_profit"):
             self.sell_t_profit.setText(isk(0))       # emm1254
         self.statusBar().showMessage(t(
@@ -38854,6 +42249,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         ausgeblendeten Zeilen kommen mit zurueck - genau das erwartet man
         von einem "neu fuellen"."""
         self._sell_hidden_ids = set()
+        _tr1475, _pl1475 = self._sell_listen_wahl()
+        if not _tr1475:
+            self._sell_listen_setzen(True, _pl1475, preise=False)
         self._render_sell_list()
         _n = len(getattr(self, "_sell_rows", []) or [])
         self._flash_tip(t("{n} items from the portfolio \u2713").format(n=_n))
@@ -39000,6 +42398,26 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     mit.add(h.type_id)
             aus.append(h)
         return aus, mit
+
+    def _pf_markt_zeigen_setzen(self, an):
+        """Schalter "Show items in market" des Portfolios (emm1393): merken
+        und die Tabelle neu zeichnen. Die Kennzahlen oben bleiben."""
+        self.settings["pf_markt_zeigen"] = bool(an)
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1393:
+            self._log_exception("Portfolio: show items in market", str(_e1393))
+        self._render_portfolio()
+
+    def _pf_nur_hub_setzen(self, an):
+        """Schalter "Only at hub" des Portfolios (emm1373): merken und die
+        Tabelle neu zeichnen. Die Kennzahlen oben bleiben, wie sie sind."""
+        self.settings["pf_nur_hub"] = bool(an)
+        try:
+            config.save_settings_async(self.settings)
+        except Exception as _e1373:
+            self._log_exception("Portfolio: only at hub", str(_e1373))
+        self._render_portfolio()
 
     def _filtered_markt(self):
         """Die Zeilen der Stueck in eigenen Sell-Orders fuer den im
@@ -39153,6 +42571,134 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         je = getattr(self, "_orders_je_char", None) or {}
         return tid in ((je.get(int(cid)) or {}).get(art) or set())
 
+    def _pf_ort_einkauf(self):
+        """{type_id: Ergebnis von `einkauf_je_ort`} fuer den im Portfolio
+        gewaehlten EINZELNEN Charakter (emm1426) - nur Items, deren
+        Einkaufspreis aus gekauften UND gebauten Stueck gemischt ist
+        (`_pf_bau_mix`) und von denen ein Kauf an einem Ort liegt, an dem
+        auch Bestand ist. Sonst leer: dann gilt ueberall der gemeinsame
+        Schnitt wie vorher. Gemerkt, bis sich Bestand, Orders oder die
+        Rechnung aendern (`_sell_ready` fragt je Zeile)."""
+        cid = self._pf_char_cid()
+        if cid in (None, "all"):
+            return {}
+        _mix = (getattr(self, "_pf_bau_mix", None) or {}).get(cid) or {}
+        _lose = (getattr(self, "_pf_lose_orte", None) or {}).get(cid) or {}
+        if not _mix or not _lose:
+            return {}
+        _key = (cid, id(getattr(self, "_pf_bau_mix", None)),
+                id(getattr(self, "_sell_menge_je_char", None)),
+                int(getattr(self, "_assets_gen", 0) or 0))
+        _c = getattr(self, "_pf_ort_einkauf_cache", None)
+        if _c and _c[0] == _key:
+            return _c[1]
+        aus = {}
+        try:
+            from .mw_helpers import einkauf_je_ort
+            _hangar = self._pf_orte_je_item()[0]
+            if _hangar is not None:
+                _markt = self._pf_markt_orte()[0] or {}
+                _preis = {}
+                for _h in (list(self._filtered_markt() or [])
+                           + list(self._filtered_holdings() or [])):
+                    if (_h.avg_buy or 0) > 0:
+                        _preis[_h.type_id] = _h.avg_buy
+                for _tid, _m in _mix.items():
+                    if _tid not in _lose or _tid not in _preis:
+                        continue
+                    _best = {}
+                    for _o, _q in (list(_hangar.get(_tid) or [])
+                                   + list(_markt.get(_tid) or [])):
+                        if _o is not None:
+                            _best[_o] = _best.get(_o, 0) + int(_q or 0)
+                    _r = einkauf_je_ort(_preis[_tid], _best, _lose[_tid],
+                                        _m[0], _m[1])
+                    if _r:
+                        aus[_tid] = _r
+        except Exception:
+            import traceback as _tb1426
+            self._log_exception("portfolio price per place",
+                                _tb1426.format_exc())
+            aus = {}
+        self._pf_ort_einkauf_cache = (_key, aus)
+        return aus
+
+    def _pf_am_ort_bepreist(self, h, ort):
+        """(Zeile, Art) - die Zeile `h` mit dem Einkaufspreis ihres ORTES
+        (emm1426, `_pf_ort_einkauf`). Art: "bought" = alle Stueck dieser
+        Zeile sind dort gekauft; "built" = keins, und auch sonst liegt kein
+        gekauftes mehr im Rest; "mix" = teils; None = fuer dieses Item / an
+        diesem Ort gibt es nichts zuzuordnen (Zeile unveraendert)."""
+        if ort is None:
+            return h, None
+        _oe = self._pf_ort_einkauf().get(h.type_id)
+        try:
+            _e = (_oe or {}).get("orte", {}).get(int(ort))
+        except (TypeError, ValueError):
+            _e = None
+        if not _e or not (_e.get("preis") or 0) > 0:
+            return h, None
+        if _e["n_buy"] >= _e["menge"]:
+            _art = "bought"
+        elif _e["n_buy"] == 0 and not _oe.get("rest_buy"):
+            _art = "built"
+        else:
+            _art = "mix"
+        return market.holding_mit_einkauf(
+            h, _e["preis"],
+            float(self.settings.get("target_margin", 0) or 0)), _art
+
+    def _pf_am_hub_bepreist(self, h):
+        """Die Zeile mit dem Einkaufspreis der Stueck AM OBEN GEWAEHLTEN HUB
+        (emm1426) - fuer "ist es dort verkaufsbereit?" (`_sell_ready`) und
+        die Sell list. Ohne Ort-Nummer des Hubs unveraendert."""
+        from .mw_helpers import hub_ort_id
+        try:
+            _ort = (hub_ort_id(self.g_hub.currentData())
+                    if hasattr(self, "g_hub") else None)
+        except Exception:
+            _ort = None
+        return self._pf_am_ort_bepreist(h, _ort)[0] if _ort else h
+
+    def _sell_order_am_hub(self, type_id, cid=None):
+        """Hat der gefragte Charakter eine offene SELL-Order dieses Items AM
+        OBEN GEWAEHLTEN HUB? (emm1425) Fuer die rote Markierung der Sell
+        list.
+
+        NUTZER 13.12.2026 (Bild: Retribution rot in der Sell list von
+        RD-G2R; GEMESSEN: seine 75 Stueck stehen in 4-HWWF im Markt, in
+        RD-G2R keine): "ja nur wenn ich 2 mal am selben ort das selbe Item
+        gleichzeitig verkaufen will.. habe ich 2 verschiedene hubs ist das
+        kein problem dann moechte ich verkaufen".
+        Quelle: `_sell_menge_je_char` ({char: {type_id: {ort: Stueck}}},
+        emm1291). Kann der Ort nichts entscheiden (Hub ohne Ort-Nummer,
+        Mengen je Ort nicht bekannt), gilt wie vorher `_hat_order`."""
+        from .mw_helpers import hub_ort_id
+        try:
+            _ort = (hub_ort_id(self.g_hub.currentData())
+                    if hasattr(self, "g_hub") else None)
+        except Exception:
+            _ort = None
+        _je = getattr(self, "_sell_menge_je_char", None) or {}
+        if not _ort or not _je:
+            return self._hat_order("sell", type_id, cid)
+        if cid is None:
+            cid = self._pf_char_cid()
+        tid = int(type_id or 0)
+        _chars = list(_je) if cid in (None, "all") else [cid]
+        for _c in _chars:
+            try:
+                _d = _je.get(int(_c)) or {}
+            except (TypeError, ValueError):
+                continue
+            _orte = _d.get(tid) or _d.get(str(tid)) or {}
+            try:
+                if int(_orte.get(int(_ort)) or _orte.get(str(int(_ort))) or 0) > 0:
+                    return True
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return False
+
     def _order_fremde_chars(self, art, type_id, chars=None):
         """Namen der ANDEREN Charaktere mit so einer Order - nur fuer den
         Tooltip. Die Zeile selbst bleibt unangetastet; der Nutzer erfaehrt
@@ -39228,6 +42774,17 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         im Tools-Menue bleiben fuer "jetzt sofort".
         """
         import time as _t_sell
+        # (emm1417) seit dem letzten Rechnen wurde ein Plan erledigt oder
+        # wieder geoeffnet: die Baukosten je Item neu, EINMAL.
+        if getattr(self, "_pf_bau_veraltet", False):
+            self._pf_bau_veraltet = False
+            try:
+                self._recompute()
+                self._render_sell_list()
+            except Exception:
+                import traceback as _tb1417
+                self._log_exception("Sell list: build cost after done",
+                                    _tb1417.format_exc())
         if not self.settings.get("client_id"):
             return
         _hub = self._active_hub()[2] or self._active_hub()[1]
@@ -39256,11 +42813,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         nicht auf veralteten Portfolio-Preisen basiert."""
         from ..sprache import t as _txt   # `_ti` ist weiter unten Schleifenvariable
         _qok873b = self._pf_price_source_ok()        # emm873
-        rows = [h for h in self._filtered_holdings()
-                if self._sell_ready(h, _qok873b)]
+        _tr1475, _pl1475 = self._sell_listen_wahl()
+        rows = [h for h in self._sell_halter()       # emm1417
+                if self._sell_ready(h, _qok873b)] if _tr1475 else []
         # emm1245: die Bauplan-Zeilen gehoeren dazu - sie stehen in der
         # Liste, auch wenn das Portfolio sie nicht als verkaufsbereit fuehrt.
-        _bau1245 = [int(_tb) for _tb in (self._sell_bau_zeilen()[0] or {})]
+        _bau1245 = ([int(_tb) for _tb in (self._sell_bau_zeilen()[0] or {})]
+                    if _tr1475 else [])
+        if _pl1475:
+            _bau1245 += [int(_tb) for _tb in self._sell_plan_zeilen(_pl1475)[0]]
         if not rows and not _bau1245:
             self._render_sell_list()
             self.statusBar().showMessage(_txt("Sell list is empty."))
@@ -39268,6 +42829,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         ids = list(dict.fromkeys([h.type_id for h in rows] + _bau1245))
         region, station, structure = self._active_hub()
         hub_lbl = self._active_hub_label()
+        _hub1475, _da1475 = self.g_hub.currentData(), set()
         self.statusBar().showMessage(_txt("Loading current sell prices ({hub}) \u2026").format(hub=hub_lbl))
 
         def job():
@@ -39275,6 +42837,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             live = {}
             if structure:                       # Upwell: ein Orderbuch-Fetch für alles
                 for _ti, lad in self._structure_books(structure, ids).items():
+                    _da1475.add(_ti)
                     sells = lad.get("sell") or []
                     if sells:
                         live[_ti] = min(p for p, _v in sells)
@@ -39286,6 +42849,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     _ti = fut[f]
                     try:
                         lad = f.result()
+                        _da1475.add(_ti)
                         sells = lad.get("sell") or []
                         if sells:
                             live[_ti] = min(p for p, _v in sells)   # echter niedrigster Sell
@@ -39295,6 +42859,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
         def done(live):
             self._sell_live = live
+            self._sell_live_hub, self._sell_live_da = _hub1475, _da1475
             self._sell_hidden_ids = set()   # echtes Neuladen -> ausgeblendete Items zurück
             self._render_sell_list()
             self.statusBar().showMessage(
@@ -39400,8 +42965,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # Methode, die auch die Tabelle fuellt. Vorher stand hier eine
             # Kopie - und eine Kopie bleibt irgendwann stehen (so kopierte
             # der Knopf im Ziel-Preis-Modus lange den Marktpreis).
-            sell_now = (getattr(self, "_sell_live", {}) or {}).get(h.type_id) \
-                or (h.jita_sell_min or 0)
+            sell_now = self._sell_jetzt(h)
             price, _q = self._sell_zeilen_preis(h, sell_now, target_mode)
             if not price or price <= 0:
                 continue                 # emm1254: nie "Name 0.00" kopieren
@@ -39429,6 +42993,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 "clipboard (Decimal Point)\u201c. Tip: drag exactly {n} items into the "
                 "sell window before pasting - if the count differs, the total "
                 "proceeds are off too.").format(n=len(rows)))
+        self._hub_kauf_bestaetigt("sell")         # emm1430/1439: NACH dem Kopieren
 
     def _show_buy_suggestion(self):
         """Selected item changed → refresh the buy-order suggestion panel."""
@@ -39620,7 +43185,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return False
         store.add_shopping(tid, name, max(1, int(qty or 1)), 0, 0)
         self._render_shopping()
-        self._flash_tip(t("added to the shopping cart \u2713"))
+        self._flash_tip(t("added to the shopping list \u2713"))
         self.statusBar().showMessage(t("{name} added.").format(name=name))
         return True
 
@@ -39662,9 +43227,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             raise ValueError("not found")
         return {"id": hit["id"], "name": hit["name"]}
 
+    SH_PREISE_FRISCH_S = 60.0     # emm1450: s. Tab-Wechsel
+
     def shopping_load_prices(self):
         self._shopping_kaeufe_abziehen()                 # emm980
-        rows = store.list_shopping()
+        rows = self._sh_rows()                  # emm1400: + Plan-Zeilen
         if not rows:
             return
         ids = [r["type_id"] for r in rows]
@@ -39677,6 +43244,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             out = {}
             if structure:                       # Upwell: ein Orderbuch-Fetch für alles
                 out = self._structure_books(structure, ids)
+                # (emm1471) ... und die Kauf-Orders der Region, die bis
+                # hierher reichen - wie an einer NPC-Station (emm1120).
+                self._struktur_kauf_regional(structure, out, ids,
+                                             ueberbieten=True)
             else:
                 with cf.ThreadPoolExecutor(max_workers=6) as ex:
                     fut = {ex.submit(esi.fetch_type_orders, _ti, station, region): _ti
@@ -39709,6 +43280,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             ladders, stats = res
             self._sh_ladders = ladders
             self._sh_stats = stats
+            import time as _t1450
+            self._sh_preise_seit = _t1450.monotonic()       # emm1450
             self._sh_hidden_ids = set()   # echtes Neuladen -> ausgeblendete Items zurück
             self._render_shopping()
             self._show_buy_suggestion()      # refresh panel for current selection
@@ -39748,8 +43321,17 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         import math
         if not best_buy or best_buy <= 0:
             return 0.0
-        tick = 10 ** (math.floor(math.log10(best_buy)) - 3)
-        return (math.floor(best_buy / tick) + 1) * tick
+        # (emm1447, gemessen in der vierten Durchsicht) ZWEI FEHLER der
+        # alten Zeilen - dieselben, die `_undercut_price` seit Sitzung 8
+        # nicht mehr hat:
+        # * UNTER 10 ISK entstand ein Tick kleiner als 0,01 (0,50 -> 0,5001,
+        #   1,01 -> 1,011). EVE kennt nur zwei Nachkommastellen und rundet
+        #   das weg - die Order laege NICHT ueber der besten.
+        # * GLEITKOMMA: 0,29 / 0,01 ist 28,999...; abgerundet und +1 kam
+        #   wieder 0,29 heraus. Deshalb der kleine Zuschlag vor dem
+        #   Abrunden und das Runden auf zwei Stellen am Ende.
+        tick = max(0.01, 10 ** (math.floor(math.log10(best_buy)) - 3))
+        return round((math.floor(best_buy / tick + 1e-9) + 1) * tick, 2)
 
     def _copy_qty(self, qty):
         from PySide6.QtWidgets import QApplication
@@ -39758,7 +43340,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
     def _shopping_cell_clicked(self, row, col):
         # clicking the Buy-Order price (col 4) copies it for pasting into EVE
-        if col == 4:
+        # (emm1389) auch Spalte 3, wenn sie den Order-Preis zeigt (die Zeile
+        # steht auf "Buy order"; nur dann traegt die Zelle den Preis).
+        if col in (3, 4):
             it = self.sh_table.item(row, col)
             if not it:
                 return
@@ -40219,7 +43803,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         _ids973 = [self.sh_table.item(_r, 0).data(Qt.UserRole) for _r in _zeilen973
                    if self.sh_table.item(_r, 0) is not None]
         _ist_dt973 = any(r["id"] == _rid973 and (r.get("source") or "") == "daytrade"
-                         for r in store.list_shopping())
+                         for r in self._sh_rows())
         a_art973 = m.addAction(
             t("Buy instantly (include in multibuy)") if _ist_dt973
             else t("Buy with a buy order (daytrade, not in multibuy)"))
@@ -40467,12 +44051,23 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             steps.append((r["type_id"], r["name"], price, r["id"]))
         if not steps:
             self._flash_tip(t("Nothing to process ✓"))
-            self.statusBar().showMessage(t("Shopping cart is empty."))
+            self.statusBar().showMessage(t("Shopping list is empty."))
             return
         if getattr(self, "_sh_step_idx", 0) >= len(steps):
             self._sh_step_idx = 0
             self._flash_tip(t("End of list \u2013 starting over"))
         self._sh_step_idx = getattr(self, "_sh_step_idx", 0)
+        # (emm1400) als gekauft/bestellt gemerkte Plan-Zeilen ueberspringen -
+        # ueber die Tabelle gelesen, damit die Schrittliste stabil bleibt.
+        _erl1400 = {(-_r["type_id"]) for _r in (getattr(self, "_sh_plan_rows", None) or [])
+                    if _r.get("erledigt")}
+        _spr1400 = 0
+        while steps[self._sh_step_idx][3] in _erl1400 and _spr1400 < len(steps):
+            self._sh_step_idx = (self._sh_step_idx + 1) % len(steps)
+            _spr1400 += 1
+        if _spr1400 >= len(steps):
+            self._flash_tip(t("Nothing to process \u2713"))
+            return
         tid, name, price, sid = steps[self._sh_step_idx]
         self._sh_step_idx += 1
         # aktives Item in der Tabelle markieren (Zeilen-Auswahl)
@@ -40485,6 +44080,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.shopping_open(tid)
         if price:
             self._copy_buy_price(price, name)
+            # (emm1400) eine Plan-Zeile mit Kaufart "Buy order" gilt danach
+            # als bestellt.
+            _pz1400 = next((_r for _r in (getattr(self, "_sh_plan_rows", None) or [])
+                            if _r["id"] == sid), None)
+            if (_pz1400 is not None and not _pz1400.get("erledigt")
+                    and (_pz1400.get("source") or "") == "daytrade"):
+                self._sh_plan_marke([(_pz1400["type_id"], _pz1400["qty"])], "order",
+                                    preis=price)
         self.statusBar().showMessage(
             t("[{i}/{n}] {name}: market opened").format(
                 i=self._sh_step_idx, n=len(steps), name=name)
@@ -40510,6 +44113,175 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             "field of the buy order in game (outbids the best buy by exactly one "
             "valid tick).").format(price=isk(price), name=name))
 
+    # ---- (emm1429) "WILLST DU AN DIESEM HUB KAUFEN?" -----------------------
+    # Nutzer 13.12.2026, nachdem die Shopping list am Hub RD-G2R 658,9 Mio
+    # zeigte, wo es 7 von 12 Materialien gar nicht gab (in Jita kostete
+    # dieselbe Liste 3,8 Mrd): "wenn man auf Copy Multiibuy klickt, sollte
+    # eine Popup kommen und fragen -> Willst du von RD- kaufen ? wenn nicht
+    # aendere den Global Hub oben ( lass blinken ) bis man ja/nein".
+    # EINMAL JE HUB (meine Auslegung, dem Nutzer gesagt): nach einem "Ja"
+    # fragt derselbe Hub nicht wieder, bis oben ein anderer gewaehlt wird
+    # oder MoMa neu startet - sonst kaeme das Fenster bei jedem Einkauf.
+    def _hub_kauf_bestaetigt(self, art="buy"):
+        """-> True, wenn am gewaehlten Hub gekauft (`art="buy"`) bzw.
+        verkauft (`"sell"`) werden soll - schon bestaetigt oder jetzt mit
+        "Ja" beantwortet. Kaufen und Verkaufen merken sich getrennt.
+
+        (emm1430, Nutzer 14.12.2026 auf "soll die Frage auch an den drei
+        anderen Stellen kommen?": "Ja, an allen drei") gefragt wird bei
+        'Copy multibuy', beim Knopf "Buy order" der Zeile, bei 'Copy for
+        Multibuy (sell orders)' im Einkaufsfenster des Bauplans und beim
+        Kopieren der Preise in der Sell list."""
+        hub = str(self._active_hub_label() or "").strip()
+        gemerkt = getattr(self, "_hub_bestaetigt", None)
+        if not isinstance(gemerkt, dict):
+            gemerkt = {}
+        if not hub or gemerkt.get(art) == hub:
+            return True
+        if self._hub_kauf_fragen(hub, art):
+            gemerkt[art] = hub
+            self._hub_bestaetigt = gemerkt
+            return True
+        # (emm1439, Nutzer 14.12.2026: "kommt das Frage popup ... aber da
+        # wird noch nichts ins Clipboard kopiert, ich haette das gerne direkt
+        # trotzdem im Clipboard") DIE FRAGE HAELT DAS KOPIEREN NICHT AUF: die
+        # Aufrufer kopieren ZUERST und fragen danach. Bei Nein bleibt die
+        # Zwischenablage, wie sie ist - der Hinweis sagt, was zu tun ist.
+        self.statusBar().showMessage(
+            t("Copied with the prices of {hub} \u2013 if you sell somewhere else, choose that hub at the top (it is blinking) and copy again.").format(hub=hub)
+            if art == "sell" else
+            t("Copied for {hub} \u2013 if you buy somewhere else, choose that hub at the top (it is blinking) and copy again.").format(hub=hub))
+        return False
+
+    NAMEN_FRISCH_SEKUNDEN = 86400
+
+    def _namen_taeglich_auffrischen(self, erzwingen=False):
+        """ALLE gespeicherten Item-Namen einmal am Tag neu von ESI holen
+        (emm1448) - still, im Hintergrund, ohne Zutun des Nutzers (seine
+        Frage 14.12.2026: "kann das moma nicht selbst beheben?").
+
+        Der Namens-Speicher wurde bisher NIE aufgefrischt: benennt CCP ein
+        Item um und gibt den alten Namen einem neuen Item, kopiert MoMa den
+        alten Namen ins Multibuy - und das Spiel kauft das ANDERE Item
+        (s. `store.doppelte_namen_ids`). ~22'000 Namen sind 22 Abrufe.
+        -> True, wenn ein Lauf gestartet wurde."""
+        import time as _t1448
+        if not erzwingen and (_t1448.time() - float(
+                self.settings.get("namen_frisch_ts") or 0)
+                < self.NAMEN_FRISCH_SEKUNDEN):
+            return False
+        if getattr(self, "_namen_frisch_laeuft", False):
+            return False
+        self._namen_frisch_laeuft = True
+
+        def job():
+            return esi.namen_auffrischen(list(store.all_names().keys()))
+
+        def done(res):
+            self._namen_frisch_laeuft = False
+            try:
+                _n, _g = res or (0, {})
+            except (TypeError, ValueError):
+                _n, _g = 0, {}
+            if _n:
+                # nur mit Antwort gilt der Tag als erledigt - ohne Netz wird
+                # beim naechsten Start wieder versucht.
+                self.settings["namen_frisch_ts"] = _t1448.time()
+                config.save_settings(self.settings)
+            try:
+                self._log_step("names refreshed: %d checked, %d renamed%s" % (
+                    int(_n), len(_g),
+                    (" (e.g. %s)" % "; ".join(
+                        "%s -> %s" % (_a, _b)
+                        for _a, _b in list(_g.values())[:3])) if _g else ""))
+            except Exception:
+                pass
+
+        def fail(_m):
+            self._namen_frisch_laeuft = False
+
+        self._run(Worker(job), done, fail_cb=fail,
+                  label=t("Refreshing item names \u2026"), overlay=False)
+        return True
+
+    def _hub_kauf_fragen(self, hub, art="buy"):
+        """Die Frage selbst; solange sie offen ist, blinkt die Hub-Auswahl
+        oben - nach einem "Nein" noch ein paar Sekunden weiter."""
+        from PySide6.QtWidgets import QApplication
+        self._hub_blinken(True)
+        # ueber dem Fenster, in dem geklickt wurde (Einkaufsfenster des
+        # Bauplans) - sonst laege die Frage dahinter.
+        box = QMessageBox(QApplication.activeWindow() or self)
+        box.setIcon(QMessageBox.Question)
+        if art == "sell":
+            box.setWindowTitle(t("Sell at this hub?"))
+            box.setText(t("Do you want to sell at {hub}?").format(hub=hub))
+            box.setInformativeText(t(
+                "The prices in this list are those of {hub}. If you sell somewhere else, answer No and choose that hub at the top (it is blinking), then copy again.").format(hub=hub))
+        else:
+            box.setWindowTitle(t("Buy at this hub?"))
+            box.setText(t("Do you want to buy at {hub}?").format(hub=hub))
+            box.setInformativeText(t(
+                "Prices and available quantities in this list are those of {hub}. If you buy somewhere else, answer No and choose that hub at the top (it is blinking), then copy again.").format(hub=hub))
+        ja = box.addButton(t("Yes"), QMessageBox.AcceptRole)
+        box.addButton(t("No"), QMessageBox.RejectRole)
+        box.setDefaultButton(ja)
+        box.exec()
+        if box.clickedButton() is ja:
+            self._hub_blinken(False)
+            return True
+        # (emm1447) nur DIESE Frage beendet ihr Blinken - der Zeitgeber
+        # einer frueheren schaltete sonst das Blinken einer neueren ab.
+        self._hub_blink_gen = int(getattr(self, "_hub_blink_gen", 0)) + 1
+        _g1447 = self._hub_blink_gen
+        QTimer.singleShot(8000, lambda: (
+            self._hub_blinken(False)
+            if getattr(self, "_hub_blink_gen", 0) == _g1447 else None))
+        return False
+
+    def _hub_blinken(self, an):
+        """Amberner Rahmen UEBER der Hub-Auswahl, blinkend (ein eigener
+        Rahmen - die Auswahl selbst wird nicht umgestylt, nichts rutscht)."""
+        from PySide6.QtWidgets import QFrame
+        from PySide6.QtCore import QPoint, QRect
+        tmr = getattr(self, "_hub_blink_timer", None)
+        if tmr is not None:
+            tmr.stop()
+        alt = getattr(self, "_hub_blink_rahmen", None)
+        self._hub_blink_rahmen = None
+        if alt is not None:
+            try:
+                alt.deleteLater()
+            except RuntimeError:
+                pass
+        if not an or not hasattr(self, "g_hub"):
+            return
+        r = QFrame(self)
+        r.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        r.setStyleSheet(f"background:transparent; border:3px solid {theme.AMBER}; "
+                        f"border-radius:{theme.RAD};")
+        r.setGeometry(QRect(self.g_hub.mapTo(self, QPoint(0, 0)),
+                            self.g_hub.size()).adjusted(-3, -3, 3, 3))
+        r.show()
+        r.raise_()
+        self._hub_blink_rahmen = r
+        if tmr is None:
+            tmr = QTimer(self)
+            tmr.setInterval(400)
+            tmr.timeout.connect(lambda: self._hub_blink_schlag())
+            self._hub_blink_timer = tmr
+        tmr.start()
+
+    def _hub_blink_schlag(self):
+        r = getattr(self, "_hub_blink_rahmen", None)
+        try:
+            if r is None:
+                self._hub_blink_timer.stop()
+            else:
+                r.setVisible(not r.isVisible())
+        except RuntimeError:
+            self._hub_blink_rahmen = None
+
     def shopping_copy(self):
         from PySide6.QtWidgets import QApplication
         # Multibuy kauft in EVE IMMER sofort aus den Sell-Orders (Ask-Preis) – das
@@ -40518,15 +44290,32 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # und warten, nicht sofort zum Sell-Preis kaufen. Deshalb Daytrade-Items
         # HIER IMMER ausschließen – die laufen über den Buy-Order-Vorschlag /
         # „In Buy-Order?“-Workflow weiter oben, nicht über Multibuy.
-        rows = store.list_shopping()
+        # (emm1400) mit den Plan-Zeilen; was schon als gekauft/bestellt
+        # gemerkt ist, wird nicht noch einmal kopiert.
+        # (emm1427) KEIN MERKEN MEHR: der Knopf kopiert, was in der Liste
+        # steht - jedes Mal. ERSETZT emm1400 (Klick = "gekauft"), emm1419
+        # und emm1420 (angeklickte Zeilen freigeben).
+        rows = [r for r in self._sh_rows() if not r.get("erledigt")]
         daytrade_rows = [r for r in rows if (r.get("source") or "") == "daytrade"]
         copyable = [r for r in rows if (r.get("source") or "") != "daytrade"]
+        # DOCH SOFORT KAUFEN (emm1415, Nutzer-Bild 13.12.2026: "wenn ich Copy
+        # Multibuy anklicke (was aktuell nicht geht) dann bitte ... fuer
+        # direkten Einkauf, Falls man sich anders entscheidet"): steht KEINE
+        # Sofortkauf-Zeile mehr offen, nimmt der Knopf die offenen
+        # PLAN-Zeilen mit Kaufart "Buy order". Solange es Sofortkauf-Zeilen
+        # gibt, bleibt es bei denen - sonst kaufte man eine bewusst auf
+        # "Buy order" gestellte, teure Zeile ungefragt zum Sell-Preis mit.
+        # Daytrade-Zeilen der Handelsliste bleiben IMMER draussen.
+        _um1415 = 0
+        if not copyable:
+            copyable = [r for r in daytrade_rows if r.get("plan")]
+            _um1415 = len(copyable)
+            daytrade_rows = [r for r in daytrade_rows if not r.get("plan")]
         if not copyable:
             self._flash_tip(t("Nothing to copy"))
             msg = (t("No non-daytrade items in the shopping list.")
                    if daytrade_rows else
-                   t("No items in the shopping list. Add items first (e.g. in the build "
-                     "plan \u201eBuy materials \u2192 shopping cart\u201c)."))
+                   t("No items in the shopping list. Add items first (e.g. in the build plan with \u201eGo to Shopping List\u201c)."))
             if daytrade_rows:
                 msg += t(" ({n} daytrade item(s) in the list, but they do NOT belong in "
                          "Multibuy \u2013 use the buy-order suggestion above for "
@@ -40534,6 +44323,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self.statusBar().showMessage(msg)
             return
         lines = []
+        try:
+            _nf1448 = store.cached_names(
+                [int(_r.get("type_id") or 0) for _r in copyable
+                 if int(_r.get("type_id") or 0) > 0])
+        except Exception:
+            _nf1448 = {}
         for r in copyable:
             try:
                 q = max(1, int(round(float(r.get("qty") or 0))))
@@ -40541,18 +44336,34 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 q = 1
             # Auch ALTE Eintraege retten, die schon mit Marker gespeichert sind.
             nm = store.item_name_rein(r.get("name"))
+            # (emm1448) Der Name fuers Spiel kommt FRISCH aus dem
+            # Namens-Speicher (nach type_id): die Zeile traegt den Namen
+            # vom Tag, an dem sie entstand - nach einer Umbenennung durch
+            # CCP setzte das Spiel sonst ein anderes Item ein.
+            try:
+                _tid1448 = int(r.get("type_id") or 0)
+            except (TypeError, ValueError):
+                _tid1448 = 0
+            if _tid1448 > 0:
+                nm = store.item_name_rein(
+                    _nf1448.get(_tid1448)) or nm
             if nm:
                 lines.append(f"{nm} {q}")
+        # (emm1429) AN WELCHEM HUB WIRD GEKAUFT? Einmal je Hub gefragt.
         QApplication.clipboard().setText("\n".join(lines))
         parts = []
         if daytrade_rows:
             parts.append(t("{n} daytrade item(s) NOT copied along \u2013 they need their "
                            "own buy order, not Multibuy").format(n=len(daytrade_rows)))
+        if _um1415:
+            parts.append(t("{n} row(s) set to \u201eBuy order\u201c \u2013 copied for "
+                           "instant purchase from sell orders instead").format(n=_um1415))
         extra = f" ({'; '.join(parts)}.)" if parts else ""
         self._flash_tip(t("Multibuy copied \u2713 ({n})").format(n=len(lines)))
         self.statusBar().showMessage(
             t("{n} items copied to Multibuy \u2013 paste in game (CTRL+V in the Multibuy "
               "window).").format(n=len(lines)) + extra)
+        self._hub_kauf_bestaetigt()          # emm1439: NACH dem Kopieren
 
 
     # WAS IM INDUSTRIE-REITER LINKS STEHEN BLEIBT (Nutzer 22.09.2026:
@@ -40577,8 +44388,14 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     # nicht"): auch die Shopping list steht hier FEST. ERSETZT emm958/emm1007
     # ("dann und nur dann ... nach Rechtsklick") - der Merker
     # `nav_shopping_bau` und seine zwei Methoden sind ausgebaut.
+    # emm1435 (Nutzer 14.12.2026: "Zeige alles in der linkensidebar auch wenn
+    # wir im Industry Tab sind"): ALLE Werkzeuge stehen dort - auch
+    # Portfolio, Profits und Transactions. ERSETZT den Entscheid vom
+    # 22.09.2026 ("die Tools ausblenden") ganz; die Liste und
+    # `_nav_sichtbarkeit` bleiben als die EINE Stelle stehen.
     _NAV_INDUSTRIE = ("market", "mstats", "characters", "settings",
-                      "sell", "orders", "shopping")
+                      "sell", "orders", "shopping",
+                      "portfolio", "profit", "transactions")
     # Reiter mit der gekuerzten Leiste (Schluessel aus `_tab_widget`).
     _NAV_KURZ_REITER = ("build",)      # "stocks" ist seit emm1048 eine Seite IN "build"
     # VOR DIESEM REITER steht der Trennstrich: bis dahin Handel, danach
@@ -40627,6 +44444,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self._market_return = prev
         if cur is getattr(self, "market_tab", None):
             self._mk_auto_start()
+        # (emm1428) DAS PORTFOLIO HOLT SICH SELBST FRISCHE DATEN.
+        if cur is (getattr(self, "_tab_widget", None) or {}).get("portfolio"):
+            self._pf_auto_aktualisieren()
         # DIE MARKTSTATISTIK FUELLT SICH BEIM OEFFNEN (emm894). Sie rechnet
         # ueber die ganze `history`-Tabelle, also nicht beim Start, sondern
         # erst wenn jemand hinsieht - und JEDES Mal neu, weil ein Scan
@@ -40666,8 +44486,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if getattr(self, "_shopping_w", None) is None:
             return
         if self.tabs.widget(idx) is self._shopping_w:
-            rows = store.list_shopping()
-            if rows and any(r["type_id"] not in self._sh_ladders for r in rows):
+            self._sh_plan_seite_gezeigt()                   # emm1400
+            rows = self._sh_rows()
+            # (emm1450) DIE PREISE LADEN BEIM OEFFNEN VON SELBST (Nutzer
+            # 15.12.2026: "Tools load prices sollte automatisch alden wenn
+            # shopping List aufgeht") - vorher nur fuer Zeilen OHNE Buch;
+            # eine Stunde alte Buecher blieben stehen. Nicht oefter als
+            # alle `SH_PREISE_FRISCH_S` Sekunden (Hin- und Herklicken).
+            import time as _t1450
+            if rows and (any(r["type_id"] not in self._sh_ladders for r in rows)
+                         or (_t1450.monotonic()
+                             - float(getattr(self, "_sh_preise_seit", 0.0) or 0.0)
+                             > self.SH_PREISE_FRISCH_S)):
                 self.shopping_load_prices()
             # Die Kauf-Order-Warnung braucht Daten. Gedrosselt wie beim
             # Order-Update-Reiter, und BILLIG: ein Abruf je Charakter, nicht
@@ -40703,11 +44533,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 self.sync_transactions_now(silent=True)
 
     def shopping_clear(self):
-        if QMessageBox.question(self, t("Clear"), t("Empty the shopping cart?")) == QMessageBox.Yes:
+        if QMessageBox.question(self, t("Clear"), t("Empty the shopping list?")) == QMessageBox.Yes:
             store.clear_shopping()
             for ctx in self._ladder_ctx.values():
                 ctx["added"].clear()
-            self._render_shopping()
+            # (emm1427, Nutzer 13.12.2026: "ich will liste clearen koennen")
+            # AUCH DIE PLAN-ZEILEN: die Bauplaene werden aus "Shopping for"
+            # genommen - die Liste ist danach leer. Zurueck kommen sie ueber
+            # "Shopping for" oder "Go to Shopping List" im Bauplan.
+            if self._sh_listen_wahl()[1]:
+                self._sh_listen_setzen(True, [], preise=False)
+            else:
+                self._render_shopping()
 
     # ---- Profit (realised) -------------------------------------------------
     def _build_profit_tab(self):
@@ -40715,6 +44552,24 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         root = QVBoxLayout(w)
         root.setContentsMargins(14, 8, 14, 8)
         root.setSpacing(7)
+
+        # (emm1477) WOHER KOMMT DER GEWINN? - dieselbe Zeile wie "Shopping
+        # for" (Nutzer 17.12.2026 auf den Vorschlag: "Profits und Portfolio").
+        # START IMMER MIT ALLEM und nicht gemerkt: ein vergessener Filter, der
+        # Geld falsch darstellt, ist schlimmer als gar keiner (s. Zeitraum).
+        self._pr_wahl = {"all": True}
+        _lr1477, self.pr_listen_btn, _h1477 = self._listen_zeile(
+            t("Profit from:"),
+            t("Which sales this page counts: your trades (bought and sold "
+              "again) and/or what your build plans built. A sale that is partly "
+              "bought and partly built is split. The key figures below follow "
+              "this choice."),
+            lambda: self._pr_listen_menue(), "profit")
+        self.pr_hilfe_btn = _h1477
+        self.pr_listen_btn.setText(
+            self._listen_knopf_text([self._pr_listen_texte()[0]]))
+        _lr1477.addStretch(1)
+        root.addLayout(_lr1477)
 
         head = QHBoxLayout()
         # Nutzer (Sitzung 8): "Charakter- und Zeitraum-Dropdown nach links
@@ -40733,10 +44588,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             lambda _tx1286: self._apply_table_search(
                 self.pr_table, _tx1286, 0))
         head.addWidget(self.pr_search)
-        head.addWidget(QLabel(t("Character:")))
         self.pr_char = QComboBox()
         self.pr_char.currentIndexChanged.connect(self._render_profit)
         head.addWidget(self.pr_char)
+        self.pr_char.hide()      # emm1428: gewaehlt wird nur noch oben
         head.addWidget(QLabel(t("Period:")))
         self.pr_window = QComboBox()
         for label, days in [(t("{n} days").format(n=7), 7),
@@ -40801,17 +44656,30 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.pk_fees_c.setVisible(False)
         root.addLayout(kpis)
 
-        self.pr_table = QTableWidget(0, 5)
+        # (emm1479) dazu 5 Einkauf, 6 "Build", 7 Verkaufspreis je Stueck -
+        # angehaengt, sichtbar gleich hinter "Sold".
+        self.pr_table = QTableWidget(0, 8)
         # Rechtsklick -> Copy + Markt/Chart (emm844, Nutzer: "im Profits
         # Tab beim trading moechte ich in der ItemListe auch rechtsklick
         # machen koennen und ingame markt oeffnen")
         kopier_menue(self.pr_table, self._pr_menu)
         self.pr_table.setHorizontalHeaderLabels(
-            [t("Item"), t("Sold"), t("Revenue"), t("Profit (net)"), t("Margin %")])
+            [t("Item"), t("Sold"), t("Revenue"), t("Profit (net)"), t("Margin %"),
+             t("\u00d8 buy"), t("Build"), t("\u00d8 sell")])
+        for _c1479, _tip1479 in (
+                (5, t("What you paid per unit on average - for the sold units "
+                      "you bought.")),
+                (6, t("Build cost per unit - for the sold units that came from "
+                      "a build plan.")),
+                (7, t("Your average sale price per unit, before sales tax and "
+                      "broker fee."))):
+            self.pr_table.horizontalHeaderItem(_c1479).setToolTip(_tip1479)
         hdr = self.pr_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col in range(1, 5):
+        for col in range(1, 8):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        for _c1479, _nach1479 in ((5, 2), (6, 3), (7, 4)):
+            hdr.moveSection(hdr.visualIndex(_c1479), _nach1479)
         self._make_columns_friendly(self.pr_table)
         self.pr_table.verticalHeader().setVisible(False)
         self.pr_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -41283,13 +45151,57 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             self._log_exception("build rounds", _tb1282c.format_exc())
             return 0
 
-    def _bau_lots_fuer_gewinn(self):
+    @staticmethod
+    def _pr_listen_texte():
+        return (t("All sales"), t("Only trades"), t("Only build plans"),
+                t("Trades"))
+
+    def _pr_plaene(self, eintraege):
+        """({Los: Plan-Schluessel}, {Plan-Schluessel: Name}) der Bauplaene,
+        die in Profits zaehlen - der zuletzt fertige zuerst (emm1477)."""
+        _los, _namen, _ts = {}, {}, {}
+        for _e in eintraege or []:
+            _k = str(_e.get("plan_id"))
+            _los[str(_e.get("los") or _k)] = _k
+            _z = float(_e.get("ts") or 0.0)
+            if _k not in _ts or _z >= _ts[_k]:
+                _ts[_k] = _z
+                _namen[_k] = str(_e.get("plan_name") or _k)
+        return _los, {_k: _namen[_k]
+                      for _k in sorted(_namen, key=lambda _x: -_ts[_x])}
+
+    def _pr_listen_eintraege(self):
+        """"Trades" und jeder Bauplan, der in Profits zaehlt, mit den
+        verkauften Stueck der Ansicht (auch 0: gebaut, noch nichts
+        verkauft)."""
+        from .mw_helpers import SH_TRADING
+        _v = getattr(self, "_pr_verkauft", None) or {}
+        return [{"key": SH_TRADING, "label": None, "waehlbar": True}] + [
+            {"key": _k, "waehlbar": True,
+             "label": t("{name} ({n} sold)").format(
+                 name=_n, n=f"{int(_v.get(_k, 0)):,}".replace(",", "'"))}
+            for _k, _n in (getattr(self, "_pr_plan_namen", None) or {}).items()]
+
+    def _pr_listen_setzen(self, wahl):
+        self._pr_wahl = wahl
+        self._render_profit()
+
+    def _pr_listen_box(self):
+        return self._filter_box(self._pr_wahl, self._pr_listen_eintraege(),
+                                self._pr_listen_texte(), self._pr_listen_setzen)
+
+    def _pr_listen_menue(self):
+        """Das Aufklapp-Menue unter dem Knopf "Profit from"."""
+        self._listen_menue(self.pr_listen_btn, self._pr_listen_box())
+
+    def _bau_lots_fuer_gewinn(self, mit_plan=False):
         """Die Endprodukte, die aus Bauplaenen in die Sell list gingen, als
         Lots fuer die Gewinn-Rechnung (emm1269, Stufe 2). Ein Fehler beim
-        Lesen -> nichts (dann rechnet Profits wie vorher)."""
+        Lesen -> nichts (dann rechnet Profits wie vorher). `mit_plan`: jedes
+        Lot traegt seinen Plan (emm1477)."""
         from .mw_helpers import bau_lots
         try:
-            return bau_lots(self._bau_eintraege_fuer_handel())
+            return bau_lots(self._bau_eintraege_fuer_handel(), mit_plan=mit_plan)
         except Exception as _e1269:
             self._log_exception("Profits: build cost basis", str(_e1269))
             return {}
@@ -41321,7 +45233,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # Einzelansicht die volle gebaute Menge (gemessen: 3000 + 3000
         # gegen 3000 bei "All characters"). Ohne Baukosten bleibt alles
         # beim Alten.
-        _bau1270 = self._bau_lots_fuer_gewinn()
+        _bau1270 = self._bau_lots_fuer_gewinn(mit_plan=True)
         _nur1270 = None if cid in (None, "all") else cid
         tax = self.settings["sales_tax_pct"] / 100.0
         broker = self.settings["broker_fee_pct"] / 100.0
@@ -41346,6 +45258,29 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                                         fracht_satz=_fr_satz, volumen=_fr_vols,
                                         ohne=_fr_ohne, bau=_bau1270,
                                         nur_char=_nur1270)
+        # (emm1477) AUSWAHL "PROFIT FROM": gerechnet wird immer mit ALLEN
+        # Verkaeufen (sonst verschoebe sich, welcher Verkauf welches Los
+        # nimmt), erst das Ergebnis wird beschraenkt.
+        try:
+            _los1477, self._pr_plan_namen = self._pr_plaene(
+                self._bau_eintraege_fuer_handel())
+        except Exception as _e1477:
+            self._log_exception("Profits: build plans", str(_e1477))
+            _los1477, self._pr_plan_namen = {}, {}
+        self._pr_verkauft = {}
+        for _e in events:
+            for _k, _m, _kst in _e.get("bau_teile") or ():
+                _k = _los1477.get(str(_k), str(_k))
+                self._pr_verkauft[_k] = self._pr_verkauft.get(_k, 0) + _m
+        _ein1477 = self._pr_listen_eintraege()
+        if not (self._pr_wahl or {}).get("all"):
+            from .mw_helpers import SH_TRADING
+            _gilt1477 = self._filter_gilt(self._pr_wahl, _ein1477)
+            events = market.gewinn_auswahl(
+                events, tax + broker, SH_TRADING in _gilt1477,
+                [_k for _k in _gilt1477 if _k != SH_TRADING], _los1477)
+        self.pr_listen_btn.setText(self._filter_text(
+            self._pr_wahl, _ein1477, self._pr_listen_texte()))
         days = self.pr_window.currentData()
         totals, rows = market.realized_summary(events, days)
         # (emm1280) welche Items haben nur GESCHAETZTE Baukosten? Der
@@ -41414,6 +45349,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 (isk(r["net"], suffix=False), r["net"]),
                 (f"{r['margin']:.1f} %", r["margin"]),
             ]
+            # (emm1479) Einkauf | Bau | Verkauf je Stueck
+            for _w1479 in (r.get("ek"), r.get("bau"), r.get("vk")):
+                cells.append((isk(_w1479, suffix=False) if _w1479 else "\u2014",
+                              _w1479 if _w1479 else -1e12))
             for j, (text, val) in enumerate(cells):
                 it = QTableWidgetItem(text) if j == 0 else NumericItem(text, val)
                 if j == 0:
@@ -41437,6 +45376,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if j in (3, 4):
                     it.setForeground(QColor(theme.GREEN if r["net"] >= 0 else theme.RED))
+                if j == 6 and r.get("bau"):
+                    it.setForeground(QColor(theme.AMBER))
+                if j in (5, 6) and val == -1e12:
+                    it.setForeground(QColor(theme.MUTED))
                 if j == 3 and r.get("fracht", 0) > 0:
                     # Kisten-Symbol wie in der Verkaufsliste (kein Emoji)
                     it.setIcon(icons.icon("package", theme.CYAN))
@@ -41449,6 +45392,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                             satz=f"{_fr_satz:,}".replace(",", "'")))
                 self.pr_table.setItem(i, j, it)
         self.pr_table.setSortingEnabled(True)
+        # (emm1479) eine Spalte ohne einen einzigen Wert ist weg.
+        self.pr_table.setColumnHidden(5, not any(_r.get("ek") for _r in rows))
+        self.pr_table.setColumnHidden(6, not any(_r.get("bau") for _r in rows))
         # (emm1286) die Suche gilt auch nach dem Neuzeichnen (anderer
         # Charakter, anderer Zeitraum) - sonst stuende im Feld ein Text,
         # der nichts mehr filtert.
@@ -41473,10 +45419,10 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
         # filters
         filt = QHBoxLayout()
-        filt.addWidget(QLabel(t("Character:")))
         self.tx_char = QComboBox()
         self.tx_char.currentIndexChanged.connect(self._render_transactions)
         filt.addWidget(self.tx_char)
+        self.tx_char.hide()      # emm1428: gewaehlt wird nur noch oben
         filt.addSpacing(12)
         filt.addWidget(QLabel(t("Type:")))
         self.tx_type = QComboBox()
@@ -41507,7 +45453,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self.tx_search.textChanged.connect(lambda _: self._tx_search_timer.start())
         filt.addWidget(self.tx_search)
         filt.addStretch()
-        self.tx_refresh = QPushButton("↻ " + t("Refresh"))
+        self.tx_refresh = QPushButton(t("Refresh"))
         self.tx_refresh.setIcon(icons.icon("refresh"))
         self.tx_refresh.setToolTip(t("Fetches the latest transactions directly from EVE (bypasses the "
                                      "30-minute throttle). Note: EVE itself only updates the wallet about "
@@ -41526,11 +45472,18 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # next to column QTY another column that shows how many items I am
         # still selling" und "if it was a BUY transaction, maybe add the
         # button Open (market) like one has in shopping list".
-        self.tx_table = QTableWidget(0, 8)
+        # (emm1423) NEUN: Spalte 8 "still buying" - logisch HINTEN angehaengt
+        # (kein Spaltenindex verschiebt sich, "Open" bleibt 7), sichtbar
+        # gleich hinter "still selling".
+        self.tx_table = QTableWidget(0, 9)
         kopier_menue(self.tx_table, self._tx_menu)   # Rechtsklick -> Copy + Item-Menue
         self.tx_table.setHorizontalHeaderLabels(
-            [t("Date"), t("Type"), t("Item"), t("Qty"), t("still selling"),
-             t("Price/unit"), t("Sum"), ""])
+            [t("Date"), t("Type"), t("Item"), t("Qty"), t("Still selling"),
+             t("Price/unit"), t("Sum"), "", t("Still buying")])
+        self.tx_table.horizontalHeaderItem(8).setToolTip(t(
+            "Of this item, how much is still open in your own BUY orders. "
+            "Empty: there never was a buy order for it. 0: there was one and "
+            "nothing is open any more. As fresh as the last order fetch."))
         self.tx_table.horizontalHeaderItem(4).setToolTip(t(
             "Of this item, how much is still sitting in your own open SELL "
             "orders - the answer to ‚did I sell everything, or do I "
@@ -41539,6 +45492,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             "(see the line below the table), not live."))
         self.tx_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self._make_columns_friendly(self.tx_table)
+        self.tx_table.horizontalHeader().moveSection(8, 5)      # emm1423
         self.tx_table.verticalHeader().setVisible(False)
         self.tx_table.setEditTriggers(QTableWidget.NoEditTriggers)
         # GANZE ZEILEN, MEHRERE AUF EINMAL (emm1266, Nutzer 05.12.2026:
@@ -41676,7 +45630,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         names = store.cached_names([_tx["type_id"] for _tx in txs])
         # Offene eigene Orders je Item - EINE Abfrage fuer die ganze
         # Tabelle, nicht eine je Zeile (emm825).
-        _offen825 = store.offene_order_mengen(cid)
+        _offen825 = store.offene_order_mengen(cid, mit_seiten=True)
         self.tx_table.setUpdatesEnabled(False)
         self.tx_table.setSortingEnabled(False)
         self.tx_table.setRowCount(len(txs))
@@ -41705,21 +45659,29 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # behaupten "alles verkauft", obwohl nichts bekannt ist.
             _o825 = _offen825.get(int(tx["type_id"]))
             _s825 = int((_o825 or {}).get("sell") or 0)
-            if _o825 is None:
-                # Zu diesem Item ist GAR KEINE Order bekannt - dazu sagt
-                # die Spalte nichts. Eine 0 waere hier die Behauptung
-                # "alles verkauft", obwohl nur nichts bekannt ist.
-                offen = NumericItem("", -1)
-            else:
-                # 0 ist hier eine AUSSAGE: es gab Orders, jetzt ist
-                # nichts mehr offen - genau die gesuchte gute Nachricht.
-                offen = NumericItem(f"{_s825:,}".replace(",", "'"), _s825)
-                offen.setForeground(QColor(theme.AMBER if _s825
-                                           else theme.MUTED))
             _b825 = int((_o825 or {}).get("buy") or 0)
-            if _b825:
-                offen.setToolTip(t("Plus {n} on the buy side").format(
-                    n=f"{_b825:,}".replace(",", "'")))
+
+            # ZWEI SPALTEN, JE SEITE EINE (emm1423, Discord Spaceballs 2
+            # 13.12.2026: "I got 2 BUY orders ... (10 items in total) but it
+            # shows 0 in the column Still selling"; Nutzer: "sag ihm dass
+            # wir es so machen ... dann starte den fix"). Vorher stand die
+            # Kauf-Seite nur im Tooltip, und ein Item mit NUR Kauf-Orders
+            # zeigte "0" bei "still selling" - die Behauptung "alles
+            # verkauft". Jetzt je Seite: LEER, wenn es auf dieser Seite nie
+            # eine Order gab; eine 0 ist die Aussage "es gab eine, jetzt
+            # ist nichts mehr offen".
+            def _seite1423(menge, bekannt):
+                if not bekannt:
+                    return NumericItem("", -1)
+                _z = NumericItem(f"{menge:,}".replace(",", "'"), menge)
+                _z.setForeground(QColor(theme.AMBER if menge else theme.MUTED))
+                return _z
+            offen = _seite1423(_s825, bool((_o825 or {}).get("hat_sell")))
+            kauf1423 = _seite1423(_b825, bool((_o825 or {}).get("hat_buy")))
+            kauf1423.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if _eig1266:
+                kauf1423.setForeground(QColor(theme.MUTED))
+            self.tx_table.setItem(i, 8, kauf1423)
             price = NumericItem(isk(tx["unit_price"]), tx["unit_price"])
             summ = NumericItem(isk(total), total)
             for col, it in enumerate((date, typ, name_it, qty, offen,
@@ -41772,15 +45734,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 _min825 = None
             if _min825 is not None:
                 self.tx_note.setText(self.tx_note.text() + "  " + (
-                    t("‚still selling‘ from your orders, "
-                      "{m} min old.").format(m=_min825) if _min825 < 180
-                    else t("‚still selling‘ from your orders, "
-                           "{h} h old – press Refresh for a fresh "
-                           "count.").format(h=_min825 // 60)))
+                    t("\u201aStill selling\u2018 from your orders, {m} min old.").format(m=_min825) if _min825 < 180
+                    else t("\u201aStill selling\u2018 from your orders, {h} h old \u2013 press Refresh for a fresh count.").format(h=_min825 // 60)))
         else:
             self.tx_note.setText(self.tx_note.text() + "  " + t(
-                "‚still selling‘ is empty until your orders have "
-                "been fetched once (Refresh)."))
+                "\u201aStill selling\u2018 is empty until your orders have been fetched once (Refresh)."))
 
     def sync_transactions_now(self, silent=False):
         """Pull the latest wallet transactions from EVE for all characters,
@@ -42974,12 +46932,12 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         elif was == "einkauf":
             if self._add_deal_to_cart(tid, name, quelle=""):         # emm973
                 self._render_shopping()
-                self._flash_tip(t("added to the shopping cart \u2713"))
+                self._flash_tip(t("added to the shopping list \u2713"))
                 self.statusBar().showMessage(
-                    t("{name} added to the shopping cart (quantity 1).").format(name=name))
+                    t("{name} added to the shopping list (quantity 1).").format(name=name))
             else:
                 self.statusBar().showMessage(
-                    t("{name} is already in the shopping cart.").format(name=name))
+                    t("{name} is already in the shopping list.").format(name=name))
         elif was == "bauplan":
             self.open_build_detail(tid, name, fresh=True)
         elif isinstance(was, tuple) and was[0] == "multi":
@@ -45875,7 +49833,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         if not (_plan840.get("build_runs") or {}) or not (
                 _plan840.get("build_mats") or {}):
             QMessageBox.information(
-                self, _txt("Buy missing again"),
+                self, _txt("Check missing materials"),
                 _txt("No calculated plan with build positions open \u2013 run "
                      "\u201eRecalculate\u201c first (older saved plans do not know "
                      "the exact ingredient quantities yet)."))
@@ -45916,7 +49874,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             # der Unterschied, der eine Entwarnung ueberhaupt belastbar
             # macht.
             QMessageBox.information(
-                self, _txt("Buy missing again"),
+                self, _txt("Check missing materials"),
                 _txt("Everything is covered \u2713\n\nHangar + pipeline + your "
                      "remaining runs cover the remaining need of every "
                      "ingredient.\n(Calculated against the REAL current stock, "
@@ -45982,11 +49940,11 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                      "runs.")]
         if not verlust:
             # Nichts nachzukaufen - nur die Lage zeigen und gehen.
-            QMessageBox.information(self, _txt("Buy missing again"),
+            QMessageBox.information(self, _txt("Check missing materials"),
                                     "\n".join(_zeilen))
             return
         if QMessageBox.question(
-                self, _txt("Buy missing again"),
+                self, _txt("Check missing materials"),
                 "\n".join(_zeilen) + "\n\n"
                 + _txt("Add the {n} lost materials to the shopping list?")
                 .format(n=len(verlust)),
@@ -46015,7 +49973,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         except Exception:
             pass          # Anzeige-Auffrischung ist Komfort, nie kritisch
         QMessageBox.information(
-            self, _txt("Buy missing again"),
+            self, _txt("Check missing materials"),
             _txt("{n} materials added to the shopping list.").format(n=n_add)
             + "\n\n" + ", ".join(
                 str(namen.get(_t, _t)) for _t in list(verlust)[:8]))
@@ -47873,8 +51831,32 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 n += 1
         return n
 
+    # (emm1428, Nutzer 13.12.2026: "Refresh ja mach das, ich will sowieso
+    # nicht das jemand refresh drueckt") NACH SO VIELEN SEKUNDEN holt das
+    # Portfolio seine Daten beim Oeffnen selbst neu - still, ohne Ladefenster.
+    PF_AUTO_SEKUNDEN = 1800
+
+    def _pf_auto_aktualisieren(self, jetzt=None):
+        """Portfolio geoeffnet: sind die Daten aelter als `PF_AUTO_SEKUNDEN`,
+        laeuft `refresh_all` im Hintergrund. -> True, wenn gestartet.
+
+        Gezaehlt wird ab dem letzten VERSUCH (`_pf_frisch_ts`, gesetzt beim
+        Programmstart und in jedem `refresh_all`) - scheitert ein Abruf,
+        startet nicht jeder Seitenwechsel einen neuen. Laeuft schon einer
+        (Knopf gesperrt) oder fehlt die Verknuepfung, passiert nichts."""
+        import time as _t1428
+        _jetzt = _t1428.time() if jetzt is None else float(jetzt)
+        if _jetzt - float(getattr(self, "_pf_frisch_ts", 0) or 0) < self.PF_AUTO_SEKUNDEN:
+            return False
+        if not self.settings.get("client_id") or not self.refresh_btn.isEnabled():
+            return False
+        self.refresh_all(overlay=False)
+        return True
+
     def refresh_all(self, *, overlay=True):
         from ..sprache import t as _txt   # `_ti` ist hier lokal belegt
+        import time as _t1428
+        self._pf_frisch_ts = _t1428.time()      # emm1428: letzter Versuch
         chars = store.list_characters()
         if not chars:
             self.statusBar().showMessage(_txt("No characters linked."))
@@ -48417,7 +52399,15 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                 return                      # ein neuer Lauf hat uebernommen
             if erg:
                 self._normal_levels.update(erg)
-                self._recompute()
+                # NUR DAS PORTFOLIO NEU ZEICHNEN (emm1491, Nutzer 18.12.2026
+                # auf "nach dem Laden rechnet Eve MoMa zweimal direkt
+                # hintereinander neu": "ja auf jedenfall bauen"). GEMESSEN an
+                # seinem Start (fehler.log 16:45:32-38): `_recompute` hielt
+                # das Fenster 3,2 s an, zwei Sekunden spaeter dieser Nachlauf
+                # noch einmal 2,8 s - fuer eine Zahl, die NUR die Portfolio-
+                # Anzeige liest (`_normal_levels`, Spalte "Status"). Bestand,
+                # Transaktionen und Gewinn haengen nicht an ihr.
+                self._render_portfolio()
             # Protokollzeile englisch wie jede andere `_log_step`-Zeile -
             # sie landet in motor_market_perf.log, nicht auf dem Schirm
             # (de_scan4/5 faengt deutsche Woerter im Quelltext).
@@ -48773,6 +52763,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         self._order_abgleich_aktualisieren()                    # emm1326
         self._pf_unsicher = {}                                  # emm1326
         self._pf_bau_mix = {}                                   # emm1330
+        self._pf_lose_orte = {}                                 # emm1426
         prices = getattr(self, "_prices", {})
         assets_by_char = getattr(self, "_assets_by_char", {})
         use_assets = (self.settings.get("use_assets", False)
@@ -48929,8 +52920,13 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
 
         def build(transactions, assets, cid=None, gesamt=None, fremd=None):
             if use_assets:
+                # (emm1426) die noch liegenden Kauf-Lose NACH DEM ORT DES
+                # KAUFS - fuer `einkauf_je_ort` (Einzelansicht).
+                _lo1426 = (self._pf_lose_orte.setdefault(cid, {})
+                           if cid is not None else None)
                 h = market.holdings_from_assets(assets, transactions,
-                                                paar=_paar_h)
+                                                paar=_paar_h,
+                                                lose_orte=_lo1426)
             else:
                 h = market.aggregate_holdings(transactions, paar=_paar_h)
             h = market.ohne_items(h, _eig1288)          # emm1288
@@ -49269,6 +53265,8 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     # die Zuordnung ein Programmneustart ueberlebt.
     _CHAR_COMBOS = ("pf_char", "tx_char", "pr_char", "sh_char", "ord_char",
                     "g_char", "bp_myb_char")
+    # (emm1428) die ausgeblendeten Seiten-Felder - sie folgen "g_char".
+    _CHAR_SEITEN = ("pf_char", "tx_char", "pr_char", "sh_char", "ord_char")
 
     def _char_wahl_merken(self, name):
         try:
@@ -49293,12 +53291,25 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     def _reload_character_combos(self):
         chars = store.list_characters()
         _gemerkt = self.settings.get("ui_char_wahl") or {}
+        # (emm1428) DIE AUSWAHL OBEN ZUERST: die fuenf Seiten-Felder sind
+        # ausgeblendet (Nutzer 13.12.2026: "nur noch charakter auswahl oben")
+        # und uebernehmen IMMER ihren Stand - ein unsichtbares Feld darf
+        # nichts anderes zeigen als das sichtbare (Regel 7a).
+        # Der Stand von oben wird VOR der Schleife gelesen (die Reihenfolge
+        # des Fuellens bleibt, wie sie war).
+        _oben1428 = getattr(self, "g_char", None)
+        _oben_wert1428 = None
+        if _oben1428 is not None:
+            _oben_wert1428 = (_oben1428.currentData() if _oben1428.count()
+                              else _gemerkt.get("g_char"))
         for _cname in self._CHAR_COMBOS:
             combo = getattr(self, _cname, None)
             if combo is None:
                 continue
             combo.blockSignals(True)
             _vorher = combo.currentData() if combo.count() else _gemerkt.get(_cname)
+            if _oben_wert1428 is not None and _cname in self._CHAR_SEITEN:
+                _vorher = _oben_wert1428
             combo.clear()
             combo.addItem(t("All characters"), "all")
             for c in chars:
@@ -49714,6 +53725,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         # My blueprints
         "bp_cb_end", "bp_cb_comp", "bp_cb_react", "bp_cb_profit",
         "bp_cb_invent", "bp_cb_bpo", "bp_cb_bpc", "bp_cb_missing",
+        "bp_cb_frei",
         # Transaktionen
         "tx_type", "tx_period",
     )
@@ -49854,6 +53866,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
         from PySide6.QtCore import QByteArray
         _alle = self.settings.get("ui_spalten") or {}
         if not _alle:
+            self._spalten_verschiebbar_setzen()
             return
         _anz = self.settings.get("ui_spalten_n") or {}
         for _n, _hv in self._tabellen_register():
@@ -49896,6 +53909,34 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     _hv.setSectionHidden(0, False)   # Item-Spalte immer sichtbar
                 except Exception:
                     pass
+        self._spalten_verschiebbar_setzen()
+
+    # (emm1398) TABELLEN, DEREN SPALTEN SICH VERSCHIEBEN LASSEN, obwohl sie
+    # nicht ueber `_setup_table` laufen (eigene Breiten-Regeln). Qt merkt
+    # "verschiebbar" IM gespeicherten Kopf-Zustand: ein Zustand von vor dem
+    # Umbau stellt es beim Start wieder AB - deshalb wird es nach jedem
+    # Wiederherstellen neu gesetzt.
+    SPALTEN_VERSCHIEBBAR = ("cont_tree", "buyord_table", "sellord_table",
+                            "pf_ablauf_tbl")
+
+    def _spalten_verschiebbar_setzen(self):
+        """Die Koepfe aus `SPALTEN_VERSCHIEBBAR` verschiebbar machen
+        (emm1398). -> Anzahl gesetzter Koepfe."""
+        from PySide6.QtWidgets import QTreeWidget as _QTrW1398
+        n = 0
+        for _name in self.SPALTEN_VERSCHIEBBAR:
+            _w = getattr(self, _name, None)
+            if _w is None:
+                continue
+            try:
+                _hv = _w.header() if isinstance(_w, _QTrW1398) else _w.horizontalHeader()
+                _hv.setSectionsMovable(True)
+                if isinstance(_w, _QTrW1398):
+                    _hv.setFirstSectionMovable(True)
+                n += 1
+            except RuntimeError:
+                continue
+        return n
 
     @staticmethod
     def _bp_in_job_tooltip(jobs):
@@ -50005,7 +54046,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
     # Kopfzeile 15px in Textfarbe, darunter EIN Knopf, der genau das tut, was
     # fehlt. Kein Symbol, keine Erklaerung, keine Links.
     def _leerhinweis(self, table, titel, knopf_text=None, aktion=None,
-                     satz=None, symbol=None, zustand=None):
+                     satz=None, symbol=None, zustand=None, satz_zustand=None):
         """Hinweis in einer leeren Tabelle - mit einem Knopf, der GENAU das
         tut, was fehlt.
 
@@ -50049,6 +54090,7 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             _s.setStyleSheet(
                 f"color:{theme.MUTED}; font-size:13px; background:transparent;")
             v.addWidget(_s)
+            box._satz = _s           # emm1492: `satz_zustand` schreibt hinein
         box.adjustSize()
 
         def _stellen():
@@ -50067,6 +54109,16 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                         box._aktion = _a2
                     except Exception as _ze:
                         self._log_exception("Leerhinweis-Zustand", str(_ze))
+                # (emm1492) HINWEIS OHNE KNOPF: Titel und Satz sagen, WARUM
+                # die Tabelle gerade leer ist (`satz_zustand` -> (Titel, Satz)).
+                if (_leer and satz_zustand is not None
+                        and getattr(box, "_satz", None) is not None):
+                    try:
+                        _t3, _s3 = satz_zustand()
+                        _t.setText(_t3)
+                        box._satz.setText(_s3)
+                    except Exception as _ze3:
+                        self._log_exception("Leerhinweis-Satz", str(_ze3))
                 if _leer:
                     box.adjustSize()
                     box.move(max(0, (_vp.width() - box.width()) // 2),
@@ -50120,6 +54172,30 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             return (t("Nothing here yet"), t("Market scan"), "satellite",
                     (lambda: _scan.click()) if _scan is not None else None)
 
+        def _handel_zustand():
+            """WARUM PROFITS / TRANSACTIONS LEER SIND (emm1492, Nutzer
+            18.12.2026 am Bild - oben "Loading portfolio + prices ... 38 s",
+            in der Tabelle "Link a character": "wie ist das gemeint? es ist
+            ja ein charakter gewaehlt und zwar Lezaar" -> "loading soll
+            stehen"). Drei Gruende, drei Texte: es laedt noch / kein
+            Charakter verlinkt / nichts passt zur Auswahl oben. -> (Titel,
+            Satz). Laesst sich nicht sagen, ob Charaktere da sind, wird
+            NICHT "verlinke einen" behauptet."""
+            if bool(getattr(self, "_portfolio_laedt", False)):   # emm1492
+                return (t("Loading \u2026"),
+                        t("Wallet, transactions and prices are being "
+                          "fetched from ESI."))
+            try:
+                _hat1492 = bool(store.list_characters())
+            except Exception:
+                _hat1492 = True
+            if not _hat1492:
+                return (t("No transactions yet"),
+                        t("Link a character under \u201eCharacters\u201c."))
+            return (t("Nothing to show"),
+                    t("Nothing matches the character, period and selection "
+                      "chosen at the top."))
+
         # SYMBOL AUSDRUECKLICH (Sitzung 17): das Symbol des Vorbild-Knopfes
         # zu kopieren lieferte ein leeres QIcon - b55 wurde zu Recht rot.
         _fuer = (
@@ -50147,7 +54223,9 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
                     symbol=(icons.icon(_sym) if _sym else None),
                     satz=(None if _btn is not None
                           else t("Link a character under \u201eCharacters\u201c.")),
-                    zustand=_zu)
+                    zustand=_zu,
+                    satz_zustand=(_handel_zustand if _n in (
+                        "pr_table", "tx_table") else None))
                 if _n == "bp_table" and getattr(_box, "_knopf", None) is not None:
                     self._bp_leer_blinken(_box._knopf)
             except Exception as _lh:            # pragma: no cover
@@ -50222,8 +54300,40 @@ class MainWindow(BauplanFenster, BauplanTabs, Optimizer, MultiBauplan,
             table.setColumnWidth(i, want)
         self._sized.add(key)
 
+    # (emm1494) Ein Hintergrund-Faden gibt Arbeit an den Hauptfaden zurueck:
+    # das Signal wird, aus einem anderen Faden gesendet, von Qt in die
+    # Warteschlange des Hauptfensters gelegt.
+    _haupt_ruf = Signal(object)
+
+    def _haupt_ausfuehren(self, fn):
+        try:
+            fn()
+        except Exception as _e1494:
+            self._log_exception("main-thread call", str(_e1494))
+
     def _run(self, worker, done_cb, fail_cb=None, err_prefix=None, label=None,
              overlay=True):
+        # NUR IM HAUPTFADEN (emm1494, Absturz-Suche 18.12.2026). GEFUNDEN:
+        # `_fracht_volumen` ruft `_run`, und drei Hintergrund-Jobs rufen
+        # `_fracht_volumen` (Funfact, zwei Listen in Market stats). Ein
+        # Worker, der in einem Hintergrund-Faden angelegt und gestartet
+        # wird, gehoert zu DIESEM Faden - und der ist gleich darauf zu Ende.
+        # NACHGESTELLT (1'500 Stueck): kein einziges Ergebnis kam an, keiner
+        # wurde aufgeraeumt, alle blieben fuer immer stehen; dazu fasste
+        # `_run` von dort aus Anzeige und Zeitgeber an. Jetzt: der Worker
+        # zieht in den Hauptfaden um (das darf nur der Faden, dem er
+        # gehoert - also hier), und `_run` laeuft dort noch einmal.
+        import threading as _th1494
+        if _th1494.get_ident() != getattr(self, "_haupt_ident",
+                                          _th1494.get_ident()):
+            try:
+                worker.moveToThread(QApplication.instance().thread())
+            except Exception as _e1494:
+                self._log_exception("worker to main thread", str(_e1494))
+            self._haupt_ruf.emit(
+                lambda: self._run(worker, done_cb, fail_cb, err_prefix,
+                                  label, overlay))
+            return
         self._workers.append(worker)
         self._spinner_start()
         # the big centered overlay is only for slow, button-triggered work; quick
