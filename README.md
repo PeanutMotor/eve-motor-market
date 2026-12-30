@@ -1,41 +1,88 @@
-# EVE Motor Market
+<p align="center">
+  <img src="docs/logo.png" alt="EVE MoMa logo" width="220">
+</p>
 
-Industry and trading tool for EVE Online - for players who build and trade across several characters.
+<h1 align="center">EVE Motor Market</h1>
 
-![Regional trading: route strategy, freight costs and live margins across two hubs](docs/screenshot-regional-trading.png)
+<p align="center">
+  <b>Plan your builds. Find good deals. See your real profit.</b><br>
+  A free Windows app for EVE Online players who build and trade - with one character or with thirty.
+</p>
 
-**[Download the latest release](https://github.com/PeanutMotor/eve-motor-market/releases)** · Windows 10 or later · GPL-3.0
+<p align="center">
+  <a href="https://github.com/PeanutMotor/eve-motor-market/releases/latest"><b>Download</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://discord.gg/Atuqe6c2Rj"><b>Discord</b></a>
+  &nbsp;·&nbsp; Windows 10 or later &nbsp;·&nbsp; English and German
+</p>
 
-## What it does
+![Portfolio: all your items, their margin and your total assets](docs/screenshot-portfolio.png)
 
-- **Build** - full recipe tree down to ore and reactions, ME/TE from your own blueprints, multi build plans with several end products, invention with decryptor choice, a run planner that spreads jobs across your characters, shopping list with order-book prices. Saved plans reserve their material in your build priority, so you never buy the same stack twice; an industry jobs page shows every character's slots at a glance, build from stock shows what your hangars can build right now, and stock locations shows where your plan material actually sits.
-- **Trade** - trade journal with real profit after your own tax, fees and freight; daytrade, swing and regional deal finders; order update shows which orders were undercut; a firesales tab scans public contracts for items priced below market, a price-vs-90-day-average column flags market scams, a doctrines tab shows whether your alliance fits are buyable at your hub and builds what is missing, and market stats ranks your regions and their top traded items.
-- **Multi-character** - wallets, orders, assets, skills and industry jobs of all linked characters in one view.
+## <img src="docs/icons/build.svg" width="40" align="absmiddle" alt=""> Build
 
-![A build plan: recipe tree with buy-or-build per item, build cost, total profit and margin](docs/screenshot-build-plan.png)
+### Plan a build
+Pick a ship or module and how many you want. You see what to build, what to buy, what it costs and what you earn. Things you already own are counted.
 
-## Install
+![Build plan with cost, profit, margin and build time](docs/screenshot-build-plan.png)
 
-Download `EVE-Motor-Market-<version>-setup.exe` from [Releases](https://github.com/PeanutMotor/eve-motor-market/releases) and run it - no admin rights needed; a newer version installs over the old one. Windows warns on first launch because the file is not code-signed - click "More info", then "Run anyway". A one-time setup links your first character and downloads the recipe data (about 140 MB).
+### Know who builds what
+The run planner spreads all jobs over your characters. When you start a job in EVE, it gets its dot in the plan.
 
-## Your data
+![Run planner: jobs per character, step by step](docs/screenshot-run-planner.png)
 
-Everything stays on your machine, in `%APPDATA%\EVE Motor Market`. The tool connects only to `login.eveonline.com`, `esi.evetech.net`, `images.evetech.net`, `www.fuzzwork.co.uk` (recipe data) and `api.github.com` (update check).
+### See all your jobs
+One page for all characters: what is running, what is ready and where you have free slots.
 
-## Source code and checks
+![Industry jobs of all characters](docs/screenshot-industry-jobs.png)
 
-Full source in this repository and as a zip on every release (GPL-3.0). `eve_trader/` is the program (`industry.py` = build math, `reprocess.py` = ore and reaction yields, `ui/` = the windows); `run.bat` starts it from source (Python 3.12 or newer), `build.bat` builds the `.exe`.
+### Find out which blueprints pay off
+All your blueprints with cost, profit and profit per hour.
 
-The calculations are guarded, not trusted:
+![My blueprints with profit per item](docs/screenshot-my-blueprints.png)
 
-- two test suites, 9'045 and 4'449 checks, run with `python pruefe.py`
-- a mutation harness (`tests/rotprobe.py`) that breaks the code on purpose, 3'873 mutations, to prove the checks catch a regression
-- source-order lint, `pyflakes`, and six scanners that keep the English and German texts in step
+### Keep several plans side by side
+Each plan keeps its own material, so you do not plan the same stack twice.
 
-## Community
+![Two build plans with profit, margin and build time](docs/screenshot-my-build-plans.png)
 
-Questions, bug reports and ideas: [Discord](https://discord.gg/Atuqe6c2Rj).
+## <img src="docs/icons/trade.svg" width="40" align="absmiddle" alt=""> Trade
+
+### Day trading
+Buy and sell in the same hub. A rating shows which items are worth your time.
+
+![Daytrade: deals with margin and rating](docs/screenshot-daytrade.png)
+
+### Trade between hubs
+Buy in Jita, sell in Amarr, or any other route. Freight, tax and fees are already taken off.
+
+![Regional trading from Jita to Amarr](docs/screenshot-regional-trading.png)
+
+## <img src="docs/icons/more.svg" width="40" align="absmiddle" alt=""> And also
+
+- **Shopping list** and **sell list** you can copy straight into EVE
+- **Order update** shows which of your orders were outbid or undercut
+- **Profits** shows what you really earned
+- **Firesales** finds cheap public contracts
+- **Doctrines** shows which fits your hub can supply and what is missing
+- **Stock locations** shows where your material is
+- A **?** button explains the page you are on, step by step
+
+## <img src="docs/icons/start.svg" width="40" align="absmiddle" alt=""> Start
+
+1. Download `EVE-Motor-Market-<version>-setup.exe` from [Releases](https://github.com/PeanutMotor/eve-motor-market/releases/latest) and run it.
+2. Windows warns you because the file is not signed: click "More info", then "Run anyway".
+3. Link your character with the EVE login. The app loads the recipe data once (about 140 MB). Done.
+
+## <img src="docs/icons/data.svg" width="40" align="absmiddle" alt=""> Your data
+
+Everything stays on your computer, in `%APPDATA%\EVE Motor Market`. The app only reads your EVE data; the one thing it can do in your game is open an item window. It never sees your password.
+
+It talks only to `login.eveonline.com`, `esi.evetech.net`, `images.evetech.net`, `www.fuzzwork.co.uk` (recipe data) and `api.github.com` (update check).
+
+## <img src="docs/icons/source.svg" width="40" align="absmiddle" alt=""> Source code
+
+The full source is here (GPL-3.0). `run.bat` starts it (Python 3.12 or newer), `build.bat` builds the app. More than 15'000 automatic checks guard the numbers: `python pruefe.py`.
 
 ---
 
-Not a CCP Games product, not endorsed by CCP. The developer has signed the EVE Online Developer License Agreement. EVE Online and all related trademarks belong to CCP hf.
+<sub>The screenshots show version 1.2.0 with example characters and example assets. Not a CCP Games product, not endorsed by CCP. The developer has signed the EVE Online Developer License Agreement. EVE Online and all related trademarks belong to CCP hf.</sub>
