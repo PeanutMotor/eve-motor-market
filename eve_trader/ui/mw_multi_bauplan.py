@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
 from .. import config, esi, industry
 from ..sprache import t
 from . import icons, theme
-from .mw_basis import NumericItem, isk
+from .mw_basis import NumericItem, isk, stil_von as _stil1844
 from .mw_helpers import eigene_kopie_lage, ist_platzhalter_name, snapshot_ohne_ende
 
 
@@ -288,6 +288,8 @@ class MultiBauplan:
                                          for k, v in obpc_runs_je.items()},
                 "me": 0, "te": 0, "checked": [],
                 "decryptor_map": dec, "relic_map": rel, "manual_attempts": man,
+                # (emm1612) EIN Wert fuer das ganze Buendel: der hoechste
+                "inv_sicherheit": industry.inv_sicherheit_aus(*quellen),
                 "blacklist_names": bl_n, "blacklist_gruppen": bl_g,
                 "invention": inv}
 
@@ -765,6 +767,8 @@ class MultiBauplan:
                     continue
         self._bd_buendel_pending = {
             "enden": enden,
+            # (emm1612) `fresh` setzt die Sicherheit auf die Vorgabe zurueck
+            "inv_sicherheit": industry.inv_sicherheit_aus(eintrag),
             "quellen": list(eintrag.get("quellen") or []),
             "me": {int(k): float(v) for k, v in (eintrag.get("me_je_ende") or {}).items()},
             "te": {int(k): float(v) for k, v in (eintrag.get("te_je_ende") or {}).items()},
@@ -924,12 +928,22 @@ class MultiBauplan:
         if len(_seen) == len(fz):
             neu["stock_seen_ts"] = min(_seen)
         neu["plan_snapshot"] = self._plan_snapshot_pack(summe)
+        # (emm1647) Jobs, die schon in den eingefrorenen Bestaenden stecken
+        # - nur wenn ALLE Quellen es wissen (sonst wie bisher).
+        if all("jobs_drin" in f for f in fz):
+            from .mw_helpers import jobs_drin_von as _jdv1647
+            neu["jobs_drin"] = sorted(set().union(
+                *(_jdv1647(f) for f in fz)))
         # (emm1338) der gemerkte Skill-Faktor der Invention wandert mit -
         # nur wenn ALLE Quellen ihn tragen (sonst rechnet die Karte live).
         from .mw_helpers import inv_skill_mod_summe as _iss1338
         _ism1338 = _iss1338([f.get("inv_skill_mod") for f in fz])
         if _ism1338 is not None:
             neu["inv_skill_mod"] = _ism1338
+        # (emm1612) ebenso die Sicherheit - nur wenn alle dieselbe tragen
+        _isi1612 = {f.get("inv_sicherheit") for f in fz}
+        if len(_isi1612) == 1 and None not in _isi1612:
+            neu["inv_sicherheit"] = _isi1612.pop()
         return neu
 
     @staticmethod
@@ -1039,6 +1053,13 @@ class MultiBauplan:
         # erbte der grosse Plan still die des ersten.
         e["kauf_modus"] = ("buy" if all(
             str(q.get("kauf_modus") or "") == "buy" for q in quellen) else "")
+        e["inv_sicherheit"] = industry.inv_sicherheit_aus(*quellen)  # emm1612
+        # (emm1614) die Fracht des ERSTEN Plans stand hier fuer alle; bis das
+        # Fenster des grossen Plans selbst rechnet, gilt die Summe (Regel 3).
+        # Der gemerkte Bestand des ersten passt nicht zum grossen Plan.
+        e.pop("fenster_stand", None)
+        e["own_trip_cost"] = sum(float(q.get("own_trip_cost") or 0)
+                                 for q in quellen)
         for q in quellen[1:]:
             for tid, qty, me, te, ob, obr in self._merge_enden(q):
                 e = self._multi_ende_anhaengen(e, tid, qty, me, te, ob, obr)
@@ -1087,6 +1108,18 @@ class MultiBauplan:
                 e["rollen"] = _r
         if not self._multi_ist_plan(e):
             return None
+        # (emm1769) EINGEKAUFT nur, wenn es JEDER Plan war - ein gekaufter und
+        # ein ungekaufter waren zusammen "gekauft"
+        if not all("einkauf" in (q.get("checkliste") or ())
+                   or (q.get("checkliste_hand") or {}).get("einkauf")
+                   for q in quellen):
+            e["checkliste"] = [x for x in (e.get("checkliste") or ())
+                               if x != "einkauf"]
+            e["checkliste_hand"] = {
+                a: b for a, b in (e.get("checkliste_hand") or {}).items()
+                if a != "einkauf"}
+        e["checkliste"] = [x for x in (e.get("checkliste") or ())
+                           if not str(x).startswith("bought|")]
         if not label:
             namen = []
             for q in quellen:
@@ -1761,12 +1794,21 @@ class MultiBauplan:
             self._flash_tip(t("Select at least two different items for a multi "
                               "build plan."))
             return None
+        return self._multi_neu_aus_posten(_m, plan_felder=plan_felder)
+
+    def _multi_neu_aus_posten(self, _m, plan_felder=None, label=None):
+        """Aus fertigen Posten [{tid, name, qty}] ein UNGESPEICHERTES Buendel
+        oeffnen - der Teil von `_multi_neu_aus_auswahl` NACH dem Mengen-
+        Dialog, herausgeloest fuer "Build complete ships" im Doctrines-
+        Reiter (emm1548): dort waehlt der Nutzer SCHIFFE, nicht Posten, und
+        ein zweites Fenster mit hundert Zeilen waere das Gegenteil von
+        "einfach". `label` = Name des Plans (sonst aus den Item-Namen)."""
         erst = _m[0]
         _me0, _te0 = self._multi_ende_me_te_vorgabe(int(erst["tid"]))
         e = {"type_id": int(erst["tid"]), "qty": int(erst["qty"]),
              "item_name": erst["name"],
              "me": _me0, "te": _te0,
-             "label": self._multi_standard_name(
+             "label": label or self._multi_standard_name(
                  [{"item_name": x["name"]} for x in _m])}
         for x in _m[1:]:
             e = self._multi_ende_anhaengen(e, int(x["tid"]), int(x["qty"]))
@@ -1894,7 +1936,7 @@ class MultiBauplan:
         from PySide6.QtWidgets import QComboBox, QDialog
         pairs = getattr(self, "_build_picker_pairs", None)
         if not pairs:
-            self._flash_tip(t("Run \u201eLoad recipes\u201c first."))
+            self._flash_tip(t("Run \u201eLoad SDE\u201c first."))
             return None
         dlg = QDialog(self._tool_parent()); dlg.setWindowTitle(t("Add end product"))
         dlg.setMinimumWidth(440)
@@ -1902,14 +1944,17 @@ class MultiBauplan:
         v.addWidget(QLabel(t("Search blueprint / item:")))
         cb = QComboBox(); cb.setEditable(True); cb.setMinimumHeight(34)
         cb.setInsertPolicy(QComboBox.NoInsert)
-        for _nm, _tid in pairs:
-            cb.addItem(_nm, _tid)
+        cb.addItems([_nm for _nm, _tid in pairs])       # emm1769: ein Zug
         cb.setCurrentIndex(-1); cb.setEditText("")
         # (emm1297) nur Namen, die so beginnen - derselbe Completer wie im
         # Auswahlfenster "New build plan".
-        from .mw_basis import namens_completer
+        from .mw_basis import namens_completer, picker_hinweis, picker_treffer
         cb.setCompleter(namens_completer([_nm for _nm, _tid in pairs], cb))
         v.addWidget(cb)
+        hinweis = QLabel(""); hinweis.setWordWrap(True); hinweis.hide()
+        hinweis.setStyleSheet(f"color:{theme.AMBER}; font-size:13px;")
+        v.addWidget(hinweis)
+        self._picker_feld, self._picker_hinweis = cb, hinweis     # b-Suite
         _zr = QHBoxLayout(); _zr.addWidget(QLabel(t("Quantity")))
         menge = QSpinBox(); menge.setRange(1, 100000000); menge.setValue(1)
         menge.setGroupSeparatorShown(True)
@@ -1954,15 +1999,11 @@ class MultiBauplan:
                              "plan_id": _pid}
                 dlg.accept()
                 return
-            txt = cb.currentText().strip()
-            tid = None; name = txt
-            for i in range(cb.count()):
-                if cb.itemText(i).lower() == txt.lower():
-                    tid = cb.itemData(i); name = cb.itemText(i); break
-            if tid is None and cb.currentIndex() >= 0:
-                tid = cb.itemData(cb.currentIndex()); name = cb.currentText()
-            if tid is None:
+            _fund = picker_treffer(pairs, cb.currentText())       # emm1790
+            if _fund is None:
+                hinweis.setText(picker_hinweis(pairs)); hinweis.show()
                 return
+            name, tid = _fund
             wahl["w"] = {"tid": int(tid), "name": name, "qty": int(menge.value())}
             dlg.accept()
         ok.clicked.connect(lambda _c=False: _ok())
@@ -2003,6 +2044,7 @@ class MultiBauplan:
         e["force"] = bool(getattr(self, "_bd_force", False))
         e["prefer_build_if_owned"] = bool(getattr(self, "_bd_prefer_owned", False))
         e["stock_paid"] = bool(self._bestand_bezahlt())          # emm1199
+        e["inv_sicherheit"] = self._bd_inv_confidence()          # emm1612
         # (emm1446) DIE EINKAUFSART DES OFFENEN FENSTERS: "Add end product"
         # schliesst und oeffnet das Fenster neu - ohne das Feld kam ein
         # Buy-Plan still als Sofortkauf zurueck.
@@ -2766,7 +2808,9 @@ class MultiBauplan:
             return ", ".join(namen[:12]) + (" \u2026" if len(namen) > 12 else "")
         txt = ""
         if sicher_namen:
-            txt += t("{n} end product(s) without blueprint:\n{liste}").format(
+            txt += t("{n} end product(s) with a missing blueprint (in "
+                     "brackets: the part you have no blueprint for):\n"
+                     "{liste}").format(
                 n=len(sicher_namen), liste=_liste(sicher_namen))
         if unklar_namen:
             txt += ("\n\n" if txt else "") + t(
@@ -2806,20 +2850,35 @@ class MultiBauplan:
                               "by one with the red X."))
             return 0
         enden = [int(a) for a, _b in (getattr(self, "_bd_buendel_enden", None) or [])]
+        _rez = getattr(self, "_bd_recipes", None)
+
+        def _mats1750(tid):
+            _bp = _rez.product_to_bp.get(tid) if _rez is not None else None
+            return ([_m for _m, _n in
+                     _rez.bp_materials.get((_bp[0], _bp[1])) or ()]
+                    if _bp else ())
+        _grund = {}                 # emm1750: {Ende: fehlende Bauteile}
         sicher, unklar, ungeladen = enden_ohne_blaupause(
-            getattr(self, "_bd_bp_urteil", None), enden)
+            getattr(self, "_bd_bp_urteil", None), enden, _mats1750, _grund)
         if ungeladen or getattr(self, "_bd_bp_urteil", None) is None:
             self._flash_tip(t("Blueprint ownership is not loaded yet \u2013 press "
                               "\u201eLoad everything from ESI\u201c under Tools first."))
             return 0
         if not sicher and not unklar:
-            self._flash_tip(t("Every end product has its blueprint \u2013 nothing "
-                              "to remove."))
+            self._flash_tip(t("You own every blueprint this bundle needs "
+                              "\u2013 nothing to remove."))
             return 0
         namen = getattr(self, "_bd_names_ref", None) or {}
-        wahl = self._multi_ohne_bp_fragen(
-            [str(namen.get(x) or x) for x in sicher],
-            [str(namen.get(x) or x) for x in unklar])
+
+        def _name1750(x):
+            """"Panther (Capital Jump Drive)" - mit dem Teil, das fehlt."""
+            _t = [str(namen.get(_g) or _g) for _g in _grund.get(x) or ()]
+            return str(namen.get(x) or x) + (
+                " ({})".format(", ".join(_t[:3])
+                               + (" \u2026" if len(_t) > 3 else ""))
+                if _t else "")
+        wahl = self._multi_ohne_bp_fragen([_name1750(x) for x in sicher],
+                                          [_name1750(x) for x in unklar])
         if wahl is None:
             return 0
         weg = list(sicher) + (list(unklar) if wahl == "all" else [])
@@ -2834,7 +2893,9 @@ class MultiBauplan:
         self._flash_tip = lambda *a, **k: None
         try:
             for tid in weg:
-                self._multi_ende_entfernen(tid)
+                # (emm1750) gefragt ist schon - vorher kam fuer JEDES Ende
+                # noch einmal "Remove ... from this bundle?".
+                self._multi_ende_entfernen(tid, gefragt=True)
         finally:
             self._bd_full_rebuild = _fn
             if _tip is None:
@@ -2847,7 +2908,7 @@ class MultiBauplan:
                           "bundle.").format(n=len(weg)))
         return len(weg)
 
-    def _multi_ende_entfernen(self, tid):
+    def _multi_ende_entfernen(self, tid, gefragt=False):
         """Ein Endprodukt aus dem OFFENEN Buendel nehmen (Nutzer 26.09.2026:
         "nach genaueren Einstellungen habe ich festgestellt, dass sich einige
         Endprodukte nicht lohnen zu bauen, wir brauchen einen Knopf, um
@@ -2912,7 +2973,7 @@ class MultiBauplan:
                 self._bd_frozen = dict(_fz)
                 self._bd_frozen["plan_snapshot"] = self._plan_snapshot_pack(_neu_plan)
                 self._bd_frozen_plan_cache = None
-        else:
+        elif not gefragt:
             r = QMessageBox.question(
                 self._tool_parent(), t("Multi build plan"),
                 t("Remove \u201e{name}\u201c from this bundle?\n\nNothing is saved until you "
@@ -2994,6 +3055,9 @@ class MultiBauplan:
             bp = ((rec.product_to_bp.get(int(tid)) if rec else None) or (None,))[0]
             runs = int(((plan or {}).get("build_runs") or {}).get(int(tid), 0) or 0)
             soll = float(((plan or {}).get("inv_cost_items") or {}).get(int(tid), 0) or 0)
+            # (emm1603) was der Haken "already paid" herausnahm, gehoert hier
+            # dazu - `_inv_cost` rechnet den vollen Preis.
+            soll += float(((plan or {}).get("inv_bezahlt_items") or {}).get(int(tid), 0) or 0)
             if not bp or runs <= 0 or soll <= 0:
                 return {}
             pm = dict(getattr(self, "_bd_pricemap", None) or {})
@@ -3362,6 +3426,36 @@ class MultiBauplan:
             pass
         return 0
 
+    def _einzel_ende_klappe(self):
+        """DER SCHALTER "End products" AUCH BEI EINEM ENDPRODUKT (emm1776,
+        Nutzer 28.12.2026: "Hat man im Bauplan nur 1 endprodukt, kann man
+        nicht den Knopf Endproducts klicken damit es ausgeklappt wird") - es
+        gab ihn nur beim Buendel. Aufgeklappt steht dort dieselbe Zeile wie
+        beim Buendel, nur zum Lesen: Menge und ME/TE stellt man beim
+        Einzelplan daneben ein. Von Haus aus zu (eigene Einstellung)."""
+        self._bd_einzel_tbl = tbl = self._bd_je_stueck_tabelle()
+        self._bd_multi_body = tbl
+        self._bd_multi_klapp = kl = QPushButton("")
+        kl.setCheckable(True)
+        kl.setCursor(Qt.PointingHandCursor)
+
+        def stellen(offen):
+            icons.klapp_setzen(kl, offen, t("End products"))
+            kl.setToolTip(t("Hide the end product of this plan") if offen
+                          else t("Show the end product of this plan: cost and "
+                                 "profit per unit"))
+
+        def geklickt(offen):
+            stellen(bool(offen))
+            self.settings["bau_einzel_ende_offen"] = bool(offen)
+            try:
+                config.save_settings(self.settings)
+            except Exception:
+                pass
+        kl.setChecked(bool(self.settings.get("bau_einzel_ende_offen", False)))
+        stellen(kl.isChecked())
+        kl.toggled.connect(geklickt)
+
     def _multi_enden_karte(self, type_id, names, parent_layout):
         """Karte "Endprodukte" im Bauplan-Dialog - nur fuer ein Buendel.
 
@@ -3413,6 +3507,7 @@ class MultiBauplan:
                 # noch in My Blueprints).
                 parent_layout.addWidget(_k1)
                 self._bd_ende_karte_einzel = _k1        # b-Suite
+            self._einzel_ende_klappe()
             return None
         card = QFrame(); card.setObjectName("Card")
         card.setStyleSheet(f"QFrame#Card {{ border: 1px solid {theme.toenung(theme.AMBER, 0.4)}; }}")
@@ -3502,8 +3597,9 @@ class MultiBauplan:
         _ohne_bp_btn.setCursor(Qt.PointingHandCursor)
         _ohne_bp_btn.setToolTip(t(
             "Takes every end product out of this bundle whose blueprint you "
-            "do not own \u2013 for T2 the T1 original for the invention. Bought "
-            "end products stay. Uses the status of the Blueprints tab; you are "
+            "do not own \u2013 for T2 the T1 original for the invention \u2013 or "
+            "that needs a part you build without owning its blueprint. Bought "
+            "end products and bought parts do not count. Uses the status of the Blueprints tab; you are "
             "asked before anything is removed."))
         _ohne_bp_btn.clicked.connect(lambda: self._multi_enden_ohne_bp_entfernen())
         _kz.addWidget(_ohne_bp_btn)
@@ -3770,7 +3866,7 @@ class MultiBauplan:
         # `_gewinn_nachziehen`, Parameter `gesamt`).
         cv.addWidget(_body)
         parent_layout.addWidget(card)
-        self._bd_multi_karte = card                # Fokus-Modus (emm578)
+        self._bd_multi_karte = card                # s. `bauplan_seite`
         self._bd_multi_tbl = tbl
         self._bd_multi_body = _body
         self._bd_multi_klapp = _klapp
@@ -3781,7 +3877,10 @@ class MultiBauplan:
             # geworden).
             _body.setVisible(bool(offen))
             icons.klapp_setzen(_klapp, offen,
-                               t("Collapse") if offen else t("Expand"))
+                               # (emm1694) er sagt selbst, WAS er zeigt;
+                               # (emm1751) offen oder zu sagt der Pfeil, wie
+                               # bei "Details" - so bleibt er gleich klein
+                               t("End products"))
             _klapp.setToolTip(t("Hide the end products of this bundle")
                               if offen else
                               t("Show the end products of this bundle"))
@@ -3930,25 +4029,28 @@ class MultiBauplan:
                 was der Nutzer sah ("ME/TE abgeschnitten, kann man nicht
                 lesen/tippen"). Dieselbe Falle wie adjustSize() ohne Layout.
                 """
+                from PySide6.QtWidgets import (
+                    QStyle as _QS, QStyleOptionSpinBox as _QO)
                 for _wx, _brx in _deckel:
-                    _soll = _wx.sizeHint().width()
-                    if _wx is menge:
-                        # DIE MENGE BRAUCHT PLATZ FUER IHRE ZAHL, NICHT FUER
-                        # DIE OBERGRENZE (Nutzer-Messung 24.09.2026: die
-                        # Spalte war auf seinem Rechner 194 px breit). Der
-                        # sizeHint einer Box richtet sich nach ihrem
-                        # groessten Wert - hier 100'000'000, also elf
-                        # Zeichen, die dort nie stehen. Gemessen wird die
-                        # Zahl, die WIRKLICH drinsteht, plus zwei Ziffern
-                        # Reserve; der Rahmen samt Pfeilen kommt aus der
-                        # Differenz zum sizeHint und bleibt damit dem Thema
-                        # ueberlassen.
-                        _fmx = _wx.fontMetrics()
-                        _rahmen = max(0, _wx.sizeHint().width()
-                                      - _fmx.horizontalAdvance(
-                                          _wx.textFromValue(_wx.maximum())))
-                        _soll = (_fmx.horizontalAdvance(
-                            _wx.textFromValue(_wx.value()) + "00") + _rahmen)
+                    # DIE ZAHL, DIE DRINSTEHT, NICHT DIE OBERGRENZE (Nutzer-
+                    # Messung 24.09.2026: 100'000'000 machte die Spalte
+                    # 194 px breit) - plus Reserve zum Tippen.
+                    # RAND GEMESSEN, NICHT AUS DEM SIZEHINT (emm1752): der
+                    # Stil von Windows 11 schlaegt je Feld 38 px fuer SEINE
+                    # Pfeile auf, die das Thema gar nicht zeichnet (109 statt
+                    # 71 px). Bei vier Feldern blieb vom Namen des
+                    # Endprodukts nur "E..." (Nutzer-Bild 27.12.2026).
+                    _op = _QO()
+                    _wx.initStyleOption(_op)
+                    _op.rect.setRect(0, 0, 200, 30)
+                    _rand = 200 - _stil1844(_wx).subControlRect(
+                        _QS.CC_SpinBox, _op, _QS.SC_SpinBoxEditField,
+                        _wx).width()
+                    _res = "00" if _wx is menge else "0"
+                    _soll = _rand + 8 + max(
+                        _wx.fontMetrics().horizontalAdvance(
+                            _wx.textFromValue(_n) + _res)
+                        for _n in (_wx.value(), 10))
                     _wx.setMaximumWidth(max(_brx, _soll))
 
             w["breiten"] = _breiten
@@ -4299,6 +4401,7 @@ class MultiBauplan:
             _skala = ((float(gesamt) / _kges) if (gesamt is not None and _kges > 0
                                                    and float(gesamt) > 0) else 1.0)
             summe, fehlt = 0.0, 0
+            _vje1777 = {}          # emm1777: Verkaufspreis je Ende
             _gje1370 = {}          # emm1370: Netto-Gewinn je Stueck, je Ende
             _mje1386 = {}          # emm1386: Marge je Ende (Prozent)
             for r, tid in enumerate(reihen):
@@ -4324,6 +4427,7 @@ class MultiBauplan:
                      - _fe_st)
                 summe += g * menge
                 _gje1370[int(tid)] = float(g)
+                _vje1777[int(tid)] = float(sell)
                 it = NumericItem(isk(g, suffix=False), g)
                 it.setForeground(QColor(theme.GREEN if g >= 0 else theme.RED))
                 it.setToolTip(_txt(
@@ -4353,6 +4457,7 @@ class MultiBauplan:
             # (emm1370) DIESELBE Zahl wie die Spalte - "Fill up freighter"
             # reiht die Enden danach. Enden ohne Verkaufspreis fehlen.
             self._bd_multi_gewinn_je = _gje1370
+            self._bd_multi_sell_je = _vje1777
             # (emm1386) dieselbe Marge wie die Spalte - "Fill up freighter"
             # laesst Enden unter der Mindest-Marge stehen.
             self._bd_multi_marge_je = _mje1386
@@ -4568,7 +4673,9 @@ class MultiBauplan:
             ein.get("namen") or {})
         if not isinstance(plan, dict) or "buy" not in plan:
             raise RuntimeError("no plan for these quantities")
-        kauf = {x: self._buy_surplus_qty(m) for x, m in (plan.get("buy") or {}).items()}
+        # (emm1603) dieselbe Menge wie die Frachtzeile des Fensters
+        kauf = {x: self._buy_surplus_qty(m)
+                for x, m in industry.kauf_zu_fahren(plan).items()}
         vols, _u1370 = self._item_volumes_with_esi_fix(kauf.keys())
         ti = industry.transport_estimate(
             kauf, vols,
@@ -5091,6 +5198,11 @@ class MultiBauplan:
         if not ziel or ziel.get("grund"):
             return False
         gesetzt = 0
+        # (emm1823) der Laderaum fuellt sich, sobald der Plan neu gerechnet
+        # ist - `_fracht_moment_zeigen`
+        self._bd_fracht_moment = (_zeit1372.monotonic(),
+                                  float(ziel.get("fuell_alt") or 0),
+                                  float(ziel.get("fuell_neu") or 0))
         for x, (_alt1370, neu) in ziel["geaendert"].items():
             feld = felder.get(x)
             if feld is None:
@@ -5109,6 +5221,19 @@ class MultiBauplan:
         # der Plan rechnet nach dem Setzen der Felder selbst noch einmal.
         QTimer.singleShot(2500, lambda: self._bd_frachter_nachpruefen(ziel))
         return True
+
+    def _fracht_moment_zeigen(self):
+        """Nach "Fill up freighter" einmal: der Laderaum ueber der Transport-
+        Karte fuellt sich (emm1823, nur Aussehen). -> das Bild oder None."""
+        import time as _zeit1823
+        von = getattr(self, "_bd_fracht_moment", None)
+        self._bd_fracht_moment = None
+        if von is None or _zeit1823.monotonic() - von[0] > 60:
+            return None
+        from . import zahlenspiel
+        return zahlenspiel.fracht_fuellen(
+            getattr(getattr(self, "_bd_seite", None), "fracht", None),
+            von[1], von[2])
 
     def _bd_frachter_nachpruefen(self, erg):
         """Braucht der neu gerechnete Plan MEHR Fahrten als die Vorschau

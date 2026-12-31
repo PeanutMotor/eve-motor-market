@@ -29,6 +29,63 @@ NACHSCHAU_S = 5.0
 HOECHSTENS_PROBEN = 6
 
 
+class Ruckler:
+    """Kleine Aussetzer der ersten zwei Minuten (emm1825). Die Wache unten
+    sieht erst Stillstand ab 1 s; Bewegungen ruckeln schon ab 50 ms. Nutzer
+    28.12.2026: "also ich fand den start jetzt gar nicht smooth" - gemessen
+    war nur die Testkopie. EINE Zeile im Schrittprotokoll sagt seitdem, wie
+    der Start bei ihm wirklich lief und wer gebremst hat."""
+    AB_S, PROBE_S, DAUER_S, ZEIGE = 0.05, 0.02, 120.0, 12
+
+    def __init__(self, log, kopf=""):
+        self._log, self._kopf = log, kopf
+        self._t0 = self._vor = time.monotonic()
+        self._proben = {}
+        self.liste = []                      # (wann, dauer, wer)
+        self.fertig = False
+        self._ui = threading.get_ident()
+        threading.Thread(target=self._lauf, daemon=True,
+                         name="hitch-meter").start()
+
+    def schlag(self):
+        """Vom schnellen Zeitgeber der Oberflaeche. False = Messung vorbei."""
+        if self.fertig:
+            return False
+        jetzt = time.monotonic()
+        d, self._vor = jetzt - self._vor, jetzt
+        proben, self._proben = self._proben, {}
+        if d > self.AB_S:
+            wer = max(proben, key=proben.get) if proben else "?"
+            self.liste.append((jetzt - d - self._t0, d, wer))
+        if jetzt - self._t0 >= self.DAUER_S:
+            self.fertig = True
+            self._log(self.zeile())
+            return False
+        return True
+
+    def zeile(self):
+        ls = self.liste
+        kurz = "; ".join(f"{a:.1f}s {d * 1000:.0f}ms {w}" for a, d, w in
+                         sorted(ls, key=lambda z: -z[1])[:self.ZEIGE])
+        return (f"start hitches: {self._kopf}{len(ls)} over 50 ms, "
+                f"{sum(d for _, d, _w in ls):.1f} s in total"
+                + (f" | {kurz}" if kurz else ""))
+
+    def _lauf(self):
+        while not self.fertig and time.monotonic() - self._t0 < \
+                self.DAUER_S + 30:
+            time.sleep(self.PROBE_S)
+            if time.monotonic() - self._vor < 0.03:
+                continue
+            f = sys._current_frames().get(self._ui)
+            while f is not None and "eve_trader" not in f.f_code.co_filename:
+                f = f.f_back
+            if f is not None:
+                wer = f"{f.f_code.co_name}:{f.f_lineno}"
+                p = self._proben
+                p[wer] = p.get(wer, 0) + 1
+
+
 class UiWache:
     def __init__(self, log, schwelle=SCHWELLE_S):
         self._log = log                    # fn(wo, text)

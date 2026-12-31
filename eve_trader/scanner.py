@@ -7,6 +7,8 @@ Two data passes:
      undervalued signal and the real volume filter.
 """
 import concurrent.futures as cf
+import datetime as dt
+import itertools
 import time
 
 import requests
@@ -39,6 +41,10 @@ _BORDERLINE_MARGIN_WINDOW = 15.0
 # Items, die älter als das hier sind, fallen ins Abruf-Budget zurück und
 # werden dort turnusmäßig aufgefrischt.
 _CACHE_ANALYZE_MAX_AGE_H = 168.0     # 7 Tage
+# (emm1727) so lange kein einziger Verkauf: der Markt schlaeft, der Treffer
+# faellt aus Daytrade, Swing und Regional. Dieselbe Grenze wie die rote
+# Ampel der Spalte "daily vol" (emm849).
+SCHLAF_TAGE = 7
 
 # emm592: IMMER aktiver Mindest-Tradability-Floor fuer Flip - unabhaengig
 # vom Preset oder einer eigenen Einstellung (auch wenn "Min. Tradability"
@@ -169,7 +175,8 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
             a = agg.setdefault(tid, {"type_id": tid, "sell_min": 0.0, "buy_max": 0.0,
                                      "sell_qty": 0, "buy_qty": 0,
                                      "sell_orders": 0, "buy_orders": 0,
-                                     "sell_best_qty": 0, "buy_best_qty": 0})
+                                     "sell_best_qty": 0, "buy_best_qty": 0,
+                                     "sell_leiter": []})
             if o["is_buy_order"]:
                 a["buy_orders"] += 1
                 a["buy_qty"] += o["volume_remain"]
@@ -183,6 +190,7 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
             else:
                 a["sell_orders"] += 1
                 a["sell_qty"] += o["volume_remain"]
+                a["sell_leiter"].append((o["price"], o["volume_remain"]))
                 if a["sell_min"] == 0 or o["price"] < a["sell_min"]:
                     a["sell_min"] = o["price"]
                     a["sell_best_qty"] = o["volume_remain"]
@@ -248,6 +256,8 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
     except Exception:
         pass      # ohne Reichweiten-Orders bleibt es beim Stand der Station
     rows = list(agg.values())
+    for _a1728 in rows:             # emm1728: was eine MENGE kostet
+        _a1728["sell_leiter"] = _mkt_fnd.leiter_text(_a1728["sell_leiter"])
     store.save_snapshot(rows, region, hub_id=hub_id)
     if hub_label:
         store.set_scan_label(hub_label)
@@ -255,6 +265,14 @@ def build_snapshot(progress=None, region: int = config.FORGE_REGION,
 
 
 # ---- history ---------------------------------------------------------------
+# (emm1672) Gescheiterte Abrufe von Items, die schon Zeilen haben:
+# {(type_id, region): Zeitpunkt}. Nur im Speicher - der Stempel in der
+# Datenbank sagt "bis hier reichen die Daten" (`store.Historie.bis`), und ein
+# Fehlschlag darf das nicht behaupten: aus alten Zeilen mit frischem Stempel
+# wurde sonst "seit Wochen nichts verkauft".
+_ABRUF_FEHLER = {}
+
+
 def history_cached(type_id: int, region: int = config.FORGE_REGION,
                    max_age_h: float = 24, allow_fetch=True) -> list:
     # ESI market history updates once a day, so a 24h cache avoids needless
@@ -262,6 +280,9 @@ def history_cached(type_id: int, region: int = config.FORGE_REGION,
     age = store.history_age_seconds(type_id, region)
     have = store.get_history(type_id, region)
     stale = age is None or age > max_age_h * 3600
+    if have and stale and (time.time() - _ABRUF_FEHLER.get(
+            (int(type_id), int(region)), 0.0) < 4 * 3600):
+        return have                       # eben gescheitert: 4 h Ruhe
     # If we have a timestamp but NO rows, that's either a genuinely untraded item
     # or (more often) a fetch that failed/was rate-limited. Retry those after just
     # 1h instead of 24h, so a bad run doesn't hide items for a whole day. Items
@@ -309,6 +330,9 @@ def history_cached(type_id: int, region: int = config.FORGE_REGION,
         return store.get_history(type_id, region)   # re-read the freshly saved rows
     # negative cache: don't hammer every run, but the 1h empty-retry above
     # means it heals quickly once ESI cooperates.
+    if have:                              # (emm1672) Stempel bleibt ehrlich
+        _ABRUF_FEHLER[(int(type_id), int(region))] = time.time()
+        return have
     try:
         store.touch_history(type_id, region)
     except Exception:
@@ -319,7 +343,13 @@ def history_cached(type_id: int, region: int = config.FORGE_REGION,
 def trend_stats(history: list, days: int) -> dict:
     """Normal price level (robust median) + trend direction over the window.
     Used for the buy-low/hold/sell-high (mean-reversion) strategy."""
-    rows = history[-days:] if days else history
+    # KALENDERTAGE wie `window_stats` (emm1625, vorher in emm848 bewusst
+    # ausgelassen, Nutzer 24.12.2026 "Ja, beheben"): die Historie kennt nur
+    # Tage MIT Handel. GEMESSEN: Capital Antimatter Reactor Unit - Zielpreis
+    # 1'517'500 aus Monate alten Preisen statt 1'088'536, angezeigter Gewinn
+    # +371'712 je Stueck statt -38'372.
+    from .market import fenster_nach_datum as _fnd1625
+    rows = _fnd1625(history, days)
     avgs = [r["average"] for r in rows if r["average"]]
     n = len(avgs)
     if n < 4:
@@ -344,6 +374,17 @@ def trend_stats(history: list, days: int) -> dict:
     return {"normal": median, "trend_pct": trend_pct, "trend": trend}
 
 
+def _tage_her(zeile):
+    """Kalendertage seit dem Tag dieser Historien-Zeile, None ohne lesbares
+    Datum (emm1625)."""
+    import datetime as _dt
+    try:
+        d = _dt.date.fromisoformat(str((zeile or {}).get("date") or "")[:10])
+    except ValueError:
+        return None
+    return (_dt.datetime.now(_dt.timezone.utc).date() - d).days
+
+
 def long_baseline(history: list) -> float:
     """Ausreißer-fester Langzeit-Normalpreis: Median der Tagesdurchschnitte
     über die GESAMTE verfügbare Historie (ESI liefert ~13 Monate). Ein 2-3-
@@ -358,8 +399,14 @@ def long_baseline(history: list) -> float:
     # nicht mehr an ihrem Vorjahres-Niveau gemessen - die 13-Monats-Version
     # kappte jeden Aufwärtstrend weg und leerte den Swing-Scan (Regression,
     # vom Nutzer gemeldet).
-    avgs = [r["average"] for r in history[-180:] if r.get("average")]
-    if len(avgs) < 90:
+    # (emm1625) 180 KALENDERTAGE. Ein duenn gehandeltes Item hat darin
+    # weniger als 90 Eintraege - damit der Schutz nicht wegfaellt, genuegen
+    # dann 30 Handelstage, wenn sie mindestens 120 Tage zurueckreichen.
+    from .market import fenster_nach_datum as _fnd1625
+    rows = [r for r in _fnd1625(history, 180) if r.get("average")]
+    avgs = [r["average"] for r in rows]
+    if len(avgs) < 90 and not (
+            len(avgs) >= 30 and (_tage_her(rows[0]) or 0) >= 120):
         return 0.0
     avgs = sorted(avgs)
     return avgs[len(avgs) // 2]
@@ -388,7 +435,8 @@ def year_low(history: list) -> float:
     ausdruecklich auf dieser Spalte aufbaut ("Click the 'vs 1Y low' column
     header to sort..."). 10 Tage sind immer noch kein Einzelwert, aber
     selten genug fuer die meisten real gehandelten Items."""
-    lows = [r["lowest"] for r in history[-365:] if r.get("lowest")]
+    from .market import fenster_nach_datum as _fnd1625    # emm1625
+    lows = [r["lowest"] for r in _fnd1625(history, 365) if r.get("lowest")]
     if len(lows) < 10:
         return 0.0
     return min(lows)
@@ -409,14 +457,23 @@ def months_at_bottom(history: list, low_365: float, band_pct: float = 15.0) -> f
         return 0.0
     band = low_365 * (1.0 + band_pct / 100.0)
     days = 0
+    erster = letzter = None
     for r in reversed(history):
         lo = r.get("lowest")
         if lo is None:
             continue
         if lo <= band:
             days += 1
+            letzter = letzter or r
+            erster = r
         else:
             break
+    # (emm1625) "seit X MONATEN" sind Kalendertage: ein Item, das nur jeden
+    # zehnten Tag gehandelt wird, klebte sonst nach acht Monaten erst
+    # "0,8 Monate" am Boden. Ohne Datum zaehlen wie bisher die Eintraege.
+    _a, _b = _tage_her(erster), _tage_her(letzter)
+    if _a is not None and _b is not None:
+        days = max(days, _a - _b + 1)
     return days / 30.0
 
 
@@ -440,7 +497,10 @@ def recovery_days_estimate(history: list, normal: float, current: float) -> floa
                 start = i
         else:
             if a >= normal:
-                durations.append(max(1, i - start))
+                # (emm1625) Dauer in KALENDERTAGEN, wo das Datum da ist
+                _a, _b = _tage_her(history[start]), _tage_her(r)
+                durations.append(max(1, (_a - _b) if (
+                    _a is not None and _b is not None) else i - start))
                 start = None
     # start != None am Ende = laufende Episode -> bewusst NICHT werten
     return (sum(durations) / len(durations)) if durations else 0.0
@@ -477,7 +537,8 @@ def price_spike_pct(history: list, days: int, recent_n: int = 3) -> float:
     Unterscheidet sich bewusst von max_over_norm: das misst das NIVEAU gegen
     den Median des ganzen Fensters (ein seit Wochen hoher Preis fällt dort
     nicht auf), das hier misst die frische BEWEGUNG."""
-    rows = [r for r in (history[-days:] if days else history) if r.get("average")]
+    from .market import fenster_nach_datum as _fnd1625    # emm1625
+    rows = [r for r in _fnd1625(history, days) if r.get("average")]
     if len(rows) < recent_n + 5:
         return 0.0                      # zu wenig Historie -> keine Aussage
     base = sorted(r["average"] for r in rows[:-recent_n])
@@ -607,6 +668,36 @@ def abruf_mischen(liquide, fresh, budget, alter):
     return aus + _rest[:budget - len(aus)]
 
 
+def _histories_fuer(ids, region, tage, mode):
+    """Die Historien fuer einen Lauf. DAYTRADE BRAUCHT NUR SEIN FENSTER
+    (emm1722): gelesen wurden 5,5 Millionen Tageszeilen, fast 9 Sekunden bei
+    jedem "Load deals", gerechnet wird mit den letzten `tage` Tagen. Das
+    Fenster beginnt fruehestens 2 x `tage` zurueck
+    (`market._historie_ende`). Hat ein Item darin keinen Umsatz, wird es ganz
+    gelesen - "zuletzt gehandelt vor ... Tagen" braucht den letzten Tag. Die
+    anderen Arten schauen aufs ganze Jahr und lesen weiter alles."""
+    if mode != "flip" or not tage:
+        return store.get_histories(ids, region)
+    ab = (dt.datetime.now(dt.timezone.utc).date()
+          - dt.timedelta(days=2 * int(tage) + 2)).isoformat()
+    aus = store.get_histories(ids, region, ab=ab)
+    rest = [t for t, h in aus.items()
+            if not any((r.get("volume") or 0) > 0 for r in h)]
+    if rest:
+        aus.update(store.get_histories(rest, region))
+    return aus
+
+
+class _Gelesen:
+    """Wie ein Future, aber hier und jetzt gerechnet (emm1722)."""
+
+    def __init__(self, fn, wert):
+        self._fn, self._wert = fn, wert
+
+    def result(self):
+        return self._fn(self._wert)
+
+
 def find_deals(snapshot, settings, days, mode, filters, progress=None,
                recipes=None, build_opts=None, region=config.FORGE_REGION,
                should_cancel=None, flip_rank="spanne", diag=None,
@@ -700,6 +791,21 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
     min_buy_ratio = filters.get("min_buy_ratio", 40) or 0
     max_competitors = filters.get("max_competitors", 0) or 0
     cap = filters.get("max_items", 400)
+    # KAUFPREIS FUER EINE BRAUCHBARE MENGE (emm1728, Nutzer 27.12.2026: "Ja,
+    # Swing zuerst"). Swing kauft aus den Sell-Orders und rechnete mit der
+    # EINEN billigsten. GEMESSEN mit echten alten Scans: "clearly worth it"
+    # brachte damit nach 30 Tagen +17,5 %, zum Tagespreis gekauft +3,1 %; am
+    # Markt vom 27.12. hing bei 13 von 26 solchen Zeilen der Preis an ein
+    # paar Stueck. (Tage, Anteil) wie "Suggested quantity" der Shopping list;
+    # fehlt es, bleibt es bei der billigsten Order.
+    kauf_menge = filters.get("kauf_menge")
+    if kauf_menge and mode in ("under", "drop", "underbuild"):
+        from .hubs import leiter_schnitt as _schnitt1728
+        if diag is not None and snapshot and not any(
+                s.get("sell_leiter") for s in snapshot):
+            diag["no_depth"] = 1        # Scan von vor emm1728
+    else:
+        kauf_menge = None
     # emm587: Tradability-Sperre gegen Margen-Artefakte. Nutzer-Fund: Items mit
     # 123 %/260 % Marge, aber trade_score nur 25-35 (fast nie gehandelt) -
     # keine echten Chancen, sondern Einzeltrades mit verzerrtem Tagespreis
@@ -906,7 +1012,7 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
     try:
         _ids_vorab = [x[0]["type_id"] for x in pre if x[0]["type_id"] in cached_ids]
         if _ids_vorab:
-            _hist_vorab = store.get_histories(_ids_vorab, region)
+            _hist_vorab = _histories_fuer(_ids_vorab, region, days, mode)
     except Exception:
         _hist_vorab = {}
 
@@ -938,9 +1044,16 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
 
     ex = cf.ThreadPoolExecutor(max_workers=12)
     try:
-        futures = [ex.submit(enrich, it) for it in pre]
+        # (emm1722) NUR ABRUFE BRAUCHEN FAEDEN. Fuer 10'479 schon gelesene
+        # Historien ist es reines Rechnen - zwoelf Faeden nahmen sich dabei
+        # gegenseitig und dem Fenster die Zeit weg.
+        futures = [ex.submit(enrich, it) for it in pre
+                   if it[0]["type_id"] not in _hist_vorab]
         done_n = 0
-        for fut in cf.as_completed(futures):
+        for fut in itertools.chain(
+                (_Gelesen(enrich, it) for it in pre
+                 if it[0]["type_id"] in _hist_vorab),
+                cf.as_completed(futures)):
             if should_cancel and should_cancel():
                 # user cancelled → stop immediately, don't wait for in-flight calls
                 try:
@@ -1057,6 +1170,10 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
             if min_trade_score and trade_score < min_trade_score:
                 _d("trade_score_low")
                 continue
+            if mode in ("flip", "under") and (
+                    _mkt_fnd.tage_seit_handel(hist) or 0) > SCHLAF_TAGE:
+                _d("asleep")                                    # emm1727
+                continue
             # emm592: IMMER aktive Mindest-Huerde fuer Flip, unabhaengig davon,
             # was der Nutzer bei "Min. Tradability" einstellt (auch 0 = aus).
             # Nutzer-Befund (Discord): Officer-Module (Meta 17) kommen als
@@ -1085,6 +1202,22 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
             if min_vola and volatility < min_vola:
                 _d("vola_low")
                 continue
+            # (emm1728) `kauf` = was EIN Stueck kostet, wenn man die
+            # vorgeschlagene Menge nimmt; `sell` bleibt die billigste Order.
+            kauf, kauf_n = sell, 0
+            if kauf_menge:
+                _lt1728 = _mkt_fnd.leiter_lesen(s.get("sell_leiter"))
+                if _lt1728:
+                    _p1728, kauf_n = _schnitt1728(
+                        _lt1728, max(1, _mkt_fnd.menge_aus_absatz(
+                            daily_vol, *kauf_menge)))
+                    kauf = max(sell, _p1728)
+
+            def _d_kauf(key, reicht):
+                """Zaehlt `key` - oder "nur wenige Stueck billig", wenn die
+                billigste Order allein die Huerde genommen haette."""
+                _d("thin_cheap" if kauf > sell and reicht(sell) else key)
+
             under_pct = ((avg - sell) / avg * 100) if avg else 0
             # estimate of how much trading happens at the SELL-order price vs the
             # buy side. ESI gives no buy/sell split, so we use the position of the
@@ -1249,6 +1382,12 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                     profit_real = eff_sell * (1 - tax - broker) - buy * (1 + broker)
                     roi_real = profit_real / buy * 100
                     spread_capped = True
+                    # (emm1727) Zur ueblichen Tagesspanne bleibt nichts: der
+                    # Gewinn haengt an EINER Order im Buch. GEMESSEN 12 von 48
+                    # Zeilen in "Bulk commodities".
+                    if profit_real <= 0:
+                        _d("no_real_profit")
+                        continue
                     if profit_unit > 0:
                         score *= max(0.10, max(0.0, profit_real) / profit_unit)
                 # ---- D3 ZYKLUSDAUER: wie lange steht dein Kapital je Flip in
@@ -1288,9 +1427,10 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 spike_distorted = bool(long_norm > 0 and normal > long_norm * 1.25)
                 if long_norm > 0:
                     normal = min(normal, long_norm * 1.10)
-                under_pct = ((normal - sell) / normal * 100) if normal else 0
+                under_pct = ((normal - kauf) / normal * 100) if normal else 0
                 if under_pct < min_margin:
-                    _d("below_min_margin")
+                    _d_kauf("below_min_margin", lambda p: normal and (
+                        (normal - p) / normal * 100) >= min_margin)
                     continue
                 if max_under and under_pct > max_under:
                     _d("under_too_deep")
@@ -1317,19 +1457,22 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 dump_risk = bool(_vmed > 0 and _recent_v
                                  and (sum(_recent_v) / len(_recent_v)) >= 2.5 * _vmed)
                 target_sell = normal
-                exp_profit = normal * (1 - tax - broker) - sell  # buy at sell, sell at normal
-                exp_pct = (exp_profit / sell * 100) if sell else 0
+                exp_profit = normal * (1 - tax - broker) - kauf  # buy at sell, sell at normal
+                exp_pct = (exp_profit / kauf * 100) if kauf else 0
                 if exp_profit <= 0:
-                    _d("exp_nonpositive")
+                    _d_kauf("exp_nonpositive",
+                            lambda p: normal * (1 - tax - broker) > p)
                     continue
                 if min_expected and exp_pct < min_expected:
-                    _d("exp_pct_low")
+                    _d_kauf("exp_pct_low", lambda p: (
+                        normal * (1 - tax - broker) / p - 1) * 100
+                        >= min_expected)
                     continue
                 # ---- S1 ERHOLUNGSDAUER: wie lange dauerte die Rückkehr nach
                 # vergleichbaren Dips historisch? Erwarteter ISK/Tag =
                 # Gewinn / Dauer - ein flacher 5-Tage-Dip schlägt damit den
                 # tiefen 60-Tage-Dip, statt umgekehrt.
-                recovery_days = recovery_days_estimate(hist, normal, sell)
+                recovery_days = recovery_days_estimate(hist, normal, kauf)
                 exp_day = (exp_profit / recovery_days) if recovery_days > 0 else 0.0
                 score = exp_pct
                 recovery = recovery_factor(trend, trend_pct)   # Erholung gewichten
@@ -1352,7 +1495,7 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 # None) aendern den Score schlicht nicht.
                 low_365 = year_low(hist)
                 if low_365 > 0 and sell > 0:
-                    vs_low_pct = (sell - low_365) / low_365 * 100.0
+                    vs_low_pct = (kauf - low_365) / low_365 * 100.0
                     _nearness = max(0.0, min(1.0, 1.0 - vs_low_pct / 50.0))
                     score *= 0.85 + 0.15 * _nearness
                     # ---- S5 FALLENDES MESSER (emm609, Nutzer: "seit X
@@ -1387,20 +1530,24 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 if not build_c or build_c <= 0:
                     _d("no_build_cost")
                     continue
-                under_vs_build = ((build_c - sell) / build_c * 100.0) if build_c else 0
+                under_vs_build = ((build_c - kauf) / build_c * 100.0) if build_c else 0
                 under_pct = under_vs_build         # reuse for display
                 if under_vs_build < min_margin:
-                    _d("below_min_margin")
+                    _d_kauf("below_min_margin", lambda p: (
+                        (build_c - p) / build_c * 100.0) >= min_margin)
                     continue                       # nicht nennenswert unterm Boden
                 normal = build_c
                 target_sell = build_c              # reversion target = efficiency floor
-                exp_profit = build_c * (1 - tax - broker) - sell
-                exp_pct = (exp_profit / sell * 100.0) if sell else 0
+                exp_profit = build_c * (1 - tax - broker) - kauf
+                exp_pct = (exp_profit / kauf * 100.0) if kauf else 0
                 if exp_profit <= 0:
-                    _d("exp_nonpositive")
+                    _d_kauf("exp_nonpositive",
+                            lambda p: build_c * (1 - tax - broker) > p)
                     continue
                 if min_expected and exp_pct < min_expected:
-                    _d("exp_pct_low")
+                    _d_kauf("exp_pct_low", lambda p: (
+                        build_c * (1 - tax - broker) / p - 1) * 100
+                        >= min_expected)
                     continue
                 # a rising trend confirms the recovery; falling means still sinking
                 ts = trend_stats(hist, days)
@@ -1471,7 +1618,8 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 else:
                     profit_day = build_profit * daily_vol
             else:  # drop = sudden crash vs recent baseline + volume spike
-                rows = hist[-days:] if days else hist
+                from .market import fenster_nach_datum as _fnd1625
+                rows = _fnd1625(hist, days)              # emm1625
                 if len(rows) < 6:
                     continue
                 base = [r["average"] for r in rows[:-3] if r["average"]]
@@ -1481,12 +1629,12 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 vol_base = (sum(vb) / len(vb)) if vb else 0
                 vol_recent = (sum(vr) / len(vr)) if vr else 0
                 spike = (vol_recent / vol_base) if vol_base else 1.0
-                drop = ((base_avg - sell) / base_avg * 100) if base_avg else 0
+                drop = ((base_avg - kauf) / base_avg * 100) if base_avg else 0
                 under_pct = drop
                 # erwarteter Gewinn bei Erholung zur Vor-Crash-Basis (wie under-Modus)
                 target_sell = base_avg
-                exp_profit = base_avg * (1 - tax - broker) - sell
-                exp_pct = (exp_profit / sell * 100.0) if sell else 0
+                exp_profit = base_avg * (1 - tax - broker) - kauf
+                exp_pct = (exp_profit / kauf * 100.0) if kauf else 0
                 if drop < min_margin:
                     continue
                 score = drop
@@ -1525,6 +1673,10 @@ def find_deals(snapshot, settings, days, mode, filters, progress=None,
                 "type_id": s["type_id"],
                 "buy_max": buy,
                 "sell_min": sell,
+                # (emm1728) Kaufpreis und Stueck, mit denen gerechnet wurde;
+                # 0 Stueck = nur die billigste Order bekannt
+                "kauf_preis": kauf,
+                "kauf_menge": kauf_n,
                 "avg": avg,
                 "under_pct": under_pct,
                 "sell_fill": sell_fill,
@@ -1857,7 +2009,7 @@ def scan_capital_contract_prices(region_id, capital_type_ids, should_cancel=None
 
 
 def firesale_bewertung(ct, items, preis_fn, schiff_fn=None, rig_fn=None,
-                       rigs_abziehen=False):
+                       rigs_abziehen=False, gebuehr=0.0):
     """Bewertet EINEN oeffentlichen Item-Exchange-Contract gegen den Markt
     (emm413, Discord Str1k3r2k4: "verfuegbare Contracts ... mit den
     aktuellen Marktpreisen vergleichen"). Rein und testbar.
@@ -1895,6 +2047,10 @@ def firesale_bewertung(ct, items, preis_fn, schiff_fn=None, rig_fn=None,
         gefittet gelten darum hoechstens 3 x (Schiffs-Stueckzahl)
         einzelne Rig-Positionen - und zwar die TEUERSTEN zuerst
         (konservativ: der groesste Wertverlust wird angenommen).
+
+    `gebuehr` (emm1598) = was der Weiterverkauf kostet, als Anteil (Sales
+    Tax, bei Verkauf per Sell-Order dazu die Broker Fee): sie geht vom
+    GEWINN ab. `rabatt_pct` bleibt der Abstand zum Marktwert.
 
     Rueckgabe: {preis, wert, gewinn, rabatt_pct, enthalten:[(tid, qty)],
     bpc_n, unbekannt:[tid], verlangt, volumen, contract_id, date_issued,
@@ -1946,8 +2102,9 @@ def firesale_bewertung(ct, items, preis_fn, schiff_fn=None, rig_fn=None,
         rig_n = len(_kand)
         if rigs_abziehen:
             wert -= rig_wert
-    gewinn = None if verlangt else (wert - preis)
-    rabatt = ((gewinn / wert * 100.0)
+    gewinn = None if verlangt else (
+        wert * (1.0 - float(gebuehr or 0.0)) - preis)
+    rabatt = (((wert - preis) / wert * 100.0)
               if (gewinn is not None and wert > 0) else None)
     return {"preis": preis, "wert": wert, "gewinn": gewinn,
             "rabatt_pct": rabatt, "enthalten": enthalten, "bpc_n": bpc_n,
@@ -2057,3 +2214,24 @@ def firesale_orte(ort_ids, start_system, ort_fn, system_fn, route_fn,
                   "sec": inf.get("security"),
                   "spruenge": spr.get(s) if s else None}
     return out
+
+
+def flip_am_tag(d):
+    """Was ein Daytrade-Treffer am Tag wirklich hergibt (emm1688, Nutzer
+    26.12.2026 zu "Best deals per day": "die rechnung muss korrekt sein").
+
+    `capture_day` teilt Gewinn x Tagesvolumen durch die Konkurrenz. GEMESSEN
+    an seinem Markt-Scan war das zu hoch: Silicon 8,5 Mio am Tag, obwohl mit
+    der ueblichen Tagesspanne kein Gewinn bleibt. Zwei Korrekturen:
+    * der Gewinn je Stueck gilt zur ueblichen Tagesspanne (`profit_real`),
+      nicht zu der, die gerade zufaellig im Orderbuch steht;
+    * jedes Stueck geht ZWEIMAL ueber den Markt (jemand verkauft an deine
+      Buy-Order, jemand kauft aus deiner Sell-Order) - also zaehlt hoechstens
+      die Haelfte des Tagesvolumens. Rein."""
+    voll = float(d.get("capture_day") or 0.0)
+    je = float(d.get("profit_unit") or 0.0)
+    if voll <= 0 or je <= 0:
+        return 0.0
+    echt = d.get("profit_real")
+    echt = je if echt is None else min(je, float(echt))
+    return voll / 2.0 * max(0.0, echt) / je

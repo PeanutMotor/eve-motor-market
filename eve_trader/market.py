@@ -4,7 +4,49 @@ Preise kommen AUSSCHLIESSLICH aus dem ESI-Markt-Snapshot (store.get_snapshot)
 - die frühere Fuzzwork-Aggregator-Abfrage (Drittanbieter, verstieß gegen die
 Grundregel "nur ESI/SDE" und war die einzige zweite Preisquelle im Tool) wurde
 entfernt."""
+import datetime
+import functools
 from dataclasses import dataclass
+
+
+def _tx_folge(x):
+    """Reihenfolge der Buchungen fuer FIFO: Datum, Kaeufe vor Verkaeufen der
+    Sekunde - und (emm1631) innerhalb einer Sekunde nach der Buchungsnummer.
+    Die Datenbank liefert die neueste zuerst; ein Kauf ueber mehrere Orders
+    lief dadurch rueckwaerts, das teuerste Los wurde zuerst verkauft."""
+    try:
+        nr = int(x.get("transaction_id") or 0)
+    except (TypeError, ValueError):
+        nr = 0
+    return (x["date"], 0 if x["is_buy"] else 1, nr)
+
+
+def _nach_folge_teile(transactions):
+    """`sorted(transactions, key=_tx_folge)`, in Teilen (emm1830): 40'000
+    Zeilen am Stueck hielten das Fenster 0,1 s an. Reihenfolge gleich, auch
+    bei Gleichstand (die Stelle zaehlt mit)."""
+    zeilen = list(transactions)
+    folge = []
+    for i, x in enumerate(zeilen):
+        if not i % 1000:
+            yield
+        folge.append((_tx_folge(x), i))
+    folge.sort()
+    return [zeilen[i] for _k, i in folge]
+
+
+def _historie_ende(history, tage):
+    """Bis zu welchem Tag reicht diese Historie? Der Tag ihres letzten Abrufs
+    (`store.Historie.bis`), solange der hoechstens `tage` zurueckliegt - sonst
+    heute (wie `store._fenster_je_item`, emm1633): ein halbes Jahr alter
+    Handel ist keine Auskunft."""
+    import datetime as _dt
+    heute = _dt.datetime.now(_dt.timezone.utc).date()
+    try:
+        bis = _dt.date.fromisoformat(getattr(history, "bis", None) or "")
+    except ValueError:
+        return heute
+    return bis if 0 <= (heute - bis).days <= int(tage) else heute
 
 
 def fenster_nach_datum(history, tage):
@@ -31,9 +73,14 @@ def fenster_nach_datum(history, tage):
     if not any(r.get("date") for r in hist):
         return hist[-int(tage):]
     import datetime as _dt
-    cut = (_dt.datetime.now(_dt.timezone.utc).date()
+    cut = (_historie_ende(history, tage)
            - _dt.timedelta(days=int(tage))).isoformat()
-    return [r for r in hist if str(r.get("date") or "")[:10] >= cut]
+    try:
+        # (emm1625) ohne str()/[:10] je Eintrag - der Swing-Scan ruft das
+        # mehrmals je Item auf (16'000 Items x 400 Tage)
+        return [r for r in hist if (r.get("date") or "") >= cut]
+    except TypeError:                    # Datum kein Text
+        return [r for r in hist if str(r.get("date") or "")[:10] >= cut]
 
 
 def tage_seit_handel(history):
@@ -58,8 +105,10 @@ def tage_seit_handel(history):
     if letzte is None:
         return None
     try:
-        heute = _dt.datetime.now(_dt.timezone.utc).date()
-        return max(0, (heute - _dt.date.fromisoformat(letzte)).days)
+        # (emm1671) gegen den Tag des ABRUFS: eine alte Historie ist nicht
+        # "eingeschlafen", sie ist nur alt.
+        return max(0, (_historie_ende(history, 30)
+                       - _dt.date.fromisoformat(letzte)).days)
     except (ValueError, TypeError):
         return None
 
@@ -77,6 +126,9 @@ class Holding:
     margin_pct: float = 0.0
     profit_total: float = 0.0
     flag: bool = False
+    eigen_preis: bool = False   # emm1670: `avg_buy` hat der Nutzer eingetragen
+    kauf_ort: int = 0           # emm1671: ALLE Stueck der Zeile hier gekauft
+    jahr_preis: bool = False    # emm1674: `avg_buy` ist nur der Jahresschnitt
 
 
 def aggregate_holdings(transactions, paar=None, lose_orte=None) -> dict:
@@ -101,14 +153,18 @@ def aggregate_holdings(transactions, paar=None, lose_orte=None) -> dict:
     paar = {int(c) for c in (paar or []) if str(c).lstrip("-").isdigit()}
     lots = defaultdict(deque)  # (character_id, type_id) -> deque[[qty, price, date]]
     # buys before sells on the same day so FIFO consumes correctly
-    ordered = sorted(transactions, key=lambda x: (x["date"], 0 if x["is_buy"] else 1))
+    ordered = sorted(transactions, key=_tx_folge)
     for t in ordered:
         _cid = t.get("character_id")
         key = (("paar" if (_cid is not None and int(_cid) in paar) else _cid),
                t["type_id"])
         if t["is_buy"]:
-            lots[key].append([t["quantity"], t["unit_price"], t["date"],
-                              t.get("location_id")])
+            # (emm1542) die Broker Fee der eigenen Kauf-Order gehoert zum
+            # Einkauf - `buy_fee` setzt `kaeufe_mit_gebuehr`; ohne den
+            # Schluessel ist die Rechnung Zahl fuer Zahl die alte.
+            lots[key].append([t["quantity"],
+                              t["unit_price"] + (t.get("buy_fee") or 0.0),
+                              t["date"], t.get("location_id")])
         else:
             qty = t["quantity"]
             dq = lots[key]
@@ -151,8 +207,82 @@ def aggregate_holdings(transactions, paar=None, lose_orte=None) -> dict:
 ABGLEICH_TAGE = 30
 
 
-def order_kauf_abgleich(orders, transactions, tage=ABGLEICH_TAGE,
-                        issued_alt=None):
+def _gefuellte_kauf_orders(kauf_orders) -> dict:
+    """{(Charakter, Item, Stueck): [`issued` als Zeit]} der ganz gefuellten
+    eigenen Kauf-Orders - EINMAL gebaut (emm1668: vorher ging jede Sell-Order
+    die ganze Liste durch, gemessen 0,9 von 5 Sekunden je Neurechnen). Rein."""
+    aus = {}
+    for o in kauf_orders or ():
+        try:
+            if int(o["volume_remain"]) != 0:
+                continue
+            k = (int(o["character_id"]), int(o["type_id"]),
+                 int(o["volume_total"]))
+            aus.setdefault(k, []).append(float(_iso_epoche(o.get("issued"))))
+        except (KeyError, TypeError, ValueError):
+            continue                    # unvollstaendig = kein Beleg
+    return aus
+
+
+def _kauf_order_paket(cid, tid, menge, ab, bis, pakete, gefuellt):
+    """(Schluessel, Paket) fuer EINE eigene, ganz gefuellte Kauf-Order ueber
+    genau `menge` Stueck, die sich an mehreren Tagen gefuellt hat - oder None
+    (emm1667). `pakete` = [(Schluessel, Tagespaket)] dieses Items. Es muss
+    genau EINE Folge aufeinanderfolgender Kauftage geben, die zusammen
+    `menge` ergibt und im Zeitraum `ab`..`bis` endet; der letzte Kauf liegt
+    nicht vor der letzten Aenderung der Kauf-Order. `gefuellt` =
+    `_gefuellte_kauf_orders(...)`. Rein."""
+    letzte = gefuellt.get((cid, tid, menge)) or ()
+    if not letzte:
+        return None
+    tage = sorted(((k, b) for k, b in pakete if k[1] == cid),
+                  key=lambda kb: kb[0][2])
+    treffer = []
+    for i in range(len(tage)):
+        summe = 0
+        for j in range(i, len(tage)):
+            summe += tage[j][1]["menge"]
+            if summe >= menge:
+                break
+        if (summe == menge and j > i
+                and ab <= tage[j][1]["zuletzt"] <= bis
+                and any(s <= tage[j][1]["zuletzt"] for s in letzte)):
+            treffer.append(tage[i:j + 1])
+    if len(treffer) != 1:
+        return None
+    folge = treffer[0]
+    orte = {}
+    for _k, b in folge:
+        for o, q in b["orte"].items():
+            orte[o] = orte.get(o, 0) + q
+    return ((tid, cid, folge[-1][0][2], len(folge)),
+            {"menge": menge, "wert": sum(b["wert"] for _k, b in folge),
+             "orte": orte, "zuletzt": folge[-1][1]["zuletzt"],
+             "tage": [k[2] for k, _b in folge]})
+
+
+def ganz(teile):
+    """Eine `..._teile`-Rechnung in einem Zug -> ihr Ergebnis (emm1822)."""
+    while True:
+        try:
+            next(teile)
+        except StopIteration as _ende:
+            return _ende.value
+
+
+def _in_einem_zug(teile_fn):
+    """Aus `x_teile` (haelt unterwegs an, damit das Fenster weiterlaeuft)
+    die gewoehnliche Funktion machen - EINE Rechnung, zwei Gangarten."""
+    import functools
+
+    @functools.wraps(teile_fn)
+    def _zug(*a, **k):
+        return ganz(teile_fn(*a, **k))
+    return _zug
+
+
+def order_kauf_abgleich_teile(orders, transactions, tage=ABGLEICH_TAGE,
+                        issued_alt=None, eigene=False, kauf_orders=()):
     """{order_id: {"preis", "ort", "kaeufer", "menge", "tag"}} - welche
     eigene SELL-ORDER stammt aus welchem KAUF eines ANDEREN eigenen
     Charakters (emm1325).
@@ -183,12 +313,27 @@ def order_kauf_abgleich(orders, transactions, tage=ABGLEICH_TAGE,
     NICHT selbst gekauft hat. Gemessen: Sacrilege, am 14.11. in 4-HWWF fuer
     197,8 Mio gekauft und am selben Tag dort eingestellt, rechnete mit
     Fredys Kauf von 174,5 Mio, nur weil dessen Menge (1) auch passte. Ein
-    paar eigene Stueck (Fredy: 2 von 50) heben die Zuordnung nicht auf."""
+    paar eigene Stueck (Fredy: 2 von 50) heben die Zuordnung nicht auf.
+
+
+    `eigene` (emm1667, Nutzer 26.12.2026: "Ja, einbauen"): erklaert der
+    EIGENE Kauf die Order UND passt ein eigenes Paket GENAU zur Menge, gilt
+    dessen Preis statt des Schnitts. GEMESSEN: Lezaar kauft 10 Dual 150mm
+    Railgun II zu 560'390 und stellt 10 ein; der Schnitt mit alten Kaeufen
+    zeigte 1'092'317. Eigene Pakete stehen nur den Orders DIESES Charakters
+    offen; passen mehrere, entscheidet derselbe Ausschluss wie unten, sonst
+    bleibt es beim Schnitt. EINE KAUF-ORDER FUELLT SICH AUCH UEBER TAGE (die
+    zehn Railguns: 5 + 4 + 1): `kauf_orders` (`store.kauf_orders_seit`)
+    belegt, dass mehrere Tage EIN Kauf sind (`_kauf_order_paket`). Nur
+    zusammenzaehlen, was zufaellig aufgeht, reicht NICHT: Lezflow kaufte
+    zweimal 100 Rapid Deployment Charge und stellte 200 und 300 ein."""
     from collections import defaultdict
     pakete = defaultdict(lambda: {"menge": 0, "wert": 0.0, "orte": {},
                                   "zuletzt": 0.0})
     kaeufe = defaultdict(list)          # (type_id, Charakter) -> [(Zeit, Stueck)]
-    for t in transactions or ():
+    for _i1822, t in enumerate(transactions or ()):
+        if not _i1822 % 500:
+            yield
         if not t.get("is_buy") or t.get("character_id") is None:
             continue
         _e = _iso_epoche(t.get("date"))
@@ -215,7 +360,12 @@ def order_kauf_abgleich(orders, transactions, tage=ABGLEICH_TAGE,
     vorlaeufig, je_paket = {}, defaultdict(list)
     kandidaten1336 = {}             # {order_id: {Paket-Schluessel: Paket}}
     blockiert1345 = set()           # Pakete, die niemand bekommen darf
-    for o in orders or ():
+    eigen1667 = {}                  # wie kandidaten1336, eigene Pakete
+    eigen_block1667 = set()
+    _gef1668 = _gefuellte_kauf_orders(kauf_orders) if eigene else {}
+    for _i1822, o in enumerate(orders or ()):
+        if not _i1822 % 50:
+            yield
         if o.get("is_buy_order") or o.get("order_id") is None:
             continue
         # (emm1345, Befund der unabhaengigen Gegenpruefung) EINE
@@ -272,6 +422,17 @@ def order_kauf_abgleich(orders, transactions, tage=ABGLEICH_TAGE,
                 if (_k1334[1] == _c and _b1334["menge"] == _v
                         and _ab <= _b1334["zuletzt"] <= float(_t)):
                     je_paket[_k1334].append(o["order_id"])
+                    eigen1667.setdefault(o["order_id"], {})[_k1334] = _b1334
+                    if _blockt1345:
+                        eigen_block1667.add(_k1334)
+            if eigene and o["order_id"] not in eigen1667:
+                _mt1667 = _kauf_order_paket(
+                    _c, _tid, _v, _ab, float(_t), je_tid.get(_tid, ()),
+                    _gef1668)
+                if _mt1667:
+                    eigen1667[o["order_id"]] = {_mt1667[0]: _mt1667[1]}
+                    if _blockt1345:
+                        eigen_block1667.add(_mt1667[0])
             continue
         _kand = [(_k, b) for _k, b in je_tid.get(_tid, ())
                  if _k[1] != _c and b["menge"] == _v
@@ -290,36 +451,56 @@ def order_kauf_abgleich(orders, transactions, tage=ABGLEICH_TAGE,
     # (wie bisher), und es bleibt fuer Dritte ein offener Kandidat.
     # `je_paket` traegt die Pakete, die ihr Kaeufer selbst eingestellt hat
     # (emm1334) - sie sind von Anfang an vergeben.
-    _vergeben1336 = set(je_paket)
     # (emm1345) wer ein Paket mit einer Order unbekannten Ausgangs teilt,
     # bekommt keine Zuordnung - das Paket kann vergeben sein oder nicht.
-    _raus1336 = {_oid for _oid, _kd in kandidaten1336.items()
-                 if any(_k in blockiert1345 for _k in _kd)}
-    while True:
-        _einzel1336 = defaultdict(list)
-        for _oid, _kd in kandidaten1336.items():
-            if _oid in vorlaeufig or _oid in _raus1336:
-                continue
-            _frei1336 = [_k for _k in _kd if _k not in _vergeben1336]
-            if len(_frei1336) == 1:
-                _einzel1336[_frei1336[0]].append(_oid)
-        _neu1336 = False
-        for _k, _oids in _einzel1336.items():
-            if len(_oids) == 1:
-                vorlaeufig[_oids[0]] = (_k, kandidaten1336[_oids[0]][_k])
-                _vergeben1336.add(_k)
-                _neu1336 = True
-            else:
-                _raus1336.update(_oids)     # ein Paket, mehrere Orders
-        if not _neu1336:
-            break
+    def _verteilen(kandidaten, vergeben, blockiert):
+        _raus1336 = {_oid for _oid, _kd in kandidaten.items()
+                     if any(_k in blockiert for _k in _kd)}
+        while True:
+            _einzel1336 = defaultdict(list)
+            for _oid, _kd in kandidaten.items():
+                if _oid in vorlaeufig or _oid in _raus1336:
+                    continue
+                _frei1336 = [_k for _k in _kd if _k not in vergeben]
+                if len(_frei1336) == 1:
+                    _einzel1336[_frei1336[0]].append(_oid)
+            _neu1336 = False
+            for _k, _oids in _einzel1336.items():
+                if len(_oids) == 1:
+                    vorlaeufig[_oids[0]] = (_k, kandidaten[_oids[0]][_k])
+                    vergeben.add(_k)
+                    _neu1336 = True
+                else:
+                    _raus1336.update(_oids)     # ein Paket, mehrere Orders
+            if not _neu1336:
+                break
+
+    _verteilen(kandidaten1336, set(je_paket), blockiert1345)
+    if eigene:                                                  # emm1667
+        _verteilen(eigen1667, set(), eigen_block1667)
+        # ein Kauftag gehoert nur EINER Order: wer sich Tage mit einer
+        # anderen Zuordnung teilt, faellt zurueck auf den Schnitt
+        _tag1667 = defaultdict(list)
+        for _oid, (_k, b) in vorlaeufig.items():
+            for _d in b.get("tage") or (_k[2],):
+                _tag1667[(_k[0], _k[1], _d)].append(_oid)
+        for _oids in _tag1667.values():
+            if len(_oids) > 1:
+                for _oid in _oids:
+                    if (vorlaeufig.get(_oid) or (0, {}))[1].get("tage"):
+                        vorlaeufig.pop(_oid)
     aus = {}
     for _oid, (_k, b) in vorlaeufig.items():
         aus[_oid] = {"preis": b["wert"] / b["menge"],
                      "ort": max(b["orte"].items(),
                                 key=lambda kv: (kv[1], -kv[0]))[0],
                      "kaeufer": _k[1], "menge": b["menge"], "tag": _k[2]}
+        if b.get("tage"):
+            aus[_oid]["tage"] = list(b["tage"])
     return aus
+
+
+order_kauf_abgleich = _in_einem_zug(order_kauf_abgleich_teile)
 
 
 def order_bezugsdaten(orders, *quellen) -> dict:
@@ -354,6 +535,551 @@ def order_bezugsdaten(orders, *quellen) -> dict:
             if _oid in aus:                 # nur Orders, um die es geht
                 _nimm(_oid, _iso)
     return {_oid: _v[1] for _oid, _v in aus.items()}
+
+
+# ---------------------------------------------------------------------------
+# KAUFGEBUEHR DER EIGENEN KAUF-ORDER IM EINKAUFSPREIS (emm1542)
+#
+# NUTZER 23.12.2026: "kaufgebuehr muss drin sein, sonst haben wir falsche
+# Zahlen" - auf den Befund, dass der Einkaufspreis (Portfolio, Sell list,
+# Order update) der reine Preis der Wallet-Transaktion war.
+#
+# GEMESSEN an seinen Daten (23.10.-22.12.2026, nur lesend):
+# * Von 207 Mrd ISK Kaeufen liefen nur 12,1 Mrd (5,8 %) ueber ECHTE
+#   Kauf-Orders (146 Orders). Der Rest sind SOFORTKAEUFE: sie stehen in der
+#   Order-Historie mit `duration` 0 (1'849 Stueck) und kosten KEINE Broker
+#   Fee - an den Tagen mit nur solchen Kaeufen gibt es im Wallet keine einzige
+#   Buchung `brokers_fee`.
+# * Bei 142 von 143 echten Kauf-Orders steht in der Sekunde von `issued`
+#   eine Buchung - `issued` ist aber die LETZTE Aenderung: Median 0,207 %
+#   des Orderwerts (Gebuehr der Aenderung), 1,026 % nur bei unveraenderten
+#   Orders (Gebuehr des Aufgebens, genau sein Broker-Satz).
+# * 194 Kaeufe lagen VOR der letzten Preisaenderung ihrer Order (anderer
+#   Preis, kein Sofortkauf in derselben Sekunde) - auch sie liefen ueber
+#   die Order.
+KAUF_SOFORT_SEK = 3.0       # Sofortkauf: Order (duration 0) und Kauf zugleich
+KAUF_ORDER_TAGE = 90        # so lange kann eine Kauf-Order hoechstens laufen
+# Ein Kauf VOR der letzten Aenderung gilt nur, wenn sein Preis zwischen dem
+# halben und dem doppelten Preis der Order liegt (gemessen: ein Kauf zu
+# 1 ISK wurde sonst einer Order ueber 200'300 ISK zugeschlagen - 2'057 ISK
+# Gebuehr auf 1 ISK Kaufpreis). Preise einer Kauf-Order wandern in kleinen
+# Schritten, nicht um Groessenordnungen.
+KAUF_PREIS_SPANNE = 2.0
+
+
+def buchungen_mit_scc(rows) -> list:
+    """Wallet-Buchungen `brokers_fee`, bei denen der SCC-Zuschlag derselben
+    Sekunde schon DAZUGEZAEHLT ist (emm1553): [{"character_id", "date",
+    "amount"}]. An einer Spielerstruktur bucht EVE eine Order zweimal -
+    "Brokers Fee" (Anteil des Besitzers) und "SCC surcharge" (0,5 %). Wer
+    die Buchung gegen die GANZE erwartete Gebuehr haelt (`aenderung_aus_
+    wallet`, Kaufgebuehr), braucht beide zusammen. `rows` tragen `ref_type`
+    (`store.gebuehr_buchungen_seit`). Steht in der Sekunde mehr als EINE
+    Broker-Buchung, bleibt der Zuschlag draussen (nicht zuordenbar - die
+    Regel "genau eine Buchung" verwirft den Fall danach ohnehin). Rein."""
+    from collections import defaultdict
+    scc, anzahl = defaultdict(float), defaultdict(int)
+    for r in rows or ():
+        try:
+            k = (int(r["character_id"]), str(r.get("date")))
+            if r.get("ref_type") == "scc_surcharge":
+                scc[k] += abs(float(r.get("amount") or 0.0))
+            else:
+                anzahl[k] += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    aus = []
+    for r in rows or ():
+        if r.get("ref_type") == "scc_surcharge":
+            continue
+        try:
+            k = (int(r["character_id"]), str(r.get("date")))
+            betrag = abs(float(r.get("amount") or 0.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if anzahl[k] == 1:
+            betrag += scc.get(k, 0.0)
+        aus.append({"character_id": k[0], "date": r.get("date"),
+                    "amount": -betrag})
+    return aus
+
+
+# Die Gebuehr fuers AENDERN ist immer deutlich kleiner als die fuers
+# Aufgeben (gemessen: 20 % auf Level V, ohne den Skill 50 %; dazu der volle
+# Satz nur auf eine ERHOEHUNG des Orderwerts). Eine Buchung ueber diesem
+# Anteil der Aufgabe-Gebuehr ist keine einfache Aenderung dieser Order.
+AENDERUNG_HOECHSTENS = 0.6
+
+
+def scc_unbekannt(o, scc_ab) -> bool:
+    """Fehlt bei dieser Order womoeglich der SCC-Zuschlag im Wallet?
+    (emm1582, rein) - GEFUNDEN in der Goldfisch-Pruefung 24.12.2026: Eve MoMa
+    speichert `scc_surcharge` erst seit dem 23.11.2026, `brokers_fee` laenger.
+    Bei einer aelteren Order an einer Spielerstruktur steht deshalb nur ein
+    TEIL der Aufgabe-Gebuehr da - und der sah aus wie die kleine Gebuehr
+    einer Aenderung. Dann faellt kein Urteil.
+
+    `scc_ab` = {character_id: erstes gespeichertes Datum}
+    (`store.scc_ab_je_char`); None = nicht pruefen."""
+    if scc_ab is None:
+        return False
+    try:
+        if int(o.get("location_id") or 0) < 1_000_000_000_000:
+            return False                    # NPC-Station: kein Zuschlag
+        ab = _iso_epoche(scc_ab.get(int(o["character_id"])))
+        auf = _iso_epoche(o.get("issued"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return ab is None or auf is None or auf < ab
+
+
+def aenderung_aus_wallet(orders, buchungen, satz, alle_orders=None,
+                         scc_ab=None) -> dict:
+    """{order_id: (art, ISK)} - was das WALLET ueber die letzte Aenderung
+    einer eigenen Order sagt (emm1547). `art`: "unchanged" (die Buchung in
+    der Sekunde von `issued` ist die Gebuehr fuers AUFGEBEN - die Order
+    wurde seither nie geaendert, ISK 0.0) oder "changed" (die Buchung ist
+    die Gebuehr der LETZTEN Aenderung, ISK = gezahlter Betrag). Orders, zu
+    denen das Wallet nichts Eindeutiges sagt, fehlen.
+
+    NUTZER 23.12.2026: "Ja, aus dem Wallet" - auf den Befund, dass MoMas
+    Zaehler fuer Preisaenderungen dem Wallet widerspricht. GEMESSEN an
+    seinen 488 offenen Orders: bei 248 sagt das Wallet "geaendert" und der
+    Zaehler steht auf 0; bei 1 zaehlt der Zaehler eine Aenderung, die es
+    nicht gab.
+
+    `orders`: {"order_id", "character_id", "price", "volume_total",
+    "issued", "location_id"}; `satz(character_id, location_id)` -> Broker
+    Fee als Anteil; `buchungen`: Wallet `brokers_fee`.
+
+    MEHRERE ORDERS IN EINER SEKUNDE (gemessen: 6 Sell-Orders, EINE Buchung
+    ueber 403,7 Mio ISK): wer mehrere Orders auf einmal einstellt, bekommt
+    EINE gemeinsame Buchung. Passt sie zur Summe der Aufgabe-Gebuehren,
+    sind alle unveraendert; sonst sagt sie ueber die einzelne Order nichts.
+    Genau eine Buchung je Sekunde ist Bedingung.
+
+    KORREKTUR emm1551 (eigener Fehler, am selben Tag an seinen Daten
+    gefunden): `orders` sind im Order update nur die OFFENEN Orders am Hub.
+    Von 468 offenen Orders teilen 218 ihre Sekunde mit Orders, die schon
+    verkauft oder storniert sind - die EINE Buchung des gemeinsamen
+    Einstellens wurde dann der uebrig gebliebenen Order als "Aenderung"
+    zugeschlagen (bis zum Mehrfachen ihrer eigenen Aufgabe-Gebuehr).
+    `alle_orders` = alle bekannten eigenen Orders ({"character_id",
+    "issued"}, auch geschlossene): stehen in der Sekunde MEHR, als hier
+    uebergeben wurden, sagt das Wallet nichts. Und "changed" gilt nur bis
+    `AENDERUNG_HOECHSTENS` der Aufgabe-Gebuehr - darueber ist die Buchung
+    mehrdeutig (anderer Satz als angenommen, fremde Order in der Sekunde).
+    Rein."""
+    from collections import defaultdict
+    from .config import GEBUEHR_MINIMUM_ISK
+    _voll = defaultdict(int)
+    for o in alle_orders or ():
+        _s = _iso_epoche(o.get("issued"))
+        try:
+            if _s is not None:
+                _voll[(int(o["character_id"]), int(_s))] += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    je_sek = defaultdict(list)
+    for b in buchungen or ():
+        _s = _iso_epoche(b.get("date"))
+        if _s is None or b.get("character_id") is None:
+            continue
+        try:
+            je_sek[(int(b["character_id"]), int(_s))].append(
+                abs(float(b.get("amount") or 0.0)))
+        except (TypeError, ValueError):
+            continue
+    gruppen = defaultdict(list)
+    for o in orders or ():
+        _s = _iso_epoche(o.get("issued"))
+        try:
+            if _s is None or o.get("order_id") is None:
+                continue
+            gruppen[(int(o["character_id"]), int(_s))].append(o)
+        except (KeyError, TypeError, ValueError):
+            continue
+    aus = {}
+    for _k, _gr in gruppen.items():
+        _bl = je_sek.get(_k) or ()
+        if len(_bl) != 1:
+            continue
+        if _voll.get(_k, 0) > len(_gr):
+            continue                # Partner in der Sekunde fehlen (emm1551)
+        if any(scc_unbekannt(o, scc_ab) for o in _gr):
+            continue                # nur ein Teil der Gebuehr da (emm1582)
+        aufgabe = 0.0
+        for o in _gr:
+            try:
+                _r = satz(_k[0], o.get("location_id")) if satz else None
+                _w = float(o.get("price") or 0.0) * int(
+                    o.get("volume_total") or 0)
+                if _r is None or float(_r) <= 0 or _w <= 0:
+                    aufgabe = None
+                    break
+                aufgabe += max(GEBUEHR_MINIMUM_ISK, _w * float(_r))
+            except Exception:
+                aufgabe = None
+                break
+        if aufgabe is not None and abs(_bl[0] - aufgabe) <= max(
+                1.0, 0.01 * aufgabe):
+            for o in _gr:
+                aus[o["order_id"]] = ("unchanged", 0.0)
+        elif (len(_gr) == 1 and aufgabe is not None
+              and _bl[0] <= AENDERUNG_HOECHSTENS * aufgabe):
+            aus[_gr[0]["order_id"]] = ("changed", _bl[0])
+    return aus
+
+
+def verkauf_aenderungen(orders, wallet) -> list:
+    """Die GEZAHLTEN Aenderungsgebuehren der eigenen Sell-Orders (emm1599):
+    [{"character_id", "type_id", "date", "isk"}], Datum = letzte Aenderung.
+
+    WARUM: der Gewinn je Verkauf zog Sales Tax und EINE Broker Fee ab. Jede
+    Preisaenderung im Spiel kostet aber wieder - in Profits fehlte das
+    (gemessen 24.12.2026: 209 Mio in 30 Tagen allein aus den eindeutigen
+    Buchungen). `orders` aus `store.verkauf_orders_mit_wallet`, `wallet` =
+    {order_id: (art, isk)} aus `aenderung_aus_wallet`.
+      * "unchanged": nie geaendert - 0.
+      * die gemerkte Summe (`wallet_summe`) enthaelt die Buchung zu
+        `wallet_issued`; ist die Order seither NOCH einmal geaendert, kommt
+        die Buchung zum heutigen `issued` dazu.
+    Nur Belegtes: EVE nennt zu einer Order nur die LETZTE Aenderung - was
+    dazwischen lag und nie gesehen wurde, fehlt (Gewinn eher zu hoch, nie
+    geraten). Rein."""
+    aus = []
+    for o in orders or ():
+        try:
+            _art, _isk = (wallet or {}).get(o["order_id"]) or (None, 0.0)
+            if _art == "unchanged":
+                continue
+            _s = float(o.get("wallet_summe") or 0.0)
+            if _art == "changed":
+                _s = (max(_s, float(_isk))
+                      if str(o.get("wallet_issued")) == str(o.get("issued"))
+                      else _s + float(_isk))
+            if _s > 0:
+                aus.append({"character_id": int(o["character_id"]),
+                            "type_id": int(o["type_id"]),
+                            "date": str(o.get("issued") or "")[:10],
+                            "isk": _s})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return aus
+
+
+def aenderung_je_item(aenderungen, events, days: int = 0,
+                      nur_char=None) -> dict:
+    """{type_id: ISK} - die Aenderungsgebuehren der Items, die im Zeitraum
+    VOM SELBEN CHARAKTER verkauft wurden (emm1599); ohne Verkauf haben sie
+    in Profits keine Zeile. Je Charakter, damit die Summe der
+    Einzelansichten genau "All characters" bleibt (emm1276).
+    `events`/`days` wie `realized_summary`. Rein."""
+    import datetime as _dt
+    ab = ((_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+          if days else "")
+    paare = {(str(e.get("verkaeufer")), e["type_id"])
+             for e in events or () if e["date"] >= ab}
+    aus = {}
+    for a in aenderungen or ():
+        if ((str(a["character_id"]), a["type_id"]) in paare
+                and a["date"] >= ab
+                and (nur_char is None or a["character_id"] == nur_char)):
+            aus[a["type_id"]] = aus.get(a["type_id"], 0.0) + a["isk"]
+    return aus
+
+
+def aenderung_anteil(aenderung, ganz, teil) -> dict:
+    """{type_id: ISK} - die Aenderungsgebuehren (`aenderung_je_item`) nach
+    Stueck auf den gezeigten TEIL der Verkaeufe geteilt (emm1599/emm1675):
+    `ganz` alle Verkaeufe, `teil` die gewaehlten. Profits und Funfacts rechnen
+    damit gleich - 3 gekaufte von 10 verkauften tragen 3 Zehntel. Rein."""
+    def _stueck(events):
+        aus = {}
+        for e in events or ():
+            aus[e["type_id"]] = aus.get(e["type_id"], 0) + e["qty"]
+        return aus
+    g, n = _stueck(ganz), _stueck(teil)
+    return {k: v * n.get(k, 0) / max(1, g.get(k, 1))
+            for k, v in (aenderung or {}).items()}
+
+
+def aenderung_zusammen(zaehler, wallet) -> tuple:
+    """(Anzahl Aenderungen, ISK Gebuehren) einer Order fuer das Order
+    update (emm1547): das WALLET geht vor dem Zaehler.
+
+    `zaehler` = {"mod_count", "gebuehr"} aus `store.order_preise_abgleichen`
+    (MoMa sieht eine Preisaenderung zwischen zwei Ladungen und rechnet die
+    Gebuehr nach der Formel); `wallet` = {"unchanged", "n", "total"} aus
+    `store.order_wallet_stand` (die GEZAHLTEN Betraege der Aenderungen, die
+    das Wallet belegt) oder None.
+      * Wallet sagt "unveraendert": 0 Aenderungen, 0 ISK - auch wenn der
+        Zaehler etwas gezaehlt hat.
+      * Das Wallet belegt mindestens so viele Aenderungen wie der Zaehler:
+        seine Zahl und seine Summe (gezahlt, nicht gerechnet).
+      * Der Zaehler kennt MEHR Aenderungen (aus der Zeit davor): seine
+        Zahl, und von den beiden Summen die hoehere (Kosten nicht zu
+        niedrig). Rein."""
+    _n = int((zaehler or {}).get("mod_count") or 0)
+    _g = float((zaehler or {}).get("gebuehr") or 0.0)
+    if not wallet:
+        return _n, _g
+    if wallet.get("unchanged"):
+        return 0, 0.0
+    _wn = int(wallet.get("n") or 0)
+    _ws = float(wallet.get("total") or 0.0)
+    if _wn >= _n:
+        return _wn, _ws
+    return _n, max(_g, _ws)
+
+
+def _kaufgebuehr_einer_order(o, cid, ab, satz, je_sek, allein=True):
+    """(ISK je Stueck, gekaufte Stueck) EINER echten Kauf-Order - None, wenn
+    nichts bekannt ist oder ueber sie nichts kam. Aufgeben = Preis x Menge x
+    Satz des Kaeufers am Ort (mindestens 100 ISK), plus die bekannten
+    Aenderungsgebuehren - ANTEILIG je Stueck der GANZEN Order.
+
+    WARUM ANTEILIG (gemessen an seinen Daten, vor dem Einbau): die erste
+    Fassung legte bei einer stornierten Order die ganze Gebuehr auf die
+    gekauften Stueck (wie emm1345). Supercomputers, Order ueber 5'000,
+    11 gekauft, storniert: 467'556 ISK Gebuehr je Stueck bei 83'200
+    Kaufpreis (562 %). Der Einkaufspreis ist die Grundlage fuer den
+    Zielpreis - die Gebuehr des NIE gekauften Rests gehoert nicht auf die
+    Stueck; sie steht als echte Wallet-Gebuehr in Profits. Rein."""
+    from .config import GEBUEHR_MINIMUM_ISK
+    try:
+        vt = int(o.get("volume_total") or 0)
+        preis = float(o.get("price") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if vt <= 0:
+        return None
+    try:
+        rate = satz(cid, o.get("location_id")) if satz else None
+        rate = float(rate) if rate is not None else None
+    except Exception:
+        rate = None
+    aufgabe = (max(GEBUEHR_MINIMUM_ISK, preis * vt * rate)
+               if (rate and rate > 0 and preis > 0) else None)
+    try:
+        aend = max(0.0, float(o.get("change_fees") or 0.0))
+    except (TypeError, ValueError):
+        aend = 0.0
+    # DIE BUCHUNG IN DER SEKUNDE VON `issued`: passt sie zum Aufgeben, ist
+    # die Order unveraendert und der GEZAHLTE Betrag gilt - dann gab es auch
+    # keine Aenderung, egal was der Zaehler sagt (gemessen: bei 13 von 436
+    # Orders zaehlte MoMa eine Aenderung, die das Wallet nicht kennt, bei 25
+    # fehlte eine). Sonst ist die Buchung die Gebuehr der letzten Aenderung
+    # - mindestens die ist dann bekannt.
+    # (emm1547) NUR WENN DIE ORDER ALLEIN IN IHRER SEKUNDE STEHT: mehrere
+    # Orders auf einmal bekommen EINE gemeinsame Buchung.
+    _bl = (je_sek.get((cid, int(ab))) or ()) if allein else ()
+    if len(_bl) == 1:
+        if aufgabe is not None and abs(_bl[0] - aufgabe) <= max(
+                1.0, 0.01 * aufgabe):
+            aufgabe = _bl[0]
+            aend = 0.0
+        elif aufgabe is None or _bl[0] <= AENDERUNG_HOECHSTENS * aufgabe:
+            # (emm1551) nur was eine Aenderung sein KANN - s. dort
+            aend = max(aend, _bl[0])
+    gesamt = (aufgabe or 0.0) + aend
+    if gesamt <= 0:
+        return None
+    # WIE VIELE STUECK KAMEN UEBER DIESE ORDER? Mehr Kaeufe kann sie nicht
+    # erklaeren (`kaufgebuehr_je_kauf` zaehlt mit).
+    try:
+        vr = int(o.get("volume_remain"))
+    except (TypeError, ValueError):
+        vr = None
+    gekauft = vt if vr is None else vt - vr
+    if gekauft <= 0:
+        return None                     # ueber diese Order kam nichts
+    return gesamt / vt, gekauft
+
+
+def kaufgebuehr_je_kauf_teile(txs, orders, satz, buchungen=None,
+                              scc_ab=None) -> dict:
+    """{(transaction_id, character_id): ISK je Stueck} - die Broker Fee, die
+    ein KAUF ueber eine eigene, echte Kauf-Order gekostet hat (emm1542).
+
+    `orders`: die eigenen Kauf-Orders samt `duration` und `change_fees`
+    (`store.kauf_orders_mit_dauer`). `satz(character_id, location_id)` ->
+    Broker Fee des Kaeufers dort als Anteil 0..1 (None = unbekannt).
+    `buchungen`: Wallet-Buchungen `brokers_fee` (character_id, date, amount).
+
+    EIN KAUF BEKOMMT DIE GEBUEHR, WENN
+      * es fuer Charakter und Item eine echte Kauf-Order gibt (duration > 0),
+      * in derselben Sekunde KEIN Sofortkauf (duration 0) desselben Items
+        eingetragen ist, und
+      * der Preis der der Order ist (Kauf in ihrer Laufzeit) - oder der Kauf
+        VOR ihrer letzten Aenderung liegt (hoechstens 90 Tage, Preis
+        zwischen dem halben und dem doppelten der Order): dann lief er zu
+        einem frueheren Preis derselben Order, und
+      * die Order noch so viele gekaufte Stueck UEBRIG hat (aelteste Kaeufe
+        zuerst): eine Order, ueber die 11 Stueck kamen, erklaert keine
+        1'000.
+    Alles andere (Sofortkauf, kein Eintrag in der Order-Historie) bleibt
+    OHNE Gebuehr - dort wurde keine gezahlt oder es ist nicht bekannt.
+
+    GRENZEN (ehrlich): ESI kennt eine Order nur mit dem LETZTEN Preis; das
+    Aufgeben wird mit ihm gerechnet (bei einer Erhoehung minimal zu hoch,
+    nie zu niedrig). Aenderungsgebuehren zaehlen, soweit Eve MoMa sie
+    gesehen hat (`change_fees`), mindestens aber die letzte aus dem Wallet.
+    Die Gebuehr des nie gekauften Rests einer stornierten Order steht NICHT
+    im Einkaufspreis (siehe `_kaufgebuehr_einer_order`). Mehrere passende
+    Orders: die hoechste Gebuehr (Kosten nicht zu niedrig, wie emm1334).
+
+    (emm1673, Nutzer 26.12.2026 "Ja, korrigieren") DIE GENAUEN TREFFER ZUERST:
+    in einem Durchgang nach Datum nahmen aeltere, nur ungefaehr passende
+    Kaeufe der Order ihre Stueck weg - Mjolnir Javelin XL Torpedo, Order ueber
+    20'000 zu 4'302: Kaeufe vom 30.06. verbrauchten sie, 12'885 Stueck zu
+    genau diesem Preis blieben ohne die 51,73 ISK Gebuehr. Rein."""
+    from collections import defaultdict
+    je_sek = defaultdict(list)
+    for _i1822, b in enumerate(buchungen or ()):
+        if not _i1822 % 500:
+            yield
+        _s = _iso_epoche(b.get("date"))
+        if _s is None or b.get("character_id") is None:
+            continue
+        try:
+            je_sek[(int(b["character_id"]), int(_s))].append(
+                abs(float(b.get("amount") or 0.0)))
+        except (TypeError, ValueError):
+            continue
+    echt, sofort = defaultdict(list), defaultdict(list)
+    _je_o = defaultdict(int)        # emm1547: echte Orders je Sekunde
+    for o in orders or ():
+        try:
+            if int(o.get("duration") or 0) > 0:
+                _je_o[(int(o["character_id"]),
+                       int(_iso_epoche(o.get("issued"))))] += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    for _i1830, o in enumerate(orders or ()):
+        if _i1830 % 200 == 199:
+            yield
+        try:
+            cid, tid = int(o["character_id"]), int(o["type_id"])
+            dauer = int(o.get("duration") or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        ab = _iso_epoche(o.get("issued"))
+        if ab is None:
+            continue
+        if dauer <= 0:
+            sofort[(cid, tid)].append(ab)
+            continue
+        _jk = _kaufgebuehr_einer_order(
+            o, cid, ab, satz, je_sek,
+            allein=(_je_o.get((cid, int(ab)), 1) == 1
+                    and not scc_unbekannt(o, scc_ab)))       # emm1582
+        if _jk is None or _jk[0] <= 0:
+            continue
+        try:
+            _pr = float(o.get("price") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        # [Preis, ab, bis, Gebuehr je Stueck, noch nicht erklaerte Stueck]
+        echt[(cid, tid)].append(
+            [_pr, ab, ab + (dauer + 1) * 86400.0, _jk[0], _jk[1]])
+    aus = {}
+    _kaeufe = sorted((x for x in (txs or ()) if x.get("is_buy")),
+                     key=lambda x: str(x.get("date")))
+    for _i1822, (t, _nur_genau) in enumerate(
+            [(x, True) for x in _kaeufe]
+            + [(x, False) for x in _kaeufe]):                 # emm1673
+        if not _i1822 % 500:
+            yield
+        if t.get("transaction_id") is None:
+            continue
+        try:
+            cid = int(t["character_id"])
+            key = (cid, int(t["type_id"]))
+            p = float(t.get("unit_price") or 0.0)
+            q = int(t.get("quantity") or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if q <= 0 or (t.get("transaction_id"), cid) in aus:
+            continue
+        kand = echt.get(key)
+        if not kand:
+            continue
+        z = _iso_epoche(t.get("date"))
+        if z is None:
+            continue
+        if any(abs(_s - z) <= KAUF_SOFORT_SEK for _s in sofort.get(key, ())):
+            continue
+        genau = [k for k in kand
+                 if abs(k[0] - p) < 0.005 and k[1] <= z <= k[2] and k[4] >= q]
+        if genau:
+            _k = max(genau, key=lambda k: k[3])
+        elif _nur_genau:
+            continue
+        else:
+            # FUELLUNG VOR DER LETZTEN PREISAENDERUNG: die naechste Order
+            # danach, die noch Stueck uebrig hat.
+            frueher = [k for k in kand
+                       if 0 < k[1] - z <= KAUF_ORDER_TAGE * 86400.0
+                       and k[4] >= q and p > 0
+                       and k[0] / KAUF_PREIS_SPANNE <= p
+                       <= k[0] * KAUF_PREIS_SPANNE]
+            if not frueher:
+                continue
+            _k = min(frueher, key=lambda k: k[1] - z)
+        _k[4] -= q
+        aus[(t.get("transaction_id"), cid)] = _k[3]
+    return aus
+
+
+kaufgebuehr_je_kauf = _in_einem_zug(kaufgebuehr_je_kauf_teile)
+
+
+def kaeufe_mit_gebuehr(txs, karte) -> list:
+    """Die Transaktionen, bei denen jeder Kauf aus `karte`
+    (`kaufgebuehr_je_kauf`) seine Gebuehr je Stueck als `buy_fee` traegt
+    (emm1542). `unit_price` bleibt der Preis der Buchung - wer Preise
+    abgleicht (`order_kauf_abgleich`, Herkunft), liest weiter ihn; nur die
+    Lot-Rechnungen (`aggregate_holdings`, `realized_trades`) zaehlen die
+    Gebuehr zum Einkauf. Zeilen ohne Gebuehr bleiben DIESELBEN Objekte. Rein."""
+    if not karte:
+        return list(txs or [])
+    aus = []
+    for t in txs or ():
+        g = None
+        if t.get("is_buy"):
+            try:
+                g = karte.get((t.get("transaction_id"),
+                               int(t.get("character_id"))))
+            except (TypeError, ValueError):
+                g = None
+        aus.append(dict(t, buy_fee=float(g)) if g else t)
+    return aus
+
+
+def kaufgebuehr_je_tag(txs) -> dict:
+    """{(character_id, type_id, "JJJJ-MM-TT"): ISK je Stueck} - die
+    Kaufgebuehr eines Kauf-Pakets (alle Kaeufe eines Charakters fuer ein
+    Item an einem Tag, mengengewichtet), aus Transaktionen MIT `buy_fee`
+    (emm1542) - fuer die exakt zugeordneten Sell-Orders (emm1326). Nur
+    Pakete mit Gebuehr stehen drin. Rein."""
+    summe = {}
+    for t in txs or ():
+        if not t.get("is_buy"):
+            continue
+        try:
+            k = (int(t["character_id"]), int(t["type_id"]),
+                 str(t.get("date"))[:10])
+            q = int(t.get("quantity") or 0)
+            g = float(t.get("buy_fee") or 0.0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if q <= 0:
+            continue
+        e = summe.setdefault(k, [0, 0.0])
+        e[0] += q
+        e[1] += q * g
+    return {k: v[1] / v[0] for k, v in summe.items() if v[1] > 0}
 
 
 def kaufgebuehr_je_order(abgleich, sell_orders, kauf_orders, buchungen) -> dict:
@@ -637,8 +1363,98 @@ def fracht_gemischt(eigen, alle, mengen, bau=None, fremd=None) -> dict:
     return aus
 
 
-def fracht_je_item(transactions, hub_orte, satz, volumen, ohne=(),
-                   paar=None, auch_ohne=False) -> dict:
+def fracht_gebaute_dazu(karte, mengen, gebaut, kauf_lose, fracht_je_stueck,
+                        volumen=None) -> dict:
+    """FRACHT AUCH FUER GEBAUTE STUECK (emm1540).
+
+    NUTZER 22.12.2026 (Portfolio, 13 gebaute Items "on market" in Jita, nur
+    drei mit Kiste): "die sachen die ich hier gebaut habe muessten alle auch
+    die Frachtkiste erhalten. ich baue ja nicht in Jita". GEMESSEN: der
+    Baupreis traegt die Fahrt nur, wenn der Plan eine Rueckfracht der
+    Endprodukte hatte - bei 1 von 28 erledigten Plaenen. Bei allen anderen
+    stand die Marge OHNE Fracht da.
+
+    `karte` = die Fracht-Karte bis hierher; `mengen` {type_id: Stueck der
+    Ansicht}; `gebaut` {type_id: gebaute, noch unverkaufte Stueck};
+    `kauf_lose` {type_id: noch liegende KAUF-Lose} - sie erklaeren den
+    Bestand zuerst (dieselbe Reihenfolge wie `fracht_gemischt`), der Rest
+    ist gebaut; `fracht_je_stueck` {type_id: ISK je gebautem Stueck} NUR fuer
+    Items, die Fracht bekommen sollen (der Aufrufer laesst weg, was am Bauort
+    liegt, ausgenommen ist oder die Rueckfracht schon im Baupreis traegt).
+    Die Fracht der gebauten Stueck kommt zur vorhandenen dazu und wird ueber
+    ALLE Stueck der Zeile gemittelt (wie `avg_buy`). Rein."""
+    aus = dict(karte or {})
+    for tid, fj in (fracht_je_stueck or {}).items():
+        try:
+            q = int((mengen or {}).get(tid) or 0)
+            b = int((gebaut or {}).get(tid) or 0)
+            fj = float(fj or 0.0)
+            lose = int((kauf_lose or {}).get(tid) or 0)
+        except (TypeError, ValueError):
+            continue
+        if q <= 0 or b <= 0 or fj <= 0:
+            continue
+        n = min(b, max(0, q - lose))
+        if n <= 0:
+            continue
+        e = aus.get(tid) or {}
+        em = int(e.get("menge") or 0)
+        mf = int(e.get("menge_fracht") or 0)
+        mf_q = min(q, round(mf * q / em)) if em > 0 else 0
+        je = float(e.get("je_stueck") or 0.0) + n * fj / q
+        aus[tid] = {"menge": q, "menge_fracht": min(q, mf_q + n),
+                    "fracht": je * q, "je_stueck": je,
+                    "m3": float((volumen or {}).get(tid) or e.get("m3") or 0.0),
+                    "n_built": n}
+    return aus
+
+
+def fracht_kauf_am_ort_zuerst(karte, mengen, behalten=False) -> dict:
+    """EIN KAUF AM ORT ZAEHLT ZUERST - fuer die FRACHT (emm1535).
+
+    NUTZER 22.12.2026 (Portfolio, Fleeting Compact Stasis Webifier mit
+    Fracht-Kiste): "wurde als Regional trade Item getaggt. ist es aber nicht
+    ich habe mit Lezaar gekauft in Jita und verkaufe wieder mit Lezaar in
+    jita". GEMESSEN an seinen Buchungen: 59 Stueck in Jita gekauft, 59
+    liegen dort - im gemeinsamen Topf des Handels-Paars standen aber noch 7
+    Stueck, die der Partner Monate vorher an einer Struktur gekauft und nie
+    verkauft hatte. `fracht_je_item` legte deren Fracht auf die Zeile.
+
+    REGEL: liegen WENIGER Stueck da (`mengen` = {type_id: Stueck der
+    Ansicht}) als Kauf-Lose offen sind, erklaeren zuerst die Kaeufe AM HUB
+    den Bestand; Fracht tragen nur die Stueck, die darueber hinaus da sind
+    (hoechstens so viele, wie woanders gekauft wurden). Liegt mindestens so
+    viel da wie offen ist, bleibt der Eintrag, wie er ist - die Regel kann
+    Fracht nur SENKEN, nie erfinden. `karte` = Ergebnis von
+    `fracht_je_item`; `behalten` = Eintraege ohne Fracht bleiben stehen
+    (Einzelansicht: `fracht_gemischt` braucht ihre Stueckzahl). Rein.
+
+    GRENZE (dem Nutzer gesagt): welche Stueck verbraucht wurden, weiss
+    niemand - wurden gerade die am Hub gekauften verbraucht, ist die Fracht
+    danach etwas zu niedrig."""
+    aus = {}
+    for tid, e in (karte or {}).items():
+        try:
+            em = int(e.get("menge") or 0)
+            mf = int(e.get("menge_fracht") or 0)
+            best = int((mengen or {}).get(tid) or 0)
+        except (TypeError, ValueError, AttributeError):
+            aus[tid] = e
+            continue
+        if mf <= 0 or best <= 0 or best >= em:
+            aus[tid] = e
+            continue
+        n = max(0, min(mf, best - (em - mf)))
+        if n <= 0 and not behalten:
+            continue
+        fr = n * (float(e.get("fracht") or 0.0) / mf)
+        aus[tid] = dict(e, menge=best, menge_fracht=n, fracht=fr,
+                        je_stueck=fr / best)
+    return aus
+
+
+def fracht_je_item_teile(transactions, hub_orte, satz, volumen, ohne=(),
+                         paar=None, auch_ohne=False) -> dict:
     """FRACHT JE ITEM aus den echten Kaeufen (Nutzer 29.09.2026: "ich muss
     die Frachtkosten VOR dem Verkauf auf die Marge obendrauf schlagen
     koennen" - und die Menge darf NICHT aus dem Warenkorb kommen, "oft fuegt
@@ -671,8 +1487,10 @@ def fracht_je_item(transactions, hub_orte, satz, volumen, ohne=(),
     # Handels-Paar teilt sich EINEN Lot-Topf (emm410) - wie aggregate_holdings.
     paar = {int(c) for c in (paar or []) if str(c).lstrip("-").isdigit()}
     lots = defaultdict(deque)       # (char, tid) -> [[menge, ort], ...]
-    ordered = sorted(transactions, key=lambda x: (x["date"], 0 if x["is_buy"] else 1))
-    for t in ordered:
+    ordered = yield from _nach_folge_teile(transactions)        # emm1830
+    for _i1822, t in enumerate(ordered):
+        if not _i1822 % 1000:
+            yield
         _cid = t.get("character_id")
         key = (("paar" if (_cid is not None and int(_cid) in paar) else _cid),
                t["type_id"])
@@ -712,14 +1530,22 @@ def fracht_je_item(transactions, hub_orte, satz, volumen, ohne=(),
     return ergebnis
 
 
-def _iso_epoche(text):
-    """ISO-Zeitstempel einer Transaktion -> Epochensekunde, unlesbar -> None."""
-    import datetime as _dt
+fracht_je_item = _in_einem_zug(fracht_je_item_teile)
+
+
+@functools.lru_cache(maxsize=65536)
+def _iso_epoche_text(text):
     try:
-        return _dt.datetime.fromisoformat(
-            str(text).replace("Z", "+00:00")).timestamp()
+        return datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00")).timestamp()
     except (TypeError, ValueError):
         return None
+
+
+def _iso_epoche(text):
+    """ISO-Zeitstempel einer Transaktion -> Epochensekunde, unlesbar -> None.
+    Gemerkt (emm1718): 77'000 Aufrufe je Neurechnen fuer 25'000 Zeiten."""
+    return _iso_epoche_text(str(text))
 
 
 class _LotKette:
@@ -810,11 +1636,13 @@ def _bau_nehmen(lots, qty, datum, teile=None):
     return genommen, kosten
 
 
-def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
+def realized_trades_teile(transactions, tax: float = 0.0, broker: float = 0.0,
                     paar=None, fracht_satz=0.0, volumen=None, ohne=(),
                     herkunft=None, bau=None, nur_char=None,
                     bau_rest=None, hub_fuer_alle=None,
-                    lots_rest=None) -> list:
+                    lots_rest=None, ohne_kauf=None, gebuehr_fn=None,
+                    bau_fracht_fn=None, eigen_preise=None,
+                    klar=False, haendler=(), rollen=None) -> list:
     """Match each sell against FIFO buy lots to get realised profit per sale.
     tax/broker are fractions (e.g. 0.045). Returns events sorted by date.
     Sells whose buy lot isn't in the data are matched only for the known part.
@@ -893,6 +1721,65 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
     Portfolio nimmt daraus den Einkaufspreis fuer Ware, die ein anderer
     Charakter gekauft hat - aus DERSELBEN Rechnung wie der Gewinn, nicht aus
     einer zweiten Regel.
+
+    `ohne_kauf` (emm1497, Discord 19.12.2026, Spaceballs 2: "Transactions
+    shows me that I have sold 7x an item but in Profits ... it shows only
+    4"): eine leere Liste - sie bekommt je Verkauf {"date", "type_id",
+    "qty"} fuer die Stueck, die WEDER ein Kauf-Los NOCH ein gebautes Stueck
+    deckt (per Vertrag bekommen, PI, Loot, Kauf eines nicht verknuepften
+    Charakters). Diese Stueck zaehlen wie bisher NICHT - die Liste sagt nur,
+    wie viele es sind, damit die Seite es nennen kann. Mit `nur_char` nur
+    die Verkaeufe dieses Charakters. Am Ergebnis aendert die Angabe nichts.
+
+    `gebuehr_fn` (emm1544, Nutzer 23.12.2026: "skill lvl je charakter soll
+    beachtet werden"): eine Funktion Verkaufs-Transaktion -> (Steuer,
+    Broker) als Anteile - die Saetze des VERKAEUFERS am ORT des Verkaufs.
+    GEMESSEN an seinen 30 Tagen: mit EINEM Satz fuer alle stand die Broker
+    Fee 68 Mio ISK zu niedrig (810 statt 878 Mio, vor allem Fredy an der
+    Struktur); die Steuer je Charakter trifft das Wallet auf 0,1 Mio genau.
+    Das Ereignis traegt dann `fee_rate` (Steuer + Broker dieses Verkaufs).
+    Ohne die Angabe gelten `tax`/`broker` fuer alle, wie bisher.
+
+    `bau_fracht_fn` (emm1583): (type_id, Los-Kennung, Verkaufsort) -> Fracht
+    je GEBAUTEM Stueck. Portfolio und Sell list rechnen sie seit emm1540,
+    Profits nicht - derselbe Verkauf stand dort um die Fracht zu gut da. Das
+    Ereignis traegt sie in `fracht` und je Los in `bau_fracht`. Ohne die
+    Angabe tragen gebaute Stueck keine Fracht, wie bisher.
+
+    `klar` (emm1670, Nutzer 26.12.2026: "wenn ... klar ist wer gekauft hat
+    und wer verkauft dann weiss moma ja den Preis und kann ihn ueberall
+    einsetzen"): hebt die Grenze aus emm1276 fuer den EINDEUTIGEN Fall auf.
+    Reichen eigene Kaeufe und Hub-Kaeufe nicht, und hat zu diesem Zeitpunkt
+    genau EIN anderer Charakter noch gekaufte Stueck davon, die den GANZEN
+    Rest decken, gilt sein Kauf - auch aus einer Struktur. Nicht fuer Items
+    mit Bauplan (`bau`): dort ist der Rest gebaut. Dieselbe Regel wie im
+    Portfolio (`klare_einkaeufe`).
+
+    `haendler` (emm1748, Nutzer 27.12.2026: "in profits auch nur trading
+    charaktere zaehlen", weil "wir viele Dinge als eigenbedarf mit nicht
+    trading chars einkaufen") = die Handels-Charaktere, `rollen` = {id:
+    "seller" | "buyer"}; beides leer = alle handeln, wie bisher. PRIVAT ist
+    ein Kauf, wenn der Kaeufer kein Handels-Charakter oder "nur Seller" ist.
+    Private Kaeufe sind keine Importware fuer andere (nicht im Hub-Topf).
+    Sie zaehlen nur noch als LETZTER Weg: beim eigenen Verkauf desselben
+    Charakters, und ueber `klar` nur, wenn KEIN Haendler das Item je gekauft
+    hat (sonst ist es ein Einzelstueck fuer sich). Ein "nur Seller"
+    nimmt deshalb zuerst die Ware der anderen und das Gebaute, dann erst
+    seinen eigenen Kauf. WESSEN Verkaeufe gezeigt werden, sagt `nur_char`
+    (eine Kennung oder eine Menge) - verbraucht wird immer fuer alle.
+
+    `eigen_preise` (emm1670): {type_id: (Preis je Stueck, ab)} - vom Nutzer
+    eingetragene Kosten fuer Items ohne bekannten Einkauf (Belohnungen,
+    Loot, Vertraege). Sie gelten NUR fuer die Stueck, die weder ein
+    Kauf-Los noch ein gebautes Stueck deckt, und nur fuer Verkaeufe ab `ab`
+    (ISO-Zeit des Eintragens) - fruehere Gewinne aendern sich nicht. Ohne
+    Fracht. Das Ereignis traegt die Stueck als `eigen_qty`.
+
+    KAUFGEBUEHR (emm1542/emm1544): traegt ein Kauf `buy_fee`, steckt sie im
+    Einstand (`buy`, `net`) - `gross` bleibt der ROHE Gewinn (Verkauf minus
+    Kaufpreis), weil die Profits-Kachel davon die ECHTEN Wallet-Gebuehren
+    abzieht (Kauf-Broker inklusive; sonst zaehlte er doppelt). Das Ereignis
+    traegt die Summe als `buy_fee`.
     """
     _mit_h = herkunft is not None
     try:
@@ -906,75 +1793,164 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
     paar = {int(c) for c in (paar or []) if str(c).lstrip("-").isdigit()}
     lots = defaultdict(deque)
     events = []
-    ordered = sorted(transactions, key=lambda x: (x["date"], 0 if x["is_buy"] else 1))
+    ordered = yield from _nach_folge_teile(transactions)        # emm1830
     # (emm1276) die gemeinsame Schlange der Hub-Einkaeufe je Item
     _hub_alle = (None if hub_fuer_alle is None
                  else {int(h) for h in hub_fuer_alle
                        if str(h).lstrip("-").isdigit()})
     hub_lots = defaultdict(deque)
-    for t in ordered:
+    _hd1748 = {str(c) for c in (haendler or ())}
+    _se1748 = {str(c) for c, r in (rollen or {}).items() if r == "seller"}
+    _nur1748 = (None if nur_char is None else
+                {str(c) for c in (nur_char if isinstance(
+                    nur_char, (set, frozenset, list, tuple))
+                    else (nur_char,))})
+    _wer1670 = defaultdict(set)         # {type_id: Los-Schluessel} (`klar`)
+
+    def _privat1748(c):
+        if c == "paar":                 # die Haendler als EIN Topf
+            return False
+        return (str(c) in _se1748
+                or bool(_hd1748 and str(c) not in _hd1748))
+    for _i1822, t in enumerate(ordered):
+        if not _i1822 % 200:
+            yield
         tid = t["type_id"]
         _cid = t.get("character_id")
         # Alle Charaktere des Paares teilen sich EINEN Schluessel.
         key = (("paar" if (_cid is not None and int(_cid) in paar) else _cid),
                tid)                            # FIFO je Charakter getrennt halten,
+        if klar and t["is_buy"]:
+            _wer1670[tid].add(key)
         if t["is_buy"]:                         # sonst matchen Verkäufe von Char A gegen
-            lots[key].append([t["quantity"], t["unit_price"],    # Käufe von Char B →
+            lots[key].append([t["quantity"],                     # Käufe von Char B →
+                              # (emm1542) samt Kaufgebuehr, wenn der
+                              # Aufrufer sie mitgibt (`buy_fee`)
+                              t["unit_price"] + (t.get("buy_fee") or 0.0),
                               int(t.get("location_id") or 0),
                               t.get("date"),
                               (herkunft.get((t.get("transaction_id"), _cid))
-                               if _mit_h else None)])
-            if _hub_alle is not None and lots[key][-1][2] in _hub_alle:
+                               if _mit_h else None),
+                              # [5] (emm1544) die Kaufgebuehr je Stueck,
+                              # einzeln - fuer den rohen Gewinn
+                              float(t.get("buy_fee") or 0.0)])
+            if (_hub_alle is not None and lots[key][-1][2] in _hub_alle
+                    # (emm1748) ein privater Kauf ist keine Importware
+                    and not _privat1748(_cid)):
                 hub_lots[tid].append(lots[key][-1])     # dasselbe Lot, zweimal
         else:                                   # falscher, aufgeblähter Umsatz bei „Alle“.
             qty = t["quantity"]
             sell = t["unit_price"]
-            dq = lots[key]
+            # (emm1748) "nur Seller": sein eigener Kauf kommt zuletzt
+            _spaet = (lots[key] if (_hub_alle is not None
+                                    and str(_cid) in _se1748) else None)
+            dq = lots[key] if _spaet is None else deque()
             if _hub_alle is not None:           # emm1276: eigene, dann Hub
                 dq = _LotKette(dq, hub_lots[tid])
             matched_qty = 0
             matched_cost = 0.0
+            matched_fee = 0.0           # emm1544: Kaufgebuehr der Stueck
             fracht = 0.0
             _vort = int(t.get("location_id") or 0)
             _m3 = (float((volumen or {}).get(tid) or 0)
                    if (fracht_satz > 0 and tid not in ohne) else 0.0)
             _h_eigen = _h_markt = _h_unbek = 0
             _h_std = 0.0
-            while qty > 0 and dq:
-                lot = dq[0]
-                take = min(qty, lot[0])
-                matched_qty += take
-                matched_cost += take * lot[1]
-                if _mit_h:
-                    if lot[4] is True:
-                        _h_eigen += take
-                    elif lot[4] is False:
-                        _h_markt += take
-                    else:
-                        _h_unbek += take
-                    _h_std += take * _stunden_zwischen(lot[3], t.get("date"))
-                if _m3 > 0 and _vort and lot[2] and lot[2] != _vort:
-                    fracht += take * _m3 * fracht_satz
-                lot[0] -= take
-                qty -= take
-                if lot[0] == 0:
-                    dq.popleft()
+
+            def _nehmen(dq, qty):
+                """Bis zu `qty` Stueck aus der Schlange -> was fehlt."""
+                nonlocal matched_qty, matched_cost, matched_fee, fracht
+                nonlocal _h_eigen, _h_markt, _h_unbek, _h_std
+                while qty > 0 and dq:
+                    lot = dq[0]
+                    take = min(qty, lot[0])
+                    matched_qty += take
+                    matched_cost += take * lot[1]
+                    matched_fee += take * lot[5]
+                    if _mit_h:
+                        if lot[4] is True:
+                            _h_eigen += take
+                        elif lot[4] is False:
+                            _h_markt += take
+                        else:
+                            _h_unbek += take
+                        _h_std += take * _stunden_zwischen(lot[3],
+                                                           t.get("date"))
+                    if _m3 > 0 and _vort and lot[2] and lot[2] != _vort:
+                        fracht += take * _m3 * fracht_satz
+                    lot[0] -= take
+                    qty -= take
+                    if lot[0] == 0:
+                        dq.popleft()
+                return qty
+
+            qty = _nehmen(dq, qty)
             # GEBAUT STATT GEKAUFT (emm1269): der Rest ohne Einkauf.
             _bau_qty = 0
             _bau_teile = []
+            _bau_fr = {}                # emm1583: Fracht je Los
             if qty > 0 and _bau.get(tid):
                 _bau_qty, _bau_kost = _bau_nehmen(_bau[tid], qty, t.get("date"),
                                                   _bau_teile)
                 matched_qty += _bau_qty
                 matched_cost += _bau_kost
                 qty -= _bau_qty
+                if bau_fracht_fn is not None:
+                    for _bkey, _bm, _bk in (_bau_teile
+                                            or [(None, _bau_qty, 0.0)]):
+                        _bf = _bm * float(
+                            bau_fracht_fn(tid, _bkey, _vort) or 0.0)
+                        if _bf > 0:
+                            _bau_fr[_bkey] = _bau_fr.get(_bkey, 0.0) + _bf
+                            fracht += _bf
+            # (emm1670) der EINDEUTIGE Kauf eines anderen (`klar`).
+            # (emm1748) Erst unter den Haendlern - private Kaeufer machen
+            # deren Kauf nicht mehrdeutig. Dann der eigene Kauf eines "nur
+            # Seller". Ein privater Kauf zuletzt und nur, wenn kein Haendler
+            # dieses Item je gekauft hat.
+            _alle1670 = (_wer1670[tid] if klar and tid not in (bau or {})
+                         else ())
+            _hdl1670 = [_k for _k in _alle1670 if not _privat1748(_k[0])]
+            for _topf in (_hdl1670, None, () if _hdl1670 else _alle1670):
+                if qty <= 0:
+                    break
+                if _topf is None:
+                    if _spaet is not None:
+                        qty = _nehmen(_spaet, qty)
+                    continue
+                _k1670 = [_k for _k in _topf
+                          if _k != key and any(_l[0] > 0 for _l in lots[_k])]
+                if (len(_k1670) == 1
+                        and sum(_l[0] for _l in lots[_k1670[0]]) >= qty):
+                    qty = _nehmen(lots[_k1670[0]], qty)
+            # (emm1670) DER REST ZUM EIGENEN PREIS des Nutzers.
+            _eig_qty = 0
+            _ep1670 = (eigen_preise or {}).get(tid) if qty > 0 else None
+            if (_ep1670 and _ep1670[0] > 0
+                    and str(t.get("date") or "") >= str(_ep1670[1] or "")):
+                _eig_qty, qty = qty, 0
+                matched_qty += _eig_qty
+                matched_cost += _eig_qty * _ep1670[0]
+            # (emm1497) DER REST OHNE BEKANNTEN EINKAUF - nur gemerkt, nie
+            # gerechnet (kein Einstand = kein Gewinn, den man nennen duerfte).
+            if (qty > 0 and ohne_kauf is not None
+                    and (_nur1748 is None or str(_cid) in _nur1748)):
+                ohne_kauf.append({"date": t["date"][:10], "type_id": tid,
+                                  "qty": qty})
             if matched_qty <= 0:
                 continue
-            if nur_char is not None and str(_cid) != str(nur_char):
+            if _nur1748 is not None and str(_cid) not in _nur1748:
                 continue                # emm1270: verbraucht, aber nicht gezeigt
             buy_avg = matched_cost / matched_qty
-            gross = (sell - buy_avg) * matched_qty
-            net = (sell * (1 - tax - broker) - buy_avg) * matched_qty - fracht
+            # (emm1544) die Saetze DIESES Verkaufs (Charakter + Ort)
+            _tx_e, _br_e = tax, broker
+            if gebuehr_fn is not None:
+                try:
+                    _tx_e, _br_e = gebuehr_fn(t)
+                except Exception:
+                    _tx_e, _br_e = tax, broker
+            gross = (sell - buy_avg) * matched_qty + matched_fee
+            net = (sell * (1 - _tx_e - _br_e) - buy_avg) * matched_qty - fracht
             events.append({
                 "date": t["date"][:10],
                 "type_id": tid,
@@ -983,14 +1959,25 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
                 "buy": buy_avg,
                 "gross": gross,
                 "net": net,
+                "verkaeufer": _cid,             # emm1599
                 "revenue": sell * matched_qty,
                 "fracht": fracht,
             })
+            if klar:            # emm1717: welcher Verkauf war das?
+                events[-1]["tx"] = (t.get("transaction_id"), _cid)
+            if matched_fee:
+                events[-1]["buy_fee"] = matched_fee       # emm1544
+            if gebuehr_fn is not None:
+                events[-1]["fee_rate"] = _tx_e + _br_e    # emm1544
+            if _eig_qty:
+                events[-1]["eigen_qty"] = _eig_qty        # emm1670
             if _bau_qty:
                 events[-1]["bau_qty"] = _bau_qty
                 events[-1]["bau_kosten"] = _bau_kost      # emm1479
                 if _bau_teile:          # emm1477: aus welchem Plan
                     events[-1]["bau_teile"] = _bau_teile
+                if _bau_fr:
+                    events[-1]["bau_fracht"] = _bau_fr        # emm1583
             if _mit_h:
                 events[-1].update({
                     "kauf_eigen": _h_eigen, "kauf_markt": _h_markt,
@@ -1009,6 +1996,9 @@ def realized_trades(transactions, tax: float = 0.0, broker: float = 0.0,
     return events
 
 
+realized_trades = _in_einem_zug(realized_trades_teile)
+
+
 def gewinn_auswahl(events, gebuehr, handel, plaene, plan_von=None) -> list:
     """Die Ereignisse aus `realized_trades` auf Handel und/oder Bauplaene
     beschraenkt (emm1477, Auswahl "Profit from" in Profits; Nutzer
@@ -1021,8 +2011,9 @@ def gewinn_auswahl(events, gebuehr, handel, plaene, plan_von=None) -> list:
     `gebuehr` = Sales Tax + Broker Fee als Anteil (dieselbe wie in
     `realized_trades`); `handel` = der gekaufte Teil zaehlt; `plaene` = die
     gewaehlten Plan-Kennungen; `plan_von` {Los-Kennung: Plan-Kennung} (ein
-    frueherer Durchgang traegt eine eigene). Die FRACHT gehoert zum
-    gekauften Teil - nur Kauf-Lose tragen einen Kaufort. Rein."""
+    frueherer Durchgang traegt eine eigene). Die FRACHT teilt sich mit: was
+    in `bau_fracht` steht, gehoert zum gebauten Los, der Rest zum gekauften
+    Teil (emm1583). Rein."""
     plaene = {str(p) for p in (plaene or ())}
     plan_von = plan_von or {}
     aus = []
@@ -1032,22 +2023,35 @@ def gewinn_auswahl(events, gebuehr, handel, plaene, plan_von=None) -> list:
             if str(plan_von.get(str(key), key)) in plaene:
                 bau_m += m
                 bau_k += k
-        menge, kosten, fracht = bau_m, float(bau_k), 0.0
+        _bf = e.get("bau_fracht") or {}
+        menge, kosten = bau_m, float(bau_k)
+        fracht = sum(f for key, f in _bf.items()
+                     if str(plan_von.get(str(key), key)) in plaene)
         if handel:
             gebaut = int(e.get("bau_qty") or 0)
             menge += e["qty"] - gebaut
             kosten += e["buy"] * e["qty"] - sum(
                 k for _key, _m, k in e.get("bau_teile") or ())
-            fracht = float(e.get("fracht") or 0.0)
+            fracht += float(e.get("fracht") or 0.0) - sum(_bf.values())
         if menge <= 0:
             continue
         if menge == e["qty"]:
             aus.append(e)               # ganz gewaehlt: Zahl fuer Zahl dasselbe
             continue
         sell = e["sell"]
+        # (emm1544) der Satz DIESES Verkaufs, wenn das Ereignis ihn traegt;
+        # die Kaufgebuehr gehoert zum GEKAUFTEN Teil (wie die Fracht) und
+        # bleibt aus dem rohen Gewinn heraus.
+        _g1544 = e.get("fee_rate", gebuehr)
+        _kf1544 = float(e.get("buy_fee") or 0.0) if handel else 0.0
         n = dict(e, qty=menge, buy=kosten / menge, revenue=sell * menge,
-                 gross=sell * menge - kosten, fracht=fracht,
-                 net=sell * (1 - gebuehr) * menge - kosten - fracht)
+                 gross=sell * menge - kosten + _kf1544, fracht=fracht,
+                 net=sell * (1 - _g1544) * menge - kosten - fracht)
+        n.pop("buy_fee", None)
+        if not handel:
+            n.pop("eigen_qty", None)                      # emm1670
+        if _kf1544:
+            n["buy_fee"] = _kf1544
         n.pop("bau_qty", None)
         n.pop("bau_kosten", None)
         if bau_m:
@@ -1057,7 +2061,39 @@ def gewinn_auswahl(events, gebuehr, handel, plaene, plan_von=None) -> list:
     return aus
 
 
-def fremde_hub_lose(lots_rest, hub_orte, eigen) -> dict:
+def nur_haendler_lose(lots_rest, haendler) -> dict:
+    """`lots_rest` ohne die Kaeufe der Nicht-Haendler (emm1748): was ein
+    Bau-Charakter fuer sich in Jita kauft, ist keine Ware der Verkaeufer -
+    dieselbe Regel wie in Profits. Leere Liste = alle zaehlen. Rein."""
+    if not haendler:
+        return lots_rest
+    hd = {str(c) for c in haendler} | {"paar"}
+    return {tid: [_l for _l in lose or () if str(_l.get("key")) in hd]
+            for tid, lose in (lots_rest or {}).items()}
+
+
+def hub_lose_gesiebt(lots_rest, hub_orte) -> dict:
+    """{type_id: [(key, ort, menge, preis, tag)]} - nur die noch liegenden
+    Lose, die an einem Handels-Hub gekauft wurden (emm1657): der Teil von
+    `fremde_hub_lose`, der fuer jeden Charakter gleich ist. Rein."""
+    hub = {int(h) for h in (hub_orte or ()) if str(h).lstrip("-").isdigit()}
+    aus = {}
+    for tid, lose in (lots_rest or {}).items():
+        for lot in lose or ():
+            try:
+                _o = int(lot.get("ort") or 0)
+                _m = int(lot.get("menge") or 0)
+                _p = float(lot.get("preis") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if _o not in hub or _m <= 0 or _p <= 0:
+                continue
+            aus.setdefault(tid, []).append(
+                (lot.get("key"), _o, _m, _p, str(lot.get("datum") or "")[:10]))
+    return aus
+
+
+def fremde_hub_lose(lots_rest, hub_orte, eigen, gesiebt=None) -> dict:
     """{type_id: {"quantity", "avg_buy", "oldest", "orte": {ort: Stueck}}} -
     die noch liegenden Kaeufe ANDERER Charaktere an einem HANDELS-HUB
     (emm1325): das ist Stufe 2 der Gewinn-Rechnung (`realized_trades`,
@@ -1071,32 +2107,26 @@ def fremde_hub_lose(lots_rest, hub_orte, eigen) -> dict:
     Charakter vor Ort in einer Struktur kauft, bleibt bei ihm (dieselbe
     Grenze wie im Gewinn): so verduennt der Eigenbedarf eines Bau-Charakters
     den Preis nicht (gemessen: Cap Booster 3200, 27'808 statt 28'983).
+
+    `gesiebt` (emm1657): das Ergebnis von `hub_lose_gesiebt` fuer dieselben
+    Lose und Hubs, wenn der Aufrufer viele Charaktere nacheinander fragt.
     Rein."""
-    hub = {int(h) for h in (hub_orte or ()) if str(h).lstrip("-").isdigit()}
+    if gesiebt is None:
+        gesiebt = hub_lose_gesiebt(lots_rest, hub_orte)
     _eig = set()
     for _c in (eigen or ()):
         _eig.add(_c)
         _eig.add(str(_c))
     aus = {}
-    for tid, lose in (lots_rest or {}).items():
-        for lot in lose or ():
-            _k = lot.get("key")
+    for tid, lose in gesiebt.items():
+        for _k, _o, _m, _p, _d in lose:
             if _k in _eig or str(_k) in _eig or (_k == "paar" and "paar" in _eig):
-                continue
-            try:
-                _o = int(lot.get("ort") or 0)
-                _m = int(lot.get("menge") or 0)
-                _p = float(lot.get("preis") or 0.0)
-            except (TypeError, ValueError):
-                continue
-            if _o not in hub or _m <= 0 or _p <= 0:
                 continue
             e = aus.setdefault(tid, {"quantity": 0, "wert": 0.0, "oldest": "",
                                      "orte": {}})
             e["quantity"] += _m
             e["wert"] += _m * _p
             e["orte"][_o] = e["orte"].get(_o, 0) + _m
-            _d = str(lot.get("datum") or "")[:10]
             if _d and (not e["oldest"] or _d < e["oldest"]):
                 e["oldest"] = _d
     for e in aus.values():
@@ -1141,9 +2171,29 @@ def _stunden_zwischen(a, b) -> float:
         return 0.0
 
 
-def realized_summary(events, days: int = 0):
+def ohne_kauf_summe(eintraege, days: int = 0):
+    """Die Stueck aus `realized_trades(ohne_kauf=...)` im Zeitraum `days`
+    (0 = alles; DIESELBE Grenze wie `realized_summary`, sonst stuenden auf
+    der Seite zwei Zeitraeume nebeneinander) -> (Summe, {type_id: Stueck}).
+    Rein (emm1497)."""
+    import datetime as _dt
+    cutoff = ""
+    if days:
+        cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+    je = {}
+    for e in eintraege or ():
+        if cutoff and e["date"] < cutoff:
+            continue
+        je[e["type_id"]] = je.get(e["type_id"], 0) + int(e["qty"])
+    return sum(je.values()), je
+
+
+def realized_summary(events, days: int = 0, aenderung=None):
     """Aggregate realised events over the last `days` (0 = all). Returns
-    (totals dict, per_type list sorted by net profit)."""
+    (totals dict, per_type list sorted by net profit).
+    `aenderung` (emm1599) = {type_id: ISK} gezahlte Aenderungsgebuehren
+    (`aenderung_je_item`): sie gehen vom Netto-Gewinn der Zeile und der
+    Summe ab und stehen als `aenderung` dabei."""
     import datetime as _dt
     if days:
         cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
@@ -1165,10 +2215,19 @@ def realized_summary(events, days: int = 0):
         a["net"] += e["net"]
         a["revenue"] += e["revenue"]
         a["cost"] += e["buy"] * e["qty"]
+        if e.get("eigen_qty"):         # emm1670: davon zum eigenen Preis
+            a["eigen_qty"] = a.get("eigen_qty", 0) + e["eigen_qty"]
         if e.get("bau_qty"):           # emm1269: davon aus Bauplaenen
             a["bau_qty"] = a.get("bau_qty", 0) + e["bau_qty"]
             a["bau_kosten"] = (a.get("bau_kosten", 0.0)
                                + float(e.get("bau_kosten") or 0.0))
+    tot_aend = 0.0
+    for a in by_type.values():
+        _ae = float((aenderung or {}).get(a["type_id"]) or 0.0)
+        a["aenderung"] = _ae
+        a["net"] -= _ae
+        tot_net -= _ae
+        tot_aend += _ae
     rows = sorted(by_type.values(), key=lambda x: x["net"], reverse=True)
     for r in rows:
         # Marge auf Einkauf + Fracht (dieselbe Basis wie in der Verkaufsliste)
@@ -1183,8 +2242,32 @@ def realized_summary(events, days: int = 0):
                    if r["qty"] > _bq else None)
         r["bau"] = (_bk / _bq) if (_bq and _bk > 0) else None
     totals = {"net": tot_net, "gross": tot_gross, "revenue": tot_rev,
-              "qty": tot_qty, "trades": len(events), "fracht": tot_fr}
+              "qty": tot_qty, "trades": len(events), "fracht": tot_fr,
+              "aenderung": tot_aend}
     return totals, rows
+
+
+def gewinn_tage(events, days: int, aenderung=None) -> list:
+    """[(Tag, Netto-Gewinn)] fuer jeden Tag der letzten `days`, auch ohne
+    Verkauf (emm1725, die Balken im Cockpit). Zusammen genau
+    `realized_summary(events, days, aenderung)[0]["net"]`: die
+    Aenderungsgebuehr eines Items verteilt sich nach Stueck auf seine
+    Verkaeufe. Rein."""
+    import datetime as _dt
+    heute = _dt.date.today()
+    ab = heute - _dt.timedelta(days=days)
+    tage = {(ab + _dt.timedelta(days=i)).isoformat(): 0.0
+            for i in range(days + 1)}
+    zeigt = [e for e in events or () if e["date"] >= ab.isoformat()]
+    stueck = {}
+    for e in zeigt:
+        stueck[e["type_id"]] = stueck.get(e["type_id"], 0) + e["qty"]
+    for e in zeigt:
+        geb = float((aenderung or {}).get(e["type_id"]) or 0.0)
+        tag = str(e["date"])[:10]
+        tage[tag] = (tage.get(tag, 0.0) + e["net"]
+                     - geb * e["qty"] / max(1, stueck[e["type_id"]]))
+    return sorted(tage.items())
 
 
 def _fill(ladder, qty, buy=True):
@@ -1226,6 +2309,53 @@ def worthwhile_fill(sell_ladder, cutoff):
         last = price
     return {"qty": qty, "avg": (cost / qty if qty else 0.0),
             "last": last, "cost": cost}
+
+
+# STUFEN DER GESPEICHERTEN PREISLEITER (emm1728), als Vielfaches des besten
+# Preises: innerhalb einer Stufe wird gemittelt, das haelt den Fehler unter
+# der Stufenbreite und die Zeile je Item kurz.
+_LEITER_STUFEN = (1.0, 1.01, 1.02, 1.03, 1.05, 1.07, 1.1, 1.15, 1.2, 1.3,
+                  1.4, 1.6, 1.8, 2.0, 2.5, 3.0, 5.0, 10.0, float("inf"))
+
+
+def leiter_text(orders) -> str:
+    """Sell-Orders [(Preis, Stueck)] eines Items als kurzer Text
+    "preis:stueck preis:stueck ..." fuer den Markt-Scan (emm1728). Rein."""
+    orders = sorted((float(p), int(q)) for p, q in orders or ()
+                    if p and p > 0 and q and q > 0)
+    if not orders:
+        return ""
+    best, aus, i = orders[0][0], [], 0
+    for grenze in _LEITER_STUFEN:
+        isk = menge = 0
+        while i < len(orders) and orders[i][0] <= best * grenze:
+            isk += orders[i][0] * orders[i][1]
+            menge += orders[i][1]
+            i += 1
+        if menge:
+            aus.append("%.10g:%d" % (isk / menge, menge))
+    return " ".join(aus)
+
+
+def leiter_lesen(text) -> list:
+    """Gegenstueck zu `leiter_text` -> [(Preis, Stueck)], bester zuerst;
+    leer bei einem Scan von vor emm1728."""
+    aus = []
+    for teil in str(text or "").split():
+        p, _, q = teil.partition(":")
+        try:
+            aus.append((float(p), int(q)))
+        except ValueError:
+            return []
+    return aus
+
+
+def menge_aus_absatz(am_tag, tage, anteil) -> int:
+    """Vorgeschlagene Kaufmenge: Anteil am Verkauf mehrerer Tage, mindestens
+    1; 0 ohne bekannten Verkauf (emm1678). EINE Formel fuer "Suggested
+    quantity" der Shopping list und den Kaufpreis in Swing Trade (emm1728)."""
+    return (max(1, int(round(am_tag * tage * anteil)))
+            if (am_tag or 0) > 0 else 0)
 
 
 def fill_buy(sell_ladder, qty):
@@ -1513,6 +2643,243 @@ def mit_fremdem_einkauf(holdings: dict, lots: dict, merk=None,
     return aus
 
 
+def nach_handelsrolle(transactions, rollen) -> list:
+    """Die Transaktionen ohne die privaten Kaeufe eines "nur Seller"
+    (emm1666, Nutzer 26.12.2026: "eine genauere zuweiseung dass man sagen
+    kann buyer/seller oder beides ... Freddy allerdings verkauft nur, wenn
+    er etwas einkauft ist es meist eigenbedarf"). `rollen` =
+    {character_id: "seller" | "buyer"}; wer fehlt, macht beides.
+
+    VERKAEUFE BLEIBEN IMMER DRIN, auch die eines "nur Buyer": verkaufte Ware
+    ist weg, egal wer sie verkauft hat - sonst laegen alte Kaeufe fuer immer
+    im Topf und zoegen den Schnitt. Fuer den Preis rechnen "Buyer" und
+    "beides" deshalb gleich. Einen EINDEUTIG belegten Kauf eines Sellers
+    holt `order_kauf_abgleich_rollen` zurueck. Ohne Rollen kommt die Liste
+    unveraendert zurueck. Rein."""
+    if not rollen:
+        return transactions
+    return [t for t in transactions or ()
+            if not (t.get("is_buy")
+                    and rollen.get(t.get("character_id")) == "seller")]
+
+
+def order_kauf_abgleich_rollen_teile(orders, transactions, rollen=None,
+                               issued_alt=None, kauf_orders=()) -> dict:
+    """`order_kauf_abgleich` in zwei Schritten (emm1666, Nutzer 26.12.2026:
+    "wenn ein charakter nicht fuer etwas markiert ist ... aber ein Handel
+    ganz klar eindeutig zuweisbar ist ... dann muss es dennoch als Handel
+    zaehlen"): zuerst ohne die privaten Kaeufe der "nur Seller" - sonst
+    machte ein privater Kauf derselben Menge eine klare Zuordnung unklar.
+    Was dann noch offen ist, darf auch deren Kaeufe nehmen, wenn es
+    EINDEUTIG passt. Eigene Kaeufe gelten in beiden Schritten (emm1667).
+    Ein Kauf-Paket gilt nur einmal. Rein."""
+    orders = list(orders or ())
+    erst = yield from order_kauf_abgleich_teile(
+        orders, nach_handelsrolle(transactions, rollen),
+        issued_alt=issued_alt, eigene=True, kauf_orders=kauf_orders)
+    seller = {c for c, r in (rollen or {}).items() if r == "seller"}
+    if not seller:
+        return erst
+    tid = {o.get("order_id"): o.get("type_id") for o in orders}
+    weg = {(tid.get(k), v["kaeufer"], v["tag"]) for k, v in erst.items()}
+    aus = dict(erst)
+    _alle1822 = yield from order_kauf_abgleich_teile(
+        orders, transactions, issued_alt=issued_alt, eigene=True,
+        kauf_orders=kauf_orders)
+    for k, v in _alle1822.items():
+        if k not in aus and (tid.get(k), v["kaeufer"], v["tag"]) not in weg:
+            aus[k] = v
+    return aus
+
+
+order_kauf_abgleich_rollen = _in_einem_zug(order_kauf_abgleich_rollen_teile)
+
+
+ROLLE_WENIG = 0.2
+
+
+def handelsrollen_vorschlag(transactions, offen, mitglieder) -> dict:
+    """{character_id: {"kauf", "verkauf", "rolle"}} - wie viel ISK jeder ge-
+    und verkauft hat, und welche Rolle dazu passt (None = keine Aussage).
+    `offen` = {character_id: Items in eigenen Sell-Orders}, `mitglieder` =
+    die Handels-Charaktere.
+
+    DER UMSATZ ALLEIN REICHT NICHT (emm1666, gemessen an seinen Daten): Fredy
+    kaufte fuer 3,6 und verkaufte fuer 55,0 Mrd, Gotflow fuer 3,1 und 50,8 -
+    fast gleich. Gotflow kauft aber Ware, die ANDERE verkaufen (Reactive
+    Armor Hardener); als "Seller" ginge deren Einkaufspreis verloren. Auch
+    "nur er hat das je gekauft" trennt die beiden nicht (ebenfalls gemessen:
+    ein anderer kaufte es frueher einmal). Deshalb wird es AUSPROBIERT:
+    verliert ein Item, das ein ANDERER gerade anbietet, seinen Einkaufspreis,
+    wenn die Kaeufe dieses Charakters nicht zaehlen (`aggregate_holdings`)?
+    nur wenn NICHTS verloren geht, heisst der Vorschlag "seller". Einen
+    Vorschlag "buyer" gibt es nicht - er wuerde an keinem Preis etwas
+    aendern (`nach_handelsrolle`).
+    Ohne bekannte Sell-Orders keine Aussage. Rein."""
+    mitglieder = {int(c) for c in mitglieder or ()}
+    aus = {c: {"kauf": 0.0, "verkauf": 0.0, "rolle": None}
+           for c in mitglieder}
+    txs = [t for t in transactions or () if t.get("character_id") in aus]
+    for t in txs:
+        aus[t["character_id"]]["kauf" if t["is_buy"] else "verkauf"] += (
+            t["quantity"] * t["unit_price"])
+    if not any((offen or {}).values()):
+        return aus
+    for cid, e in aus.items():
+        if not 0 < e["kauf"] <= ROLLE_WENIG * e["verkauf"]:
+            continue
+        # nur Items, die er gekauft hat und ein anderer gerade anbietet -
+        # jedes Item rechnet fuer sich, der Rest aendert sich nicht
+        fremd = set()
+        for c, items in offen.items():
+            if c != cid and c in mitglieder:
+                fremd |= set(items)
+        fremd &= {t["type_id"] for t in txs
+                  if t["is_buy"] and t["character_id"] == cid}
+        teil = [t for t in txs if t["type_id"] in fremd]
+        mit = aggregate_holdings(teil, paar=mitglieder)
+        ohne = aggregate_holdings(nach_handelsrolle(teil, {cid: "seller"}),
+                                  paar=mitglieder)
+        verloren = {tid for tid in mit if tid not in ohne}
+        if not verloren:
+            e["rolle"] = "seller"
+    return aus
+
+
+# (emm1665) Ab wie viel bekannten Kaeufen gilt ein Einkaufspreis als belegt?
+EINKAUF_BELEGT_AB = 0.9
+
+
+def nur_belegter_einkauf(holdings, gesamt=None, fremd=None, bau=None,
+                         mix=None, team=None, alle=None, merk=None,
+                         preise=None) -> dict:
+    """LIEBER KEIN EINKAUFSPREIS ALS EIN HOCHGERECHNETER (emm1665, Nutzer
+    26.12.2026: "wie koennen wir dieses System sicherr und zuverlaessig
+    machne ? wenn etwas sehr unklar ist, lieber weglassen als falsche
+    versprechungen"). GEMESSEN: Fredy hat 75 Retribution, bekannt sind 4
+    Kaeufe - deren Preis galt fuer alle 75; bei 22 von 428 Sell-Orders
+    deckten die bekannten Kaeufe weniger als 90 %.
+
+    `holdings` kommt aus `mit_fremdem_einkauf`. Ein Kaufpreis bleibt nur,
+    wenn die bekannten Kaeufe (`lot_qty` = eigene Lose bzw. der Topf des
+    Teams, plus `fremd` = Hub-Kaeufe der anderen) mindestens
+    `EINKAUF_BELEGT_AB` der Stueck decken. Sonst wird er 0 = unbekannt, und
+    `merk` bekommt {type_id: (bekannte Kaeufe, Stueck)} fuer den Hinweis.
+
+    `gesamt` {type_id: Stueck} = Hangar und Sell-Orders dieses Charakters;
+    `team` = dasselbe fuer ALLE Handels-Charaktere zusammen (sie teilen sich
+    einen Topf - sonst deckten dieselben 2 Kaeufe zwei Bestaende).
+    `alle` {type_id: (Kaeufe, Stueck)} ueber alle Charaktere: braucht der
+    Charakter die Kaeufe der ANDEREN, muessen die Kaeufe insgesamt reichen -
+    sonst zaehlte derselbe Hub-Kauf bei mehreren Verkaeufern.
+
+    AUSGENOMMEN: Zeilen aus gekauft + gebaut (`mix`) und Items mit bekannten
+    Baukosten (`bau`) - dort traegt der Rest schon die Baukosten
+    (emm1330). Ohne `lot_qty` (Bestand aus den Transaktionen) ist die Menge
+    per Bauart gedeckt. Die Eingabe wird nicht veraendert. Rein."""
+    aus = {}
+    for tid, h in holdings.items():
+        aus[tid] = h
+        eigen = h.get("lot_qty")
+        if (not (h.get("avg_buy") or 0) > 0 or eigen is None
+                or tid in (mix or {}) or _bau_stueckkosten(bau, tid) > 0):
+            continue
+        menge = max(h.get("quantity") or 0, (gesamt or {}).get(tid) or 0,
+                    (team or {}).get(tid) or 0)
+        bekannt = eigen + (((fremd or {}).get(tid) or {}).get("quantity") or 0)
+        if (alle is not None and eigen < menge * EINKAUF_BELEGT_AB
+                and bekannt >= menge * EINKAUF_BELEGT_AB):
+            _k, _m = alle.get(tid) or (0, 0)
+            if _k < _m * EINKAUF_BELEGT_AB:
+                bekannt, menge = _k, _m
+        if bekannt < menge * EINKAUF_BELEGT_AB:
+            aus[tid] = dict(h, avg_buy=0.0)
+            if preise is not None:      # emm1670: was die bekannten kosteten
+                preise[tid] = float(h["avg_buy"])
+            if merk is not None:
+                merk[tid] = (int(bekannt), int(menge))
+        elif merk is not None:
+            merk.pop(tid, None)       # inzwischen gedeckt
+    return aus
+
+
+def klare_einkaeufe(transactions, gesamt, bau=None) -> dict:
+    """{type_id: {"quantity", "avg_buy", "oldest", "orte", "kaeufer",
+    "stueck"}} - Items, bei denen KLAR ist, woher die Ware kommt (emm1669,
+    Nutzer 26.12.2026: "ich will nicht anhacken, wenn nichts zugeordnet werden
+    kannn, aber dennoch klar ist wer gekauft hat und wer verkauft dann weiss
+    moma ja den Preis und kann ihn ueberall einsetzen").
+
+    GEMESSEN: Fredy verkauft einen Reactive Armor Hardener, Gotflow kaufte ihn
+    fuer 1'401'000 - in einer Struktur. Kaeufe anderer zaehlten bis dahin nur
+    an Handels-Hubs oder mit Haken bei "Trading characters".
+
+    KLAR heisst: jeder Verkauf nimmt zuerst die EIGENEN Kaeufe des
+    Verkaeufers (wie Profits), dann die der anderen, jeweils das aelteste
+    Los zuerst. Was dann noch liegt, hat genau EIN Charakter
+    gekauft, und es deckt mindestens `EINKAUF_BELEGT_AB` aller Stueck, die
+    ueberhaupt da sind (`gesamt`: Hangar und Sell-Orders aller). Zwei Kaeufer,
+    zu wenige Kaeufe oder bekannte Baukosten (`bau`) -> nicht klar. Rein."""
+    from collections import defaultdict, deque
+    lose = defaultdict(deque)
+    for t in sorted(transactions or (), key=_tx_folge):
+        dq = lose[t["type_id"]]
+        menge = t["quantity"]
+        if t["is_buy"]:
+            dq.append([menge, t["unit_price"] + (t.get("buy_fee") or 0.0),
+                       t["date"], t.get("location_id"),
+                       t.get("character_id")])
+            continue
+        # (Fund der Gegenpruefung) mit EINEM Topf ohne diesen Vorrang galt
+        # ein laengst verkaufter Kauf als der, der noch liegt.
+        for _eigene in (True, False):
+            for _l in dq:
+                if menge <= 0:
+                    break
+                if _l[0] > 0 and (not _eigene
+                                  or _l[4] == t.get("character_id")):
+                    n = min(menge, _l[0])
+                    _l[0] -= n
+                    menge -= n
+        while dq and dq[0][0] <= 0:
+            dq.popleft()
+    aus = {}
+    for tid, dq in lose.items():
+        dq = [_l for _l in dq if _l[0] > 0]
+        stueck = (gesamt or {}).get(tid) or 0
+        liegt = sum(_l[0] for _l in dq)
+        kaeufer = {_l[4] for _l in dq}
+        if (stueck <= 0 or liegt < stueck * EINKAUF_BELEGT_AB
+                or len(kaeufer) != 1 or None in kaeufer
+                or _bau_stueckkosten(bau, tid) > 0):
+            continue
+        orte = {}
+        for _l in dq:
+            orte[_l[3]] = orte.get(_l[3], 0) + _l[0]
+        aus[tid] = {"quantity": liegt,
+                    "avg_buy": sum(_l[0] * _l[1] for _l in dq) / liegt,
+                    "oldest": min(_l[2] for _l in dq)[:10], "orte": orte,
+                    "kaeufer": int(kaeufer.pop()), "stueck": stueck}
+    return aus
+
+
+def fremd_mit_klaren(fremd, klar, eigen, seller=()) -> dict:
+    """Die Kaeufe der anderen (`fremde_hub_lose`) samt der klaren Faelle
+    (`klare_einkaeufe`) fuer eine Ansicht (emm1669). `eigen` = die Charaktere,
+    deren Kaeufe diese Ansicht schon selbst traegt - ausser die der "nur
+    Seller" (`seller`), die stehen nirgends sonst. Decken die Hub-Kaeufe
+    schon, bleibt alles, wie es ist. Neues dict. Rein."""
+    aus = dict(fremd or {})
+    for tid, k in (klar or {}).items():
+        if k["kaeufer"] in eigen and k["kaeufer"] not in seller:
+            continue
+        if ((aus.get(tid) or {}).get("quantity") or 0) >= (
+                k["stueck"] * EINKAUF_BELEGT_AB):
+            continue
+        aus[tid] = k
+    return aus
+
+
 def holding_mit_einkauf(h, avg_buy, target):
     """Eine fertig bewertete Zeile (`Holding`) mit einem ANDEREN
     Einkaufspreis neu bewerten - Marge, Gewinn und Marke nach denselben drei
@@ -1526,4 +2893,34 @@ def holding_mit_einkauf(h, avg_buy, target):
     return dataclasses.replace(
         h, avg_buy=avg_buy, margin_pct=margin,
         profit_total=(h.net_unit - avg_buy) * h.quantity,
-        flag=margin >= target)
+        flag=margin >= target, jahr_preis=False)      # emm1674: echter Preis
+
+
+JAHR_PREIS_MIN_TAGE = 30        # weniger Handelstage: lieber kein Preis
+
+
+def jahr_preis(history) -> float:
+    """Der JAHRESSCHNITT eines Items - der Ersatz fuer einen Einkaufspreis,
+    den niemand mehr kennt (emm1674). 0.0 = zu wenige Handelstage.
+
+    NUTZER 26.12.2026 (Megacyte, Liquid Ozone, Signal-25: vor dem 10.06.2026
+    gekauft, davor hat Eve MoMa keine Daten): "wir nehmen den Jahres
+    Durchscnittspreis vom Item und versuchen es ueber dem durchschnitt wieder
+    in verkauf zu stellen das aber auch so anzeigen ... das man es nicht
+    weiss". GEMESSEN an 292 Items mit bekanntem Kauf: der MEDIAN der
+    Tagespreise liegt bei 81 % hoechstens 25 % daneben, bei 47 % hoechstens
+    10 % (Schnitt nach Menge: 80 % / 39 %) - einzelne Ausreisser verschieben
+    ihn kaum. Rein."""
+    import statistics
+    p = sorted(float(r.get("average") or 0.0)
+               for r in fenster_nach_datum(history, 365)
+               if (r.get("average") or 0) > 0)
+    return float(statistics.median(p)) if len(p) >= JAHR_PREIS_MIN_TAGE else 0.0
+
+
+def jahr_preis_erlaubt(name) -> bool:
+    """Blaupausen und Formeln bekommen KEINEN Jahresschnitt (emm1674): eine
+    Kopie traegt dieselbe Nummer wie das Original und haette sonst dessen
+    Preis als Einkauf. Rein."""
+    return not str(name or "").strip().endswith(
+        ("Blueprint", "Reaction Formula"))

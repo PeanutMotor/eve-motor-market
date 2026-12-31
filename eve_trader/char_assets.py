@@ -61,6 +61,66 @@ def orte_mengen(assets):
     return out
 
 
+def platz_art(flag):
+    """What kind of bay an ESI `location_flag` is (emm1890): "fitted",
+    "cargo", "fleet", "ships", "drones", "fighters", "fuel", "hold",
+    "safety", "deliveries" - or "" for a plain hangar/container slot."""
+    f = str(flag or "")
+    if f.startswith(("HiSlot", "MedSlot", "LoSlot", "RigSlot",
+                     "SubSystemSlot", "ServiceSlot")):
+        return "fitted"
+    if f.startswith("Fighter"):
+        return "fighters"
+    if f.startswith("Specialized") or f.endswith("Hold"):
+        return "fuel" if f == "SpecializedFuelBay" else "hold"
+    return {"Cargo": "cargo", "FleetHangar": "fleet",
+            "ShipHangar": "ships", "DroneBay": "drones",
+            "AssetSafety": "safety", "Deliveries": "deliveries"}.get(f, "")
+
+
+def orte_plaetze(assets):
+    """{root_location_id: {type_id: {place: qty}}} - WHERE inside a station
+    an item sits (emm1890, user 30.12.2026: "waere schoen wenn Assets
+    anzeigen wuerde wo, wo drin also auch wie der Container heisst und oder
+    Welches Schiff auch Fleethangar usw").
+
+    `place` = the chain from the inside out: ((parent item_id, parent
+    type_id, bay), ...); () = loose in the hangar. The seven slots of one
+    ship are ONE place ("fitted"). Same rows as `orte_mengen`: the places
+    of an item always add up to its quantity there."""
+    wurzeln = container_wurzeln(assets)
+    zeile = {}
+    for a in (assets or []):
+        try:
+            zeile[int(a["item_id"])] = (int(a["type_id"]),
+                                        int(a.get("location_id") or 0),
+                                        platz_art(a.get("location_flag")),
+                                        int(a.get("quantity") or 1))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out = {}
+    for iid, (tid, _l, _a, qty) in zeile.items():
+        ort = wurzeln.get(iid)
+        if not ort:
+            continue
+        kette, i = [], iid
+        while zeile[i][1] in zeile:         # Kreise haben keine Wurzel
+            eltern = zeile[i][1]
+            kette.append((eltern, zeile[eltern][0], zeile[i][2]))
+            i = eltern
+        if not kette and zeile[i][2] in ("safety", "deliveries"):
+            kette.append((0, 0, zeile[i][2]))
+        je = out.setdefault(int(ort), {}).setdefault(tid, {})
+        je[tuple(kette)] = je.get(tuple(kette), 0) + qty
+    return out
+
+
+def behaelter_ids(plaetze):
+    """item_ids of every container/ship named in `orte_plaetze` (emm1890)."""
+    return {p[0] for je in (plaetze or {}).values()
+            for orte in je.values() for k in orte for p in k if p[0]}
+
+
 def _worte(text):
     """Lower-case `text` with everything that is not a letter or digit
     turned into a blank, single-spaced: "Hammerhead II" -> "hammerhead ii",

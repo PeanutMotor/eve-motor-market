@@ -87,3 +87,6 @@ werkzeuge/sicherung.bat
 werkzeuge/git_commit_push.bat
 *_bericht.txt
 UEBERGABE_FABLE.md
+
+# Videos und Sprecher-Skripte (30.12.2026): nur lokal, nie ins Repo
+videos/

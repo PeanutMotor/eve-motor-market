@@ -138,6 +138,13 @@ GOLD = "#F2A23C"          # Mitte. WAR identisch mit AMBER; seit emm834
                           # ist AMBER gedaempft, das LOGO bleibt kraeftig.
 GOLD_TIEF = "#B87326"     # unterer Verlaufspunkt + Innenkante
 LOGO_KERN = "#0B0F17"     # Wabenfuellung, dunkler als BG fuer Kontrast
+# Das gezeichnete Logo der Seitenleiste (emm1717) - die Farben SEINER
+# Vorlage logo.png, in jedem Farbschema gleich.
+LOGO_HELL = "#00CFFF"
+LOGO_TIEF = "#0067A6"
+LOGO_GRUND = "#02101B"
+TOUR_GRUND = "#03060B"    # Tour-Fenster: klar dunkler als BG (emm1851)
+LOGO_KERN_WEISS = "#FFFFFF"
 RED = "#F5615D"      # HELLER als vorher: war mit 4,1:1 auf PANEL unter der
                      # Lesbarkeitsschwelle (emm834). Bleibt bewusst im
                      # ORANGE-Rot: ein rosigeres Rot kam der Planfarbe
@@ -391,7 +398,7 @@ def tiefe(grund, staerke=0.20):
     Grund als Schatten, Aufhellen nur auf dunklem."""
     _oben = _stufe(grund, -staerke * 0.35)
     _unten = _stufe(grund, -staerke)
-    return (f"qlineargradient(x1:0, y1:0, x2:0.2, y2:1, "
+    return (f"qlineargradient(x1:0, y1:0, x2:0, y2:1, "
             f"stop:0 {_oben}, stop:0.45 {grund}, stop:1 {_unten})")
 
 
@@ -420,6 +427,19 @@ def vorhang(alpha):
     wirkt er sogar deutlicher als auf dunklem.
     """
     return f"rgba(10,15,20,{alpha})"
+
+
+def vorhang_farbe(alpha):
+    """`vorhang` als QColor, fuer selbst Gemaltes (emm1721)."""
+    from PySide6.QtGui import QColor
+    return QColor(10, 15, 20, int(255 * alpha))
+
+
+def auf_vorhang(name):
+    """Die Farbe `name` fuer Text AUF dem Vorhang. Der bleibt auch im hellen
+    Theme dunkel - dessen dunkle Schrift waere darauf nicht zu lesen."""
+    return _VORGABE_WERTE.get(name, globals()[name]) if THEME_HELL \
+        else globals()[name]
 
 
 def theme_namen():
@@ -626,7 +646,6 @@ FS_SMALL = "11px"     # dichte Nebeninfo (Tabellen-Details, Balkentext)
 FS_BASE = "13px"      # Grundschrift (globales QSS unten)
 FS_H2 = "15px"        # Ueberschriften, Tabs, KPI-Titel
 FS_KPI = "19px"       # grosse Kennzahlen (Karten)
-MONO = "Consolas, monospace"   # NUR fuer Zahlen/Kennwerte (Terminal-Optik)
 
 # INDUSTRIE-SCHRIFT (Nutzer, Sitzung 8: "haettest du einen Industry-Font im
 # Petto?"). EVEs eigene UI-Schrift (Shentox) ist lizenziert und darf nicht
@@ -641,6 +660,11 @@ MONO = "Consolas, monospace"   # NUR fuer Zahlen/Kennwerte (Terminal-Optik)
 # erste gefundene Familie nach vorn. Kein Code-Eingriff noetig.
 FONT_STACK = ['"Bahnschrift"', '"Segoe UI"', '"Inter"', "sans-serif"]
 FONT = ", ".join(FONT_STACK)
+# KENNZAHLEN IN DERSELBEN SCHRIFT WIE ALLES (emm1876, Nutzer 30.12.2026 am
+# Vergleichsbild: "C ja"). Bis dahin stand hier Consolas; in den Listen und im
+# Cockpit war sie laengst weg, daneben standen Reste im Terminal-Look. EINE
+# Stelle: wer nur die Zahlen aendern will, aendert MONO.
+MONO = FONT
 
 # ---------------------------------------------------------------------
 # KANTENRUNDUNG - EINE STELLE (emm885)
@@ -676,7 +700,7 @@ def load_custom_fonts():
     gefundene Familie an den Anfang der Kette. Ohne eigene Dateien bleibt
     es bei Bahnschrift. Fehler sind bewusst folgenlos - eine kaputte
     Schriftdatei darf den Programmstart nicht verhindern."""
-    global FONT, QSS
+    global FONT, MONO, QSS
     ordner = asset_pfad("fonts")
     if not _os.path.isdir(ordner):
         return []
@@ -694,7 +718,7 @@ def load_custom_fonts():
             continue
     if familien:
         alt = FONT
-        FONT = ", ".join([f'"{familien[0]}"'] + FONT_STACK)
+        FONT = MONO = ", ".join([f'"{familien[0]}"'] + FONT_STACK)
         QSS = QSS.replace(alt, FONT)
     return familien
 
@@ -741,6 +765,20 @@ _SPIN_DOWN = asset_pfad("spin_down.svg")
 ZELL_POLSTER_V = 12
 
 # de_scan2: aus  (das Stylesheet ist CSS mit deutschen BEGRUENDUNGS-Kommentaren - nichts davon ist Anzeigetext)
+# Karten sind 15 % dunkler als ihre Farbe (emm1702, Nutzer 26.12.2026: "die
+# karten selbst auch dunkler", "ueberall in ganz moma", "15% dunkler").
+KARTE_DUNKLER = 0.15
+
+
+def karte(farbe):
+    """'#RRGGBB' -> dieselbe Farbe als Kartengrund (helles Theme: gleich)."""
+    if THEME_HELL:
+        return farbe
+    m = 1.0 - KARTE_DUNKLER
+    return "#" + "".join(f"{round(int(farbe[i:i + 2], 16) * m):02X}"
+                         for i in (1, 3, 5))
+
+
 def _qss_bauen():
     """Das globale Stylesheet aus den AKTUELLEN Farben bauen.
 
@@ -786,7 +824,7 @@ QLabel#Muted {{ color: {MUTED}; }}
 QLabel#KpiValue {{ font-family: {MONO}; font-size: 15px; color: {TEXT}; }}
 
 QFrame#Card {{
-    background: {PANEL};
+    background: {karte(PANEL)};
     border: 1.5px solid {BORDER};
     border-radius: {RAD_GROSS};
 }}
@@ -850,6 +888,8 @@ QPushButton:pressed {{ background: {PANEL2}; padding: 7px 12px 3px 12px; }}
 QPushButton#Primary {{ background: {CYAN_FILL}; color: {CYAN_ON_FILL}; border: 1px solid {CYAN}; font-weight: 600; }}
 QPushButton#Primary:hover {{ background: {CYAN_FILL_HOVER}; border: 1px solid {CYAN}; padding: 3px 12px 7px 12px; }}
 QPushButton#Primary:pressed {{ background: {CYAN_FILL_PRESS}; border: 1px solid {CYAN}; padding: 7px 12px 3px 12px; }}
+QPushButton:disabled {{ background: {PANEL2}; color: {MUTED}; border: 1px solid {PANEL_HELL}; }}
+QPushButton#Primary:disabled {{ background: {PANEL2}; color: {MUTED}; border: 1px solid {PANEL_HELL}; font-weight: 600; }}
 QPushButton#Danger:hover {{ border-color: {RED}; color: {RED}; padding: 3px 12px 7px 12px; }}
 QPushButton#Danger:pressed {{ background: {PANEL2}; padding: 7px 12px 3px 12px; }}
 
@@ -922,8 +962,11 @@ QHeaderView::section {{
     letter-spacing: 0.5px;
     text-transform: uppercase;
 }}
+/* emm1767: ohne den weissen Rahmen von Windows 11 um die angeklickte Zelle -
+   die markierte Zeile ist schon farbig */
+QTableView, QTreeView, QListView {{ outline: 0; }}
 QTableWidget::item {{ padding: 5px 6px; border-bottom: 1px solid {PANEL2}; }}
-QTableWidget::item:selected {{ background: #1E3A40; color: {CYAN}; }}
+QTableWidget::item:selected {{ background: {CYAN_FILL if THEME_HELL else '#1E3A40'}; color: {CYAN}; }}
 QTreeWidget {{ background: {PANEL}; border: 1px solid {BORDER}; color: {TEXT};
     alternate-background-color: {PANEL2};
     font-family: {FONT}; }}
@@ -932,12 +975,18 @@ QTreeView::branch:has-children:closed {{ image: url({_BRANCH[bool(THEME_HELL)][0
 QTreeView::branch:has-children:open {{ image: url({_BRANCH[bool(THEME_HELL)][1]}); }}
 QTreeView::branch:has-children:closed:hover {{ image: url({_BRANCH_HOVER[0]}); }}
 QTreeView::branch:has-children:open:hover {{ image: url({_BRANCH_HOVER[1]}); }}
-QTreeWidget::item:selected {{ background: #1E3A40; color: {CYAN}; }}
+QTreeWidget::item:selected {{ background: {CYAN_FILL if THEME_HELL else '#1E3A40'}; color: {CYAN}; }}
 
 QStatusBar {{ background: {PANEL2}; color: {MUTED}; border-top: 1px solid {BORDER}; }}
 QScrollBar:vertical {{ background: {BG}; width: 10px; }}
 QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: {RAD_KLEIN}; }}
 QScrollBar::handle:vertical:hover {{ background: {CYAN}; }}
+QScrollBar:horizontal {{ background: {BG}; height: 10px; }}
+QScrollBar::handle:horizontal {{ background: {BORDER}; border-radius: {RAD_KLEIN}; min-width: 30px; }}
+QScrollBar::handle:horizontal:hover {{ background: {CYAN}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0px; height: 0px; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; border: none; }}
 QToolTip {{
     background: {PANEL2};
     color: {TEXT};
@@ -1107,6 +1156,35 @@ def amber_rahmen_knopf():
             f"QPushButton:hover{{background:{toenung(AMBER, 0.16)};}}"
             f"QPushButton:disabled{{border:1.5px solid {AMBER_DIM}; "
             f"color:{AMBER_DIM};}}")
+
+
+def amber_voll_knopf():
+    """Der helle Takt eines blinkenden `amber_rahmen_knopf` (emm1749): Masse,
+    Rahmen und Schrift gleich, nur die Flaeche ist ganz amber."""
+    return (f"QPushButton{{border:1.5px solid {AMBER}; border-radius:{RAD}; "
+            f"padding:7px 16px; color:{BG}; background:{AMBER}; "
+            f"font-weight:700; font-size:15px;}}"
+            f"QPushButton:hover{{border-color:{CYAN};}}")
+
+
+def leiser_knopf():
+    """Die SELTEN gebrauchten Knoepfe oben rechts (emm1510, Nutzer
+    21.12.2026 am Bild der Kopfleiste: "alle diese Knoepfe duerfen weniger
+    eyecatchie sein. diese knoepfe braucht man so gut wie nie lasse die
+    ruhig klein und unscheinbar"). Keine Flaeche, kein sichtbarer Rahmen,
+    gedaempfte kleine Schrift; erst unter der Maus Rahmen und volle
+    Schriftfarbe. Der Rahmen ist in Ruhe durchsichtig, aber DA - sonst
+    spraenge die Leiste beim Ueberfahren. Gilt fuer QPushButton und fuer
+    das Sprach-Auswahlfeld daneben (ein Stil, damit sie gleich aussehen)."""
+    return (f"QPushButton, QComboBox{{background:transparent; "
+            f"border:1px solid transparent; border-radius:{RAD}; "
+            f"padding:2px 8px; color:{MUTED}; font-size:{FS_SMALL}; "
+            f"font-weight:400;}}"
+            f"QPushButton:hover, QComboBox:hover{{border-color:{BORDER}; "
+            f"color:{TEXT};}}"
+            f"QPushButton:disabled{{color:{MUTED}; "
+            f"border:1px solid transparent;}}"
+            f"QComboBox::drop-down{{border:none; width:14px;}}")
 
 
 def kopier_knopf_stil():

@@ -1,6 +1,7 @@
 """Configuration, constants and persisted user settings."""
 import json
 import os
+import re
 import time as _time873      # emm873: Drosselung der Ordner-Pruefung
 
 # ORDNERNAME FUER DIE NUTZERDATEN.
@@ -169,7 +170,12 @@ def effective_broker_fee(broker_level: int, faction_standing: float = 0.0,
     lvl = max(0, min(5, int(broker_level)))
     fee = (BROKER_FEE_BASE - 0.3 * lvl
            - 0.03 * faction_standing - 0.02 * corp_standing)
-    return round(max(1.0, min(5.0, fee)), 3)
+    # (emm1546) ACHT STELLEN STATT DREI. Nutzer 23.12.2026 mit Bild des
+    # Verkaufsfensters (2'200 x 702.90): das Spiel zog 15'868.31 ISK Broker
+    # Fee ab, MoMa rechnete 15'865.86 - sein Satz ist 1,02615854 %, die
+    # Rundung auf 1,026 % machte 2,46 ISK Unterschied (sechs Stellen
+    # laegen noch einen Cent daneben: 15'868.32).
+    return round(max(1.0, min(5.0, fee)), 8)
 
 
 # ---- GEBUEHR FUERS AENDERN EINER ORDER (emm908) ---------------------------
@@ -195,15 +201,23 @@ def effective_broker_fee(broker_level: int, faction_standing: float = 0.0,
 # (50-80 %), CCPs eigener Dev-Blog 5 Prozentpunkte (50-75 %). Hier gilt
 # CCP als Primaerquelle. Aendert sich das je, ist DIESE Stelle zu
 # aendern - und sonst nichts (Regel 9).
+#
+# KORRIGIERT am 23.12.2026 (emm1543) - AM WALLET GEMESSEN: bei 45
+# ungefuellten Orders des Nutzers (28 Verkauf, 17 Kauf; Jita, Advanced
+# Broker Relations V) ist die Buchung fuers Aendern genau 0,20 x volle
+# Broker Fee - nie 0,25. Also 6 Prozentpunkte je Level (50-80 %), wie das
+# EVE-University-Wiki sagt; die 5 Punkte aus dem Dev-Blog rechneten die
+# Gebuehr auf Level V um ein Viertel zu hoch. Gemessen ist NUR Level V.
 RELIST_RABATT_BASIS = 0.50       # ohne den Skill
-RELIST_RABATT_JE_LEVEL = 0.05    # je Level Advanced Broker Relations
+RELIST_RABATT_JE_LEVEL = 0.06    # je Level Advanced Broker Relations
 GEBUEHR_MINIMUM_ISK = 100.0      # CCP: "minimum charge of 100 ISK"
 
 
 def relist_rabatt(adv_broker_level: int = 0) -> float:
-    """Der Relist-Rabatt RD als Anteil (0.50 bis 0.75)."""
+    """Der Relist-Rabatt RD als Anteil (0.50 bis 0.80, emm1543)."""
     lvl = max(0, min(5, int(adv_broker_level or 0)))
-    return RELIST_RABATT_BASIS + RELIST_RABATT_JE_LEVEL * lvl
+    # gerundet: 0.5 + 0.06 * 3 ist als Gleitkommazahl 0.6799999999999999
+    return round(RELIST_RABATT_BASIS + RELIST_RABATT_JE_LEVEL * lvl, 6)
 
 
 def kosten_je_stueck(einkauf: float, gebuehr_summe: float,
@@ -416,6 +430,16 @@ DEFAULT_SETTINGS = {
     # sagt das ("Corp hangars are ON, but no division is selected"). Nur
     # fuers Bauen (Bauplan, Runplaner, Blueprints) - nicht Portfolio, nicht
     # Profits (Nutzer, 16.09.2026).
+    # (emm1533) True = Shopping list, Sell list und Order update holen ihre
+    # Preise beim Oeffnen selbst; False = nur auf Knopfdruck (Discord-Wunsch).
+    # STANDARD NUR AUF KNOPFDRUCK seit emm1878 (Nutzer 30.12.2026 mit Bild
+    # seiner Einstellungen: "das sollen die Standard-Einstellungen sein") -
+    # ersetzt "Vorgabe an". Wer schon selbst gewaehlt hat, behaelt es.
+    "auto_preise_laden": False,
+    # (emm1682) AUSSEHEN: "holo" (Vorgabe) / "ruhig" (ohne Bewegung) /
+    # "klassisch" (Karten, Leisten und Zahlen wie bis 1.1.9). Nutzer
+    # 26.12.2026: "wenn ein nutzer erstmal noch beim alten bleiben will".
+    "ui_stil": "holo",
     "use_corp": True,
     # Welche der sieben Corp-Hangars (Divisions 1..7) zaehlen. STANDARD
     # ALLE SIEBEN (Nutzer-Entscheid 19.09.2026: "alle Corp Divisions auf
@@ -734,13 +758,48 @@ def settings_path() -> str:
     return os.path.join(app_data_dir(), "settings.json")
 
 
+# Wie lange auf eine Datei gewartet wird, die ein anderes Programm gerade
+# festhaelt (emm1810) - Virenscanner und Sicherungen tun das auf Windows
+# regelmaessig fuer einen Augenblick.
+_SPERRE_VERSUCHE = 20
+_SPERRE_PAUSE_S = 0.1
+
+
+def _settings_lesen(path) -> str:
+    """Den Text der settings.json (emm1810). Ist die Datei nur GESPERRT, wird
+    kurz gewartet: vorher galt das als "unlesbar" - die gute Datei wurde
+    beiseitegelegt und Eve MoMa startete mit den Vorgaben."""
+    import time as _t
+    for n in range(_SPERRE_VERSUCHE):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        except PermissionError:
+            if n + 1 >= _SPERRE_VERSUCHE:
+                raise
+            _t.sleep(_SPERRE_PAUSE_S)
+    return ""
+
+
+def _tauschen(tmp_path, ziel) -> None:
+    """`os.replace`, das eine kurz gesperrte Zieldatei abwartet (emm1810)."""
+    import time as _t
+    for n in range(_SPERRE_VERSUCHE):
+        try:
+            os.replace(tmp_path, ziel)
+            return
+        except PermissionError:
+            if n + 1 >= _SPERRE_VERSUCHE:
+                raise
+            _t.sleep(_SPERRE_PAUSE_S)
+
+
 def load_settings() -> dict:
     path = settings_path()
     data = dict(DEFAULT_SETTINGS)
     if os.path.exists(path):
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data.update(json.load(f))
+            data.update(json.loads(_settings_lesen(path)))
         except Exception:
             # NICHT STILL UEBERGEHEN (Nutzer-Befund Sitzung 11: auf einem
             # zweiten Rechner standen ploetzlich die Vorgaben statt der
@@ -878,14 +937,31 @@ def bauplan_archiv_anzahl() -> int:
 
     GEMERKT (emm1470): die Seite "My build plans" fragt dreimal, und beim
     Nutzer sind es 20 MB. Gezaehlt wird neu, sobald sich die Datei aendert
-    (Pfad, Groesse, Aenderungszeit)."""
+    (Pfad, Groesse, Aenderungszeit). AUCH UEBER DEN NEUSTART HINWEG
+    (emm1825): das Zaehlen hielt den Start 0,6 s an - die Zahl liegt mit
+    Groesse und Aenderungszeit in einer kleinen Datei daneben."""
     try:
         pfad = bauplan_archiv_path()
         st = os.stat(pfad)
         sig = (pfad, st.st_size, st.st_mtime_ns)
         if _ARCHIV_ANZAHL["sig"] != sig:
-            with open(pfad, encoding="utf-8") as f:
-                n = len(json.load(f) or [])
+            _da = [st.st_size, st.st_mtime_ns]
+            n = None
+            try:
+                with open(pfad + ".count", encoding="utf-8") as f:
+                    _alt = json.load(f)
+                if _alt[:2] == _da:
+                    n = int(_alt[2])
+            except Exception:
+                pass
+            if n is None:
+                with open(pfad, encoding="utf-8") as f:
+                    n = len(json.load(f) or [])
+                try:
+                    with open(pfad + ".count", "w", encoding="utf-8") as f:
+                        json.dump(_da + [n], f)
+                except OSError:
+                    pass
             _ARCHIV_ANZAHL.update({"sig": sig, "n": n})
         return _ARCHIV_ANZAHL["n"]
     except Exception:
@@ -968,7 +1044,7 @@ def _archiv_schreiben(liste) -> bool:
             json.dump(liste, f, separators=(",", ":"))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, bauplan_archiv_path())
+        _tauschen(tmp, bauplan_archiv_path())
         return True
     except Exception:
         try:
@@ -978,12 +1054,95 @@ def _archiv_schreiben(liste) -> bool:
         return False
 
 
+_ARCHIV_VORAB = {"sig": None, "plaene": None}
+
+
+def _archiv_sig():
+    try:
+        pfad = bauplan_archiv_path()
+        st = os.stat(pfad)
+        return (pfad, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _json_in_teilen(text, i, tiefe, lesen=json.JSONDecoder().raw_decode,
+                    leer=re.compile(r"[ \t\n\r]*").match):
+    """(Wert, Ende) wie `raw_decode`, aber die obersten `tiefe` Ebenen Stueck
+    fuer Stueck (emm1830): `json` haelt den Python-Schluessel bis zum Ende
+    eines Stuecks, ein einzelner Plan mit 5 MB hielt das Fenster 0,1 s an.
+    Kaputter Text: ValueError oder IndexError, wie sonst auch."""
+    z = text[i]
+    if tiefe <= 0 or z not in "[{":
+        return lesen(text, i)
+    zu, aus = ("]", []) if z == "[" else ("}", {})
+    i = leer(text, i + 1).end()
+    if text[i] == zu:
+        return aus, i + 1
+    while True:
+        if zu == "}":
+            if text[i] != '"':
+                raise ValueError("json: key expected")
+            k, i = lesen(text, i)
+            i = leer(text, i).end()
+            if text[i] != ":":
+                raise ValueError("json: ':' expected")
+            i = leer(text, i + 1).end()
+            aus[k], i = _json_in_teilen(text, i, tiefe - 1)
+        else:
+            v, i = _json_in_teilen(text, i, tiefe - 1)
+            aus.append(v)
+        i = leer(text, i).end()
+        if text[i] == zu:
+            return aus, i + 1
+        if text[i] != ",":
+            raise ValueError("json: ',' expected")
+        i = leer(text, i + 1).end()
+
+
+def bauplan_archiv_vorlesen():
+    """Das Archiv im HINTERGRUND lesen (emm1718) und fuer den naechsten
+    `bauplan_archiv_lesen` bereitlegen. GEMESSEN: 26 MB, 0,4 s am Stueck (neben
+    einem Hintergrund-Faden ueber 1 s) - das Fenster stand solange bei jedem
+    Laden. PLAN FUER PLAN: `json` gibt den Python-Schluessel erst am Ende
+    eines Stuecks her, das ganze Archiv am Stueck hielte das Fenster auch
+    von hier aus an. Bei jeder Unklarheit: nichts bereitlegen."""
+    sig = _archiv_sig()
+    if sig is None or _ARCHIV_VORAB["sig"] == sig:
+        return False
+    try:
+        import time as _t
+        with open(sig[0], encoding="utf-8") as f:
+            text = f.read()
+        i, aus = text.index("[") + 1, []
+        while True:
+            while text[i] in " ,\r\n\t":
+                i += 1
+            if text[i] == "]":
+                break
+            p, i = _json_in_teilen(text, i, 2)                  # emm1830
+            aus.append(p)
+            _t.sleep(0.002)
+        if text[i + 1:].strip() or _archiv_sig() != sig:
+            return False
+        _ARCHIV_VORAB.update({"sig": sig, "plaene": aus})
+        return True
+    except Exception:
+        return False
+
+
 def bauplan_archiv_lesen():
     """Die archivierten Plaene. [] bei fehlender Datei, None bei UNLESBARER
     (dann darf niemand die Datei ueberschreiben - sonst waeren Plaene weg)."""
     pfad = bauplan_archiv_path()
     if not os.path.exists(pfad):
         return []
+    # (emm1718) im Hintergrund schon gelesen? EINMAL hergeben (wer die Plaene
+    # bekommt, darf sie veraendern) und nur, wenn die Datei dieselbe ist.
+    vorab, sig = _ARCHIV_VORAB["plaene"], _ARCHIV_VORAB["sig"]
+    _ARCHIV_VORAB.update({"sig": None, "plaene": None})
+    if vorab is not None and sig == _archiv_sig():
+        return [p for p in vorab if isinstance(p, dict)]
     try:
         with open(pfad, encoding="utf-8") as f:
             alt = json.load(f) or []
@@ -1405,6 +1564,8 @@ def save_settings(settings: dict) -> None:
     # es hinterher den aelteren Stand ueber den neueren schieben.
     flush_settings()
     _schreibe_settings(_settings_text(settings))
+    with _schreib_sperre_holen():
+        _schreib_offen["text"] = None      # ueberholt (emm1810)
 
 
 def _settings_text(settings: dict) -> str:
@@ -1419,6 +1580,14 @@ def _settings_text(settings: dict) -> str:
 def _schreibe_settings(text: str) -> None:
     """Der eigentliche atomare Schreibvorgang - Text rein, Datei raus."""
     import tempfile
+    # (emm1810) Beim Start nicht lesbar und auch nicht beiseitezulegen: dann
+    # liegen hier noch die echten Einstellungen - nie ueberschreiben.
+    if (defekte_settings_kopie
+            and defekte_settings_kopie == settings_path()
+            and os.path.exists(settings_path())):
+        _rette_defekte_settings(settings_path())
+        if defekte_settings_kopie == settings_path():
+            raise OSError("settings.json is locked by another program")
     fd, tmp_path = tempfile.mkstemp(prefix="settings-", suffix=".tmp",
                                     dir=app_data_dir())
     try:
@@ -1426,7 +1595,7 @@ def _schreibe_settings(text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_path, settings_path())
+        _tauschen(tmp_path, settings_path())
     except Exception:
         # Halb geschriebene Temp-Datei nicht liegen lassen; Original bleibt
         # unangetastet gültig.
@@ -1488,16 +1657,27 @@ def save_settings_async(settings: dict) -> None:
 
 
 def _schreib_schleife():
+    global _schreib_faden
     while True:
         with _schreib_sperre_holen():
             text = _schreib_offen["text"]
             _schreib_offen["text"] = None
             if text is None:
+                # (emm1810) NOCH UNTER DER SPERRE abmelden: ein Faden, der
+                # nichts mehr nimmt, aber noch "lebt", bekam sonst den
+                # naechsten Stand hingelegt - und der wurde nie geschrieben.
+                _schreib_faden = None
                 return
         try:
             _schreibe_settings(text)
         except Exception:
-            return                      # naechster Aufruf versucht es erneut
+            # der Stand geht nicht verloren: `flush_settings` (jedes
+            # Speichern, Schliessen) und der naechste Aufruf schreiben ihn
+            with _schreib_sperre_holen():
+                if _schreib_offen["text"] is None:
+                    _schreib_offen["text"] = text
+                _schreib_faden = None
+            return
 
 
 def flush_settings(timeout: float = 10.0) -> None:
@@ -1510,6 +1690,21 @@ def flush_settings(timeout: float = 10.0) -> None:
     faden = _schreib_faden
     if faden is not None and faden.is_alive():
         faden.join(timeout)
+        if faden.is_alive():
+            return
+    # (emm1810) Ist das Schreiben im Hintergrund gescheitert, liegt der Stand
+    # noch hier - jetzt nachholen.
+    with _schreib_sperre_holen():
+        text = _schreib_offen["text"]
+        _schreib_offen["text"] = None
+    if text is None:
+        return
+    try:
+        _schreibe_settings(text)
+    except Exception:
+        with _schreib_sperre_holen():
+            if _schreib_offen["text"] is None:
+                _schreib_offen["text"] = text
 
 
 def wirksamer_callback_port(settings) -> int:

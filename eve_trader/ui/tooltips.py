@@ -19,6 +19,7 @@ BREITE: Qt bricht nur Rich-Text um, und auch dann ohne Obergrenze. Die
 Tabelle mit fester Breite ist der verlaessliche Weg, sie zu setzen.
 """
 import re as _re
+from functools import lru_cache
 from html import escape as _escape
 
 from PySide6.QtWidgets import QWidget
@@ -130,6 +131,25 @@ def _mit_regel(sheet):
     if "{" not in sheet:
         sheet = "*{" + sheet + "}"
     return sheet + _regel()
+
+
+_REGEL_TEIL = _re.compile(r"\s*QToolTip\s*\{[^{}]*\}")
+
+
+@lru_cache(maxsize=1024)
+def ohne_regel(sheet):
+    """Das Stylesheet OHNE die angehaengte Tooltip-Regel - wer aus einem Stil
+    liest, was der Knopf ist, muss es hierueber tun (emm1741). Die Regel
+    steht hinten, und wer den letzten Rahmen/Grund nahm, las die Farben des
+    Tooltips: im echten Programm war kein Knopf golden, und kein Lade-Knopf
+    blinkte (Nutzer 27.12.2026: "in diesem fall sollte check orders
+    blinken"). Im Testfenster laeuft die Umleitung nicht - dort stimmte es."""
+    if "QToolTip" not in sheet:
+        return sheet
+    rest = _REGEL_TEIL.sub("", sheet)
+    if rest.startswith("*{") and rest.endswith("}") and rest.count("{") == 1:
+        return rest[2:-1]               # `_mit_regel` hatte sie eingefasst
+    return rest
 
 
 def _setToolTip(self, text):

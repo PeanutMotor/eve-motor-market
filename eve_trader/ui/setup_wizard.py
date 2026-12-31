@@ -92,11 +92,13 @@ class SetupWizard(QDialog):
                                   "Type: \u201eAuthentication & API Access\u201c. Enter these "
                                   "values:")))
         root.addWidget(_CopyRow(t("Callback URL"), config.callback_url(port)))
-        root.addWidget(_CopyRow("Scopes",
-                                " ".join(config.DEFAULT_SCOPES
-                                         + [config.ASSETS_SCOPE, config.UI_SCOPE,
-                                            # Standort-Hinweis ist Standard AN (emm316)
-                                            config.LOCATION_SCOPE])))
+        # (emm1820) GENAU DIE, NACH DENEN DIE ANMELDUNG FRAGT: hier stand eine
+        # eigene, kuerzere Liste (ohne Skills, Jobs, Corp ...) - EVE lehnt die
+        # Anmeldung ab, wenn die App eine angefragte Berechtigung nicht hat.
+        _frage1820 = getattr(parent, "_gewuenschte_scopes", None)
+        root.addWidget(_CopyRow("Scopes", " ".join(
+            _frage1820() if _frage1820 else config.DEFAULT_SCOPES
+            + [config.ASSETS_SCOPE, config.UI_SCOPE, config.LOCATION_SCOPE])))
         hint = QLabel(t("Pick the scopes from the list in the portal (use the search "
                         "box). Name and description of the app are up to you."))
         hint.setObjectName("Muted")

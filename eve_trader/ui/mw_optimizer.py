@@ -429,6 +429,9 @@ class Optimizer:
             config.save_settings(self.settings)
             freight = vol.value() or None
             sell_price = float(sell_spin.value())
+            # (emm1596) Gebuehren am Hub oben - dort steht dieser Preis.
+            _geb1596 = tuple(_x / 100.0 for _x in self._gebuehren_pct_quelle(
+                self._ms_bau_quelle()))
             eff_summary.setText(_txt("Calculating \u2026 (one live fetch per required "
                                      "material, may take a moment)"))
             surplus_summary.setText("")
@@ -508,6 +511,38 @@ class Optimizer:
                     except Exception:
                         return []
 
+                # LAGERWERT UND FRACHT WIE IM BAUPLAN (emm1621)
+                _vol1621 = {}
+
+                def neben1621(plan, n):
+                    """Nebenkosten EINER Menge: Lager, Hinfracht, Rueckfracht
+                    der Endprodukte, Zusatzkosten - dieselben Einstellungen
+                    wie das Bauplan-Fenster. Steckt die Hub-Fracht schon in
+                    den Preisen (mehrere Einkaufs-Hubs: Landepreis), zaehlt
+                    der Satz hier nicht noch einmal."""
+                    from .mw_helpers import puffer_menge
+                    _s = self.settings
+                    _fehlt = [t for t in (plan.get("buy") or {})
+                              if t not in _vol1621]
+                    if _fehlt:
+                        _v, _ = self._item_volumes_with_esi_fix(_fehlt)
+                        for t in _fehlt:
+                            _vol1621[t] = (_v or {}).get(t) or 0.0
+                    _nk = industry.optimiser_nebenkosten(
+                        plan, _vol1621,
+                        satz=(0.0 if _mh_books_opt
+                              else _s.get("bau_transport_rate", 0) or 0),
+                        cap=freight or 0,
+                        min_vol=_s.get("bau_transport_min_vol", 0) or 0,
+                        pauschale=_s.get("bau_transport_min_flat", 0) or 0,
+                        fahrt=_s.get("bau_transport_trip_cost", 0) or 0,
+                        zusatz=_s.get("bau_extra_cost", 0) or 0,
+                        menge_fn=lambda q: puffer_menge(q, float(
+                            _s.get("bau_buy_surplus", 0) or 0)))
+                    _nk["summe"] += float(self._bd_fracht_endprodukte(
+                        plan, cur_tid, n).get("kosten") or 0.0)
+                    return _nk
+
                 def batch_size_of(mtid):
                     bp = cur_recipes.product_to_bp.get(mtid)
                     return (bp[2] if bp else 1) or 1
@@ -527,7 +562,10 @@ class Optimizer:
                 if sell_price > 0:
                     for q in probe_qtys:
                         p = plan_fn(q)
-                        cu = p["total_cost"] / q if q else 0.0
+                        # (`total_cost` enthaelt den Lagerwert schon)
+                        _nk1621 = neben1621(p, q)
+                        cu = ((p["total_cost"] + _nk1621["summe"]
+                               - _nk1621["lager"]) / q) if q else 0.0
                         if sell_price - cu < 0:
                             loss_at = q
                             break
@@ -555,6 +593,22 @@ class Optimizer:
                     vol_per_unit = (ref_vol / ref_n) if ref_n else 0.0
                     if vol_per_unit > 0:
                         freight_at = max(1, int(freight / vol_per_unit))
+                    if opts.get("stock"):
+                        # (emm1621) MIT BESTAND IST DAS NICHT LINEAR: die
+                        # ersten Stuecke deckt das Lager, danach wird voll
+                        # gekauft. Die 10er-Probe sah dann 0 m3 und die
+                        # Frachtgrenze fiel ganz weg. Jetzt: die Menge, bei
+                        # der die Einkaufsliste den Frachtraum fuellt.
+                        freight_at, _vor = None, (0, 0.0)
+                        for q in probe_qtys:
+                            _vq = neben1621(plan_fn(q), q)["volumen"]
+                            if _vq > freight:
+                                _q0, _v0 = _vor
+                                freight_at = max(1, int(
+                                    _q0 + (q - _q0) * (freight - _v0)
+                                    / max(1e-9, _vq - _v0)))
+                                break
+                            _vor = (q, _vq)
                 # Absorptions-Grenze: über die Monats-Absorption hinaus zu bauen ist
                 # (für die Baumengen-Frage) uninteressant -- das kriegt man eh nicht
                 # los. Als weiche Obergrenze, damit die Kurve bei sehr profitablen,
@@ -658,7 +712,12 @@ class Optimizer:
                     # Nutzer "Chargen gehen fast glatt auf bei 2'200 Stueck",
                     # obwohl dort schlicht keine Reaktion lief.
                     c["reacted_units"] = sp.get("produced_units", 0) or 0
-                    buy = c.get("buy") or {}
+                    # (emm1621) Lagerwert + Fracht gehoeren zu den Kosten
+                    _nk1621 = neben1621(plan, c["qty"])
+                    c["neben"] = _nk1621
+                    c["total_cost"] += _nk1621["summe"]
+                    c["cost_unit"] = c["total_cost"] / c["qty"]
+                    buy = industry.kauf_zu_fahren(plan)
                     bv = sum(float(vols.get(t, 0.0)) * _with_surplus(q)
                              for t, q in buy.items())
                     c["buy_volume"] = bv
@@ -668,8 +727,7 @@ class Optimizer:
                         c["trips"] = None
                     # Verkaufsgebühren (Sales Tax + Broker Fee) abziehen -- konsistent
                     # mit dem Bauplan, sonst zeigt der Optimierer zu viel Gewinn.
-                    _tax = float(self.settings.get("sales_tax_pct", 0) or 0) / 100.0
-                    _brk = float(self.settings.get("broker_fee_pct", 0) or 0) / 100.0
+                    _tax, _brk = _geb1596
                     _gross = sell_price * c["qty"]
                     c["profit"] = _gross * (1 - _tax - _brk) - c["total_cost"]
                 # Absorption schon oben (für die Obergrenze) geholt -> wiederverwenden,
@@ -1558,7 +1616,7 @@ class Optimizer:
             self._flash_tip(t("Run \u201eFind blueprints\u201c first."))
             return
         if not _ind.sde_ready():
-            self.build_status.setText(t("Run \u201eLoad recipes\u201c first."))
+            self.build_status.setText(t("Run \u201eLoad SDE\u201c first."))
             return
         snapshot = store.get_snapshot()
         if not snapshot:
@@ -1568,6 +1626,10 @@ class Optimizer:
         structures = self.settings.get("bau_structures", []) or []
         struct_key = tuple(sorted(s["id"] for s in structures))
         me_key = round(float(build_opts.get("me", 0) or 0), 3)
+        # (emm1596) Gebuehren am VERKAUFSORT der Liste
+        _sz1596 = self._ind_sell_ziel()
+        _geb1596 = tuple(_x / 100.0 for _x in self._gebuehren_pct_quelle(
+            _sz1596["quelle"] if _sz1596["eigen"] else store.get_scan_source()))
         self.b_refine_btn.setEnabled(False)
         self.build_status.setText(t("Recalculating exact build quantities \u2026"))
 
@@ -1575,8 +1637,7 @@ class Optimizer:
             pm = {s["type_id"]: s["sell_min"] for s in snapshot if s["sell_min"] > 0}
             recipes = _ind.recipes_cached()
             cache = self._optimal_qty_cache
-            tax = float(self.settings.get("sales_tax_pct", 0) or 0) / 100.0
-            broker = float(self.settings.get("broker_fee_pct", 0) or 0) / 100.0
+            tax, broker = _geb1596
             n = len(deals)
             updated = []
             for i, d in enumerate(deals):
@@ -1599,7 +1660,10 @@ class Optimizer:
                 _per_run = int((_bp_r[2] if _bp_r else 1) or 1)
                 if _per_run > 1:
                     qty = -(-qty // _per_run) * _per_run   # aufrunden
-                key = (tid, qty, me_key, struct_key, snap_ts)
+                # (emm1622) DER PREIS DES VERKAUFS-HUBS ("Sell in"), wie in der
+                # Liste - hier stand der Preis des Einkaufs-Hubs oben.
+                sell = float(d.get("sell_min") or pm.get(tid, 0) or 0)
+                key = (tid, qty, me_key, struct_key, snap_ts, sell)
                 cached = cache.get(key)
                 if cached is not None:
                     cache.move_to_end(key)     # LRU: gerade genutzt -> nach hinten
@@ -1607,7 +1671,6 @@ class Optimizer:
                     try:
                         plan = _ind.production_plan(tid, qty, pm.get, recipes, build_opts)
                         total_cost = plan.get("total_cost", 0) or 0
-                        sell = pm.get(tid, d.get("sell_min", 0)) or 0
                         net_sell = sell * (1 - tax - broker)
                         cost_per_unit = (total_cost / qty) if qty else 0
                         profit_unit = net_sell - cost_per_unit
@@ -1626,7 +1689,20 @@ class Optimizer:
                     nd["profit_unit"] = cached["profit_unit"]
                     nd["under_pct"] = cached["under_pct"]
                     nd["refined_qty"] = cached["qty"]
-                    nd["profit_day"] = cached["profit_unit"] * (d.get("daily_vol", 0) or 0)
+                    # (emm1622) DIESELBE REGEL WIE IM SCAN: hoechstens, was
+                    # die eigene Bauzeit hergibt. Hier stand der ganze
+                    # Marktumsatz - Sabre sprang per Knopf von 1,02 auf 636,8
+                    # Mio am Tag, und ISK/h blieb auf dem alten Gewinn.
+                    _dv1622 = float(d.get("daily_vol", 0) or 0)
+                    _bh1622 = float(d.get("build_hours", 0) or 0)
+                    _stk1622 = _dv1622           # verkaufbare Stueck je Tag
+                    if _bh1622 > 0:
+                        nd["isk_per_hour"] = cached["profit_unit"] / _bh1622
+                        _stk1622 = (min(24.0 / _bh1622, _dv1622)
+                                    if _dv1622 else 24.0 / _bh1622)
+                    nd["profit_day"] = cached["profit_unit"] * _stk1622
+                    if "build_profit" in nd:
+                        nd["build_profit"] = cached["profit_unit"]
                     updated.append(nd)
                 else:
                     updated.append(d)

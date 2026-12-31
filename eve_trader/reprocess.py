@@ -51,6 +51,7 @@ ABgerundet, Nebenprodukte zaehlen nur so weit, wie der Plan sie braucht
 in Frage - lieber kein Tausch als ein geratener.
 """
 import copy
+import bisect
 import math
 
 from . import industry
@@ -232,9 +233,16 @@ def plane_erz_einkauf(buy: dict, price_fn, kand: dict, ausbeute_von, gratis=(),
             ausg[erz] = (a, cid, je_portion,
                          sum(q * _preis(m) for m, q in je_portion.items()))
 
+    # (emm1821) Je Erz nur die Ziele, die es ueberhaupt liefert und der Plan
+    # braucht (`need` bekommt nie einen neuen Schluessel) - vorher fragte
+    # jede Runde jedes Erz nach JEDEM Kaufposten. Reihenfolge wie vorher.
+    ziele = {erz: [z for z in sorted(need) if x[2].get(z, 0) > 0
+                   and _preis(z) > 0.0] for erz, x in ausg.items()}
     while True:
         best = None
         for erz in sorted(ausg):
+            if not ziele[erz]:
+                continue
             a, cid, je_portion, wert_portion = ausg[erz]
             portion = kand[erz]["portion"]
             p_erz = _preis_erz(erz)
@@ -248,13 +256,11 @@ def plane_erz_einkauf(buy: dict, price_fn, kand: dict, ausbeute_von, gratis=(),
                 # bestes Erz eines liegen gebliebenen Ziels) - sonst
                 # warnte die Karte vor Erzen, die ohnehin teurer waeren.
                 continue
-            for ziel in sorted(need):
-                q_ziel = je_portion.get(ziel, 0)
-                if q_ziel <= 0 or need[ziel] <= 0:
+            for ziel in ziele[erz]:
+                q_ziel = je_portion[ziel]
+                if need[ziel] <= 0:
                     continue
                 p_ziel = _preis(ziel)
-                if p_ziel <= 0.0:
-                    continue
                 portionen = int(math.ceil(need[ziel] / float(q_ziel)))
                 if maxp is not None and portionen > maxp:
                     portionen = maxp
@@ -360,6 +366,436 @@ def plane_erz_einkauf(buy: dict, price_fn, kand: dict, ausbeute_von, gratis=(),
             "markt_knapp": sorted(markt_knapp)}
 
 
+class _Leiter:
+    """Ein Sell-Orderbuch als Kostenkurve: `kosten(a, b)` = was die Stuecke a..b
+    kosten, wenn a Stueck schon weg sind; `stufe(a)` = bis wohin der jetzige
+    Preis (auf 0,2 %) reicht. Rein (emm1577)."""
+
+    def __init__(self, orders):
+        self.q, self.c, self.p = [0], [0.0], []
+        for preis, menge in sorted((float(p), int(m)) for p, m in (orders or ())
+                                   if int(m or 0) > 0 and float(p or 0) > 0):
+            self.p.append(preis)
+            self.q.append(self.q[-1] + menge)
+            self.c.append(self.c[-1] + menge * preis)
+
+    @property
+    def menge(self):
+        return self.q[-1]
+
+    def _bis(self, n):
+        i = bisect.bisect_left(self.q, n)
+        if i <= 0:
+            return 0.0
+        if i >= len(self.q):
+            return self.c[-1]
+        return self.c[i - 1] + (n - self.q[i - 1]) * self.p[i - 1]
+
+    def kosten(self, a, b):
+        return self._bis(b) - self._bis(a)
+
+    def preis(self, a):
+        i = bisect.bisect_right(self.q, a) - 1
+        return self.p[i] if i < len(self.p) else None
+
+    def stufe(self, a):
+        i = bisect.bisect_right(self.q, a) - 1
+        if i >= len(self.p):
+            return self.menge
+        grenze = self.p[i] * 1.002
+        while i + 1 < len(self.p) and self.p[i + 1] <= grenze:
+            i += 1
+        return self.q[i + 1]
+
+
+def plane_erz_mit_tiefe(buy, price_fn, kand, ausbeute_von, gratis=(), steuer=0.0,
+                        vorrat=None, buecher=None):
+    """`plane_erz_einkauf` MIT DEN ORDERBUECHERN DER ERZE (emm1577).
+
+    Nutzer 24.12.2026 (Corp-Frage "warum kaufen wir nicht 2ten Grades?" zu
+    1,4 Mio Compressed Omber III-Grade): "wenn die markttiefe den Preis nicht
+    mehr hergibt soll er ausweichen auf andere Varianten". GEMESSEN in Jita:
+    III-Grade kostete im Schnitt ueber 1,4 Mio 0.828 je ISK Mineralwert,
+    normales Compressed Omber 0.788 - rund 11,6 Mio ISK zu viel. Die Auswahl
+    kannte je Erz nur EINEN Preis und die Gesamtmenge.
+
+    `buecher` = {erz_id: [(Preis mit Fracht, Menge), ...]}. Gekauft wird
+    PREISSTUFE FUER PREISSTUFE: ist die billige Menge einer Sorte leer,
+    konkurriert ihre naechste Stufe wieder mit allen anderen Sorten. Drei
+    Reihenfolgen werden durchgerechnet (beste Ersparnis je ISK, groesste
+    Ersparnis, ganze Menge auf einmal), dazu die bisherige Auswahl - genommen
+    wird, was ueber die ECHTE Tiefe am meisten spart. Schlechter als vorher
+    kann es damit nicht werden. Ohne Buecher: exakt `plane_erz_einkauf`.
+
+    ZWEI ZAHLEN, MIT ABSICHT: `ersparnis` und `kosten` je Schritt bleiben zum
+    Flachpreis (die Tiefe legt `industry.plan_mit_markttiefe` danach auf den
+    Plan - sonst zaehlte sie doppelt), `ersparnis_tief` ist die ehrliche Zahl
+    fuer die Anzeige. GRENZE: ersetzte Minerale zaehlen zum Flachpreis. Rein."""
+    basis = plane_erz_einkauf(buy, price_fn, kand, ausbeute_von, gratis=gratis,
+                              steuer=steuer, vorrat=vorrat)
+    gratis = set(int(g) for g in (gratis or ()))
+    leiter = {}
+    for erz, orders in (buecher or {}).items():
+        if int(erz) in (kand or {}) and int(erz) not in gratis:
+            _l = _Leiter(orders)
+            if _l.menge > 0:
+                leiter[int(erz)] = _l
+    if not leiter:
+        return basis
+    bedarf = {int(k): int(v) for k, v in (buy or {}).items() if int(v or 0) > 0}
+
+    def _preis(tid):
+        try:
+            return float(price_fn(tid) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    wert = {m: _preis(m) for m in bedarf}
+    ausg = {}
+    for erz, e in (kand or {}).items():
+        a, cid = ausbeute_von(erz)
+        if a is None or not (0.0 < a <= 1.0):
+            continue
+        je = industry.reprocess_ergebnis(e["out"], e["portion"], e["portion"], a)
+        if not je:
+            continue
+        ausg[erz] = (a, cid, je, sum(q * _preis(m) for m, q in je.items()))
+
+    def _menge_da(erz):
+        if erz in gratis:
+            return None
+        if erz in leiter:
+            return leiter[erz].menge
+        return (vorrat or {}).get(erz) if vorrat is not None else None
+
+    def _kosten(erz, a, b):
+        if erz in gratis:
+            return 0.0
+        if erz in leiter:
+            return leiter[erz].kosten(a, b)
+        return (b - a) * _preis(erz)
+
+    # Wer schon zum BILLIGSTEN Preis nichts spart, spart ueber die Tiefe erst
+    # recht nichts.
+    lohnt = []
+    for erz in sorted(ausg):
+        _a, _c, je, w_alle = ausg[erz]
+        portion = kand[erz]["portion"]
+        nutzen = sum(q * wert.get(m, 0.0) for m, q in je.items())
+        if _preis(erz) <= 0.0 and erz not in gratis and erz not in leiter:
+            continue
+        if nutzen > _kosten(erz, 0, portion) + steuer * w_alle:
+            lohnt.append(erz)
+
+    def _lauf(schluessel, ganz):
+        need, weg = dict(bedarf), {}
+        for _runde in range(5000):
+            best = None
+            for erz in lohnt:
+                _a, _c, je, w_alle = ausg[erz]
+                portion = kand[erz]["portion"]
+                used = weg.get(erz, 0) * portion
+                da = _menge_da(erz)
+                maxp = None if da is None else (int(da) - used) // portion
+                if maxp is not None and maxp < 1:
+                    continue
+                if erz in leiter and not ganz:
+                    maxp = min(maxp, max(
+                        1, (leiter[erz].stufe(used) - used) // portion))
+                for ziel, qz in je.items():
+                    if qz <= 0 or need.get(ziel, 0) <= 0:
+                        continue
+                    n = -(-need[ziel] // qz)
+                    if maxp is not None:
+                        n = min(n, maxp)
+                    k = (_kosten(erz, used, used + n * portion)
+                         + steuer * w_alle * n)
+                    ers = sum(min(q * n, need.get(m, 0)) * wert.get(m, 0.0)
+                              for m, q in je.items())
+                    if ers - k <= 0.0:
+                        continue
+                    rang = ((ers - k) / k if (schluessel == "rate" and k > 0)
+                            else ers - k, ers - k, -erz, -ziel)
+                    if best is None or rang > best[0]:
+                        best = (rang, erz, n)
+            if best is None:
+                break
+            _r, erz, n = best
+            weg[erz] = weg.get(erz, 0) + n
+            for m, q in ausg[erz][2].items():
+                if m in need:
+                    need[m] = max(0, need[m] - q * n)
+        return weg
+
+    def _echt(weg):
+        """Ersparnis ueber die echte Tiefe fuer {Erz: Portionen}."""
+        aus, k = {}, 0.0
+        for erz, n in weg.items():
+            _a, _c, je, w_alle = ausg[erz]
+            k += _kosten(erz, 0, n * kand[erz]["portion"]) + steuer * w_alle * n
+            for m, q in je.items():
+                aus[m] = aus.get(m, 0) + q * n
+        return sum(min(q, bedarf.get(m, 0)) * wert.get(m, 0.0)
+                   for m, q in aus.items()) - k
+
+    alt = {}
+    for st in basis["schritte"]:
+        alt[st["erz"]] = alt.get(st["erz"], 0) + st["portionen"]
+    # die bisherige Auswahl zaehlt nur, wenn die Buecher sie hergeben
+    passt = all(_menge_da(e) is None
+                or n * kand[e]["portion"] <= int(_menge_da(e))
+                for e, n in alt.items())
+    wahl, spart = (alt, _echt(alt)) if passt else ({}, 0.0)
+    for schluessel, ganz in (("rate", False), ("summe", False), ("summe", True)):
+        _w = _lauf(schluessel, ganz)
+        _s = _echt(_w)
+        if _s > spart + 0.005:
+            wahl, spart = _w, _s
+    # KLEINSTPOSTEN WEG: eine Sorte, die weniger als 1 % der Ersparnis
+    # bringt, ist nur eine Zeile mehr zum Einkaufen.
+    if wahl is not alt:
+        for erz in sorted(wahl, key=lambda e: (_kosten(
+                e, 0, wahl[e] * kand[e]["portion"]), e)):
+            ohne = {e: n for e, n in wahl.items() if e != erz}
+            if ohne and _echt(ohne) >= spart * 0.99:
+                wahl = ohne
+        spart = _echt(wahl)
+    if wahl is alt and passt:
+        return dict(basis, ersparnis_tief=spart)
+
+    need, neu_buy = dict(bedarf), dict(bedarf)
+    schritte, ueberschuss, flach = [], {}, 0.0
+    # die ergiebigste Sorte zuerst - so liest sich auch die Liste
+    for erz in sorted(wahl, key=lambda e: (-wahl[e] * kand[e]["portion"], e)):
+        n = wahl[erz]
+        if n <= 0:
+            continue
+        a, cid, je, w_alle = ausg[erz]
+        portion = kand[erz]["portion"]
+        deckt, ueb = {}, {}
+        for m, q in je.items():
+            g = min(q * n, need.get(m, 0))
+            if g > 0:
+                deckt[m] = g
+                need[m] -= g
+                neu_buy[m] = neu_buy.get(m, 0) - g
+                if neu_buy[m] <= 0:
+                    neu_buy.pop(m, None)
+            if q * n - g > 0:
+                ueb[m] = q * n - g
+                ueberschuss[m] = ueberschuss.get(m, 0) + q * n - g
+        if erz not in gratis:
+            neu_buy[erz] = neu_buy.get(erz, 0) + n * portion
+        kosten = ((0.0 if erz in gratis else n * portion * _preis(erz))
+                  + steuer * w_alle * n)
+        ersetzt = sum(g * wert.get(m, 0.0) for m, g in deckt.items())
+        flach += ersetzt - kosten
+        da = _menge_da(erz)
+        schritte.append({
+            "erz": erz, "portionen": n, "portion": portion,
+            "menge": n * portion, "ausbeute": a, "char": cid,
+            "ausgang": {m: q * n for m, q in je.items()}, "deckt": deckt,
+            "ueberschuss": ueb, "kosten": kosten, "ersetzt": ersetzt,
+            "steuer_kosten": steuer * w_alle * n, "gratis": erz in gratis,
+            "markt_begrenzt": bool(da is not None
+                                   and int(da) - n * portion < portion)})
+
+    # "WARUM NICHT?" fuer das, was gekauft bleibt: zum Preis der Stufe, an der
+    # das Erz jetzt steht.
+    def _rest_preis(tid):
+        if tid in leiter:
+            return leiter[tid].preis(wahl.get(tid, 0) * kand[tid]["portion"])
+        return price_fn(tid)
+    offen = {m: q for m, q in need.items() if q > 0}
+    rest = plane_erz_einkauf(offen, _rest_preis, kand, ausbeute_von,
+                             gratis=gratis, steuer=steuer)
+    return {"buy": neu_buy, "schritte": schritte, "ersparnis": flach,
+            "ersparnis_tief": spart, "ueberschuss": ueberschuss,
+            "abgelehnt": {m: v for m, v in rest["abgelehnt"].items()
+                          if m in offen},
+            "markt_knapp": sorted(s["erz"] for s in schritte
+                                  if s["markt_begrenzt"])}
+
+
+# Erz im Hangar wird nur eingeplant, wenn die gebrauchten Minerale mindestens
+# die Haelfte seines Marktwerts ausmachen (emm1582): sonst verfeuerte der Plan
+# teures Erz fuer ein bisschen Pyerite.
+ERZ_BESTAND_MIN = 0.5
+
+
+def erz_aus_bestand(buy, price_fn, kand, ausbeute_von, bestand, gratis=(),
+                    steuer=0.0):
+    """ERZ, DAS SCHON IM HANGAR LIEGT, ZUERST (emm1582) - rein.
+    -> ({erz: Portionen}, Restbedarf {mineral: Stueck}).
+
+    GEFUNDEN in der Goldfisch-Pruefung 24.12.2026 (Folge von emm1577): wer
+    die 500'000 Stueck der billigen Sorte kaufte, nahm sie damit vom Markt -
+    beim naechsten Rechnen war eine ANDERE Sorte die guenstigste, und die
+    Liste verlangte sie, obwohl das gekaufte Erz im Hangar lag. Material im
+    Lager wird ueberall sonst zuerst verbraucht; Erz jetzt auch.
+
+    Genommen wird das Erz, bei dem die gebrauchten Minerale am meisten vom
+    eigenen Marktwert wieder hereinholen, hoechstens bis der Bedarf gedeckt
+    ist. BEZAHLT wird es in der Kostenrechnung wie bisher zum Marktpreis
+    (wie jedes Material aus dem Lager) - nur die WAHL aendert sich."""
+    need = {int(k): int(v) for k, v in (buy or {}).items() if int(v or 0) > 0}
+    gratis = set(int(g) for g in (gratis or ()))
+
+    def _p(tid):
+        try:
+            return float(price_fn(tid) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    da, je = {}, {}
+    for erz, e in (kand or {}).items():
+        if int(erz) in gratis:
+            continue
+        try:
+            n = int((bestand or {}).get(erz, 0) or 0) // int(e["portion"])
+        except (TypeError, ValueError):
+            continue
+        if n < 1:
+            continue
+        a, _cid = ausbeute_von(erz)
+        if a is None or not (0.0 < a <= 1.0):
+            continue
+        aus = industry.reprocess_ergebnis(e["out"], e["portion"], e["portion"], a)
+        if aus:
+            da[erz] = n
+            je[erz] = (aus, e["portion"] * _p(erz) + steuer * sum(
+                q * _p(m) for m, q in aus.items()))
+    weg = {}
+    while da:
+        best = None
+        for erz, frei in da.items():
+            aus, kosten = je[erz]
+            for ziel, qz in aus.items():
+                if qz <= 0 or need.get(ziel, 0) <= 0:
+                    continue
+                n = min(frei, -(-need[ziel] // qz))
+                wert = sum(min(q * n, need.get(m, 0)) * _p(m)
+                           for m, q in aus.items())
+                if wert <= 0 or wert < ERZ_BESTAND_MIN * kosten * n:
+                    continue
+                rang = (wert / (kosten * n) if kosten > 0 else float("inf"),
+                        wert, -erz, -ziel)
+                if best is None or rang > best[0]:
+                    best = (rang, erz, n)
+        if best is None:
+            break
+        _r, erz, n = best
+        weg[erz] = weg.get(erz, 0) + n
+        da[erz] -= n
+        if da[erz] <= 0:
+            da.pop(erz)
+        for m, q in je[erz][0].items():
+            if m in need:
+                need[m] = max(0, need[m] - q * n)
+    return weg, {m: q for m, q in need.items() if q > 0}
+
+
+def plane_erz(buy, price_fn, kand, ausbeute_von, gratis=(), steuer=0.0,
+              vorrat=None, buecher=None, bestand=None):
+    """DIE ERZ-WAHL DES BAUPLANS (emm1582): erst das Erz im Hangar
+    (`erz_aus_bestand`), fuer den Rest der Markt (`plane_erz_mit_tiefe`).
+    Ohne eigenes Erz genau `plane_erz_mit_tiefe`. Gleiche Form der Antwort;
+    ein Erz aus beiden Teilen steht als EIN Schritt da. Die gekaufte Menge
+    (`buy`) enthaelt das eigene Erz mit - was davon da ist, zieht die
+    Einkaufsliste wie bisher ab. Rein."""
+    markt = dict(gratis=gratis, steuer=steuer, vorrat=vorrat, buecher=buecher)
+    eigen, rest = erz_aus_bestand(buy, price_fn, kand, ausbeute_von, bestand,
+                                  gratis=gratis, steuer=steuer)
+    if not eigen:
+        return plane_erz_mit_tiefe(buy, price_fn, kand, ausbeute_von, **markt)
+    res = plane_erz_mit_tiefe(rest, price_fn, kand, ausbeute_von, **markt)
+
+    def _p(tid):
+        try:
+            return float(price_fn(tid) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    need = {int(k): int(v) for k, v in (buy or {}).items() if int(v or 0) > 0}
+    schritte = {s["erz"]: dict(s) for s in res["schritte"]}
+    if len(schritte) != len(res["schritte"]):     # ein Erz in zwei Schritten
+        schritte = {}
+        for s in res["schritte"]:
+            _schritt_dazu(schritte, s)
+    ueberschuss = dict(res["ueberschuss"])
+    neu_buy, spar = dict(res["buy"]), 0.0
+    for erz, n in sorted(eigen.items()):
+        a, cid = ausbeute_von(erz)
+        portion = kand[erz]["portion"]
+        aus = industry.reprocess_ergebnis(kand[erz]["out"], portion, portion, a)
+        deckt, ueb = {}, {}
+        for m, q in aus.items():
+            g = min(q * n, need.get(m, 0))
+            if g > 0:
+                deckt[m] = g
+                need[m] -= g
+            if q * n - g > 0:
+                ueb[m] = q * n - g
+                ueberschuss[m] = ueberschuss.get(m, 0) + q * n - g
+        st = steuer * sum(q * _p(m) for m, q in aus.items()) * n
+        kosten = n * portion * _p(erz) + st
+        ersetzt = sum(g * _p(m) for m, g in deckt.items())
+        spar += ersetzt - kosten
+        neu_buy[erz] = neu_buy.get(erz, 0) + n * portion
+        _schritt_dazu(schritte, {
+            "erz": erz, "portionen": n, "portion": portion,
+            "menge": n * portion, "ausbeute": a, "char": cid,
+            "ausgang": {m: q * n for m, q in aus.items()}, "deckt": deckt,
+            "ueberschuss": ueb, "kosten": kosten, "ersetzt": ersetzt,
+            "steuer_kosten": st, "gratis": False, "markt_begrenzt": False})
+    aus = dict(res, buy=neu_buy, ueberschuss=ueberschuss,
+               schritte=sorted(schritte.values(),
+                               key=lambda s: (-s["menge"], s["erz"])),
+               ersparnis=res["ersparnis"] + spar)
+    if "ersparnis_tief" in res:
+        aus["ersparnis_tief"] = res["ersparnis_tief"] + spar
+    return aus
+
+
+def _schritt_dazu(schritte, s):
+    """`s` in {erz: Schritt} einrechnen - Mengen und ISK werden addiert."""
+    alt = schritte.get(s["erz"])
+    if alt is None:
+        schritte[s["erz"]] = dict(s)
+        return
+    for k in ("portionen", "menge", "kosten", "ersetzt", "steuer_kosten"):
+        alt[k] = alt[k] + s[k]
+    for k in ("ausgang", "deckt", "ueberschuss"):
+        d = dict(alt[k])
+        for m, q in s[k].items():
+            d[m] = d.get(m, 0) + q
+        alt[k] = d
+    alt["markt_begrenzt"] = bool(alt["markt_begrenzt"] or s["markt_begrenzt"])
+
+
+def erz_buch_ids(buy, price_fn, kand, ausbeute_von, steuer=0.0, gratis=()):
+    """Erze, fuer die sich ein Orderbuch-Abruf lohnt (emm1577): zum besten
+    Preis sparen sie gegenueber den gebrauchten Mineralen. Teurer wird ein
+    Erz ueber die Tiefe nur - wer hier nichts spart, gewinnt nie. Rein."""
+    def _p(tid):
+        try:
+            return float(price_fn(tid) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    gratis = set(int(g) for g in (gratis or ()))
+    aus = []
+    for erz, e in (kand or {}).items():
+        if int(erz) in gratis or _p(erz) <= 0.0:
+            continue
+        a, _cid = ausbeute_von(erz)
+        if a is None or not (0.0 < a <= 1.0):
+            continue
+        je = industry.reprocess_ergebnis(e["out"], e["portion"], e["portion"], a)
+        nutzen = sum(q * _p(m) for m, q in (je or {}).items()
+                     if (buy or {}).get(m))
+        if nutzen > (e["portion"] * _p(erz)
+                     + steuer * sum(q * _p(m) for m, q in (je or {}).items())):
+            aus.append(int(erz))
+    return sorted(aus)
+
+
 def ausbeute_funktion(basis, skills_by_char, implant_by_char, skill_ids, erz_skill,
                       fest=None):
     """Baut `ausbeute_von` fuer plane_erz_einkauf: je Erz den besten
@@ -368,6 +804,7 @@ def ausbeute_funktion(basis, skills_by_char, implant_by_char, skill_ids, erz_ski
     fest: Charakter-ID -> NUR dieser Charakter (ein Charakter reprocesst
     alles, s. ein_charakter)."""
     cache = {}
+    je_skill = {}        # (emm1821) Erze mit demselben Skill: eine Antwort
     if fest is not None:
         skills_by_char = {str(k): v for k, v in (skills_by_char or {}).items()
                           if str(k) == str(fest)}
@@ -378,8 +815,11 @@ def ausbeute_funktion(basis, skills_by_char, implant_by_char, skill_ids, erz_ski
         if basis is None:
             cache[erz] = (None, None)
             return cache[erz]
-        cid, faktor = industry.bester_reprocess_char(
-            skills_by_char, implant_by_char, skill_ids, (erz_skill or {}).get(erz))
+        _sk = (erz_skill or {}).get(erz)
+        if _sk not in je_skill:
+            je_skill[_sk] = industry.bester_reprocess_char(
+                skills_by_char, implant_by_char, skill_ids, _sk)
+        cid, faktor = je_skill[_sk]
         if faktor is None:
             cache[erz] = (None, None)
             return cache[erz]
@@ -458,7 +898,7 @@ def schritt_key(schritt) -> str:
     return f"repro|{int((schritt or {}).get('erz') or 0)}"
 
 
-def schritte_rest_portionen(schritte, need, stock) -> dict:
+def schritte_rest_portionen(schritte, need, stock, erz_da=None) -> dict:
     """{schritt_key: (rest_portionen, portionen)} - wie viele VOLLE Portionen
     jedes Erz-Schritts der Mineral-Bestand noch NICHT deckt.
 
@@ -477,9 +917,19 @@ def schritte_rest_portionen(schritte, need, stock) -> dict:
     verbraucht der fruehere Schritt das Defizit zuerst (der spaetere braucht
     dann entsprechend weniger). Unrefined-Schritte (Weg A, `built`) und
     Gratis-Erz (Blacklist) fehlen im Ergebnis - fuer sie gilt wie bisher
-    die volle Menge."""
+    die volle Menge.
+
+    ERZ, DAS SCHON DA LIEGT, DECKT ZUERST (emm1801, `erz_da` = {erz: Menge}
+    im Hangar). GEMESSEN an seinen zwei Plaenen: das halbe Erz reprocesst,
+    die andere Haelfte noch im Hangar - das fehlende Tritanium ging an den
+    ERSTEN Schritt (Veldspar, laengst verarbeitet) statt an das Plagioclase
+    daneben, und die Einkaufsliste verlangte 1'882'400 Veldspar noch einmal.
+    Deshalb zwei Durchgaenge: erst nur die Portionen, die im Hangar liegen,
+    dann der Rest wie bisher in Eingabe-Reihenfolge. Ohne `erz_da`
+    unveraendert."""
     defizit = {}
     out = {}
+    gueltig = []
     for st in (schritte or []):
         if st.get("built") or st.get("gratis") or not st.get("erz"):
             continue
@@ -490,31 +940,43 @@ def schritte_rest_portionen(schritte, need, stock) -> dict:
             port = max(1, int(st.get("portionen") or 1))
         except (TypeError, ValueError):
             port = 1
-        rest = 0
+        gueltig.append((st, port, {int(m): int(q or 0) for m, q in
+                                   deckt.items() if int(q or 0) > 0}))
+        for m in gueltig[-1][2]:
+            defizit.setdefault(m, max(0, int((need or {}).get(m, 0) or 0)
+                                      - int((stock or {}).get(m, 0) or 0)))
+    rest = [0] * len(gueltig)
+
+    def _decken(i, deckel):
+        """Schritt i bis hoechstens `deckel` Portionen auffuellen."""
+        _st, port, deckt = gueltig[i]
+        alt = neu = rest[i]
         for m, q in deckt.items():
-            m = int(m)
-            q = int(q or 0)
-            if q <= 0:
-                continue
-            if m not in defizit:
-                defizit[m] = max(0, int((need or {}).get(m, 0) or 0)
-                                 - int((stock or {}).get(m, 0) or 0))
-            fehlt_m = min(q, defizit[m])
+            schon = q * alt // port
+            fehlt_m = min(q - schon, defizit[m])
             if fehlt_m > 0:
                 # Portionen, die dieses Mineral noch braucht (aufgerundet).
-                rest = max(rest, -(-fehlt_m * port // q))
-        rest = min(rest, port)
-        if rest > 0:
+                neu = max(neu, -(-(schon + fehlt_m) * port // q))
+        neu = max(alt, min(neu, port, deckel))
+        if neu > alt:
             for m, q in deckt.items():
-                m = int(m)
-                q = int(q or 0)
-                geliefert = q if rest >= port else q * rest // port
-                defizit[m] = max(0, defizit.get(m, 0) - geliefert)
-        out[schritt_key(st)] = (rest, port)
+                defizit[m] = max(0, defizit[m]
+                                 - (q * neu // port - q * alt // port))
+        rest[i] = neu
+
+    liegt = {int(k): int(v or 0) for k, v in (erz_da or {}).items()}
+    for i, (st, _port, _d) in enumerate(gueltig):
+        erz, block = int(st["erz"]), int(st.get("portion") or 0)
+        if block > 0 and liegt.get(erz, 0) >= block:
+            _decken(i, liegt[erz] // block)
+            liegt[erz] -= rest[i] * block
+    for i, (st, port, _d) in enumerate(gueltig):
+        _decken(i, port)
+        out[schritt_key(st)] = (rest[i], port)
     return out
 
 
-def schritte_durch_bestand(schritte, need, stock) -> set:
+def schritte_durch_bestand(schritte, need, stock, erz_da=None) -> set:
     """Schluessel der Erz-Schritte, deren Minerale der Bestand SCHON deckt.
 
     NUTZER 28.09.2026 (Basilisk): "compressed Ore wird als nicht covered
@@ -528,7 +990,7 @@ def schritte_durch_bestand(schritte, need, stock) -> set:
     mitdeckt. Unrefined-Schritte (Weg A, `built`) und Gratis-Erz fallen
     weiterhin nicht darunter (Regel 3)."""
     return {k for k, (rest, _p) in
-            schritte_rest_portionen(schritte, need, stock).items()
+            schritte_rest_portionen(schritte, need, stock, erz_da).items()
             if rest == 0}
 
 

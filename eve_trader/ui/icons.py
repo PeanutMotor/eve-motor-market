@@ -55,9 +55,9 @@ _PFADE = {
     "trash": ("M5 7 H19 M9 7 V5 H15 V7 M7 7 L8 21 H16 L17 7 "
               "M11 11 V17 M13 11 V17"),
     "menu": "M6 12 h0.01 M12 12 h0.01 M18 12 h0.01",
+    "panel": "M4 5 H20 V19 H4 Z M14 5 V19 M16.5 9 H17.5 M16.5 12 H17.5",
     "columns": "M4 5 H20 V19 H4 Z M10 5 V19 M15 5 V19",
     "play": "M8 5 L18 12 L8 19 Z",
-    "focus": "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15",
     "eye": ("M2 12 C6 6 18 6 22 12 C18 18 6 18 2 12 Z "
             "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9"),
     "chevron": "M8 10 L12 14 L16 10",
@@ -120,6 +120,25 @@ _PFADE = {
     # kein nachgezeichnetes Discord-Logo (fremdes Markenzeichen).
     "chat": ("M4 5 H20 V15 H10 L6 19 V15 H4 Z M8.5 10 h0.01 M12 10 h0.01 "
              "M15.5 10 h0.01"),
+    # --- Eigene Symbole im Menue (emm1875, Nutzer 30.12.2026: "Eigene
+    # Symbole ja"): vorher teilten sich Profits/Market stats/Swing Trade und
+    # Sell list/Firesales je eines, Settings hatte nur drei Punkte.
+    "pie": ("M11 4 A8.5 8.5 0 1 0 20 13 H11 Z "
+            "M15 3.5 A6.5 6.5 0 0 1 20.5 9 H15 Z"),
+    "wave": "M2.5 12 C5.5 2 9 2 12 12 C15 22 18.5 22 21.5 12",
+    "tag": ("M4 4 H12 L20.5 12.5 L12.5 20.5 L4 12 Z M8.3 8.3 h0.01"),
+    "flame": ("M12 3 C13 7.5 18 9.5 18 14.5 A6 6 0 0 1 6 14.5 "
+              "C6 11.5 8 10.5 8 7.5 C9.8 8.3 10.6 9.6 10.6 11.2 "
+              "C12.4 9 12.8 6 12 3 Z"),
+    "users": ("M9 4.5 A3.5 3.5 0 1 0 9 11.5 A3.5 3.5 0 1 0 9 4.5 "
+              "M3 20 C3 16 5.5 14.5 9 14.5 C12.5 14.5 15 16 15 20 "
+              "M15.5 5 A3.4 3.4 0 0 1 15.5 11 M17 14.7 "
+              "C19.6 15.2 21 17 21 20"),
+    "gear": ("M12 9.2 A2.8 2.8 0 1 0 12 14.8 A2.8 2.8 0 1 0 12 9.2 "
+             "M12 5.5 A6.5 6.5 0 1 0 12 18.5 A6.5 6.5 0 1 0 12 5.5 "
+             "M12 2.5 V5.5 M12 18.5 V21.5 M2.5 12 H5.5 M18.5 12 H21.5 "
+             "M5.3 5.3 L7.4 7.4 M16.6 16.6 L18.7 18.7 "
+             "M18.7 5.3 L16.6 7.4 M7.4 16.6 L5.3 18.7"),
 }
 
 _cache = {}
@@ -286,6 +305,29 @@ def html(name, farbe=None, groesse=14, strich=2.0):
 # Die Werte wohnen in theme.py (aa170/aa175: keine Hex-Farben am Theme vorbei).
 
 
+def bild_rund(pfad, px, dpr=1.0, radius=5):
+    """Ein Bild aus `assets` auf px x px, mit runden Ecken und scharf auf
+    jedem Bildschirm (emm1865). None, wenn die Datei fehlt."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QPainterPath
+    voll = QPixmap(pfad)
+    if voll.isNull():
+        return None
+    n = max(1, round(px * dpr))
+    aus = QPixmap(n, n)
+    aus.fill(Qt.transparent)
+    m = QPainter(aus)
+    m.setRenderHint(QPainter.Antialiasing)
+    weg = QPainterPath()
+    weg.addRoundedRect(QRectF(0, 0, n, n), radius * dpr, radius * dpr)
+    m.setClipPath(weg)
+    m.drawPixmap(0, 0, voll.scaled(n, n, Qt.KeepAspectRatioByExpanding,
+                                   Qt.SmoothTransformation))
+    m.end()
+    aus.setDevicePixelRatio(dpr)
+    return aus
+
+
 def klapp_pixmap(offen, farbe=None, groesse=16):
     """Gefuelltes Dreieck: zu = nach rechts, offen = nach unten - dieselbe
     Form wie die Aufklapp-Pfeile der Baeume (emm1020)."""
@@ -352,6 +394,41 @@ def icon(name, farbe=None, groesse=16, strich=2.0):
         ic.addPixmap(pixmap(name, theme.ICON_DIM, groesse, strich),
                      QIcon.Disabled)
     return ic
+
+
+def wagen_icon():
+    """Der Einkaufswagen vor "Shopping list" in jedem Rechtsklick-Menue
+    (emm1730, Nutzer 27.12.2026: "ueberall wo das moeglich ist einen kleinen
+    amberfarbigen einkaufswagen als icon vor den text machen"). Unter der
+    Maus ist die Zeile hell, dort ist er dunkel wie ihr Text."""
+    ic = QIcon(pixmap("cart", theme.AMBER, 16, 2.0))
+    for zustand in (QIcon.Active, QIcon.Selected):
+        ic.addPixmap(pixmap("cart", theme.BG, 16, 2.0), zustand)
+    return ic
+
+
+def skin_bild(schiff):
+    """Das Bild eines Schiffs mit dem Band "SKIN" (emm1724): der Bildserver
+    von CCP hat fuer SKINs selbst keine Bilder."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QFont
+    pm = QPixmap(schiff)
+    b, h = pm.width(), pm.height()
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    band = QRectF(0, h * 0.66, b, h * 0.34)
+    grund = QColor(theme.BG)
+    grund.setAlpha(225)
+    p.fillRect(band, grund)
+    f = QFont(p.font())
+    f.setFamilies([n.strip().strip('"') for n in theme.FONT.split(",")])
+    f.setBold(True)
+    f.setPixelSize(max(6, int(h * 0.32)))
+    p.setFont(f)
+    p.setPen(QColor(theme.AMBER))
+    p.drawText(band, Qt.AlignCenter, "SKIN")
+    p.end()
+    return pm
 
 
 _PUNKT_CACHE = {}

@@ -1,11 +1,71 @@
 """Local SQLite persistence: linked characters, imported transactions,
 and a cache of typeID -> item name."""
+import contextlib
+import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 
 from . import config
+
+
+# WIE VIELE SICHERUNGEN BLEIBEN (emm1536, Nutzer 22.12.2026: "ja begrenzen").
+# GEMESSEN in seinem Datenordner: 15 volle Kopien der Datenbank (je 391-578
+# MB) = 6,7 GB, neun davon aus denselben drei Minuten (neun Charaktere
+# nacheinander entfernt). Jede Kopie ist so gross wie die Datenbank selbst -
+# drei reichen als Sicherheitsnetz.
+BACKUPS_BEHALTEN = 3
+
+
+def backups_ueberzaehlig(pfade_alt_zuerst, behalten=BACKUPS_BEHALTEN) -> list:
+    """Welche Sicherungen wegkoennen: alle bis auf die `behalten` NEUESTEN
+    (`pfade_alt_zuerst` = aelteste zuerst). Mit `behalten` < 1 bleibt
+    trotzdem eine - die eben angelegte wird nie geloescht. Rein."""
+    n = max(1, int(behalten or 0))
+    pfade = list(pfade_alt_zuerst or [])
+    return pfade[:-n] if len(pfade) > n else []
+
+
+# HOECHSTENS EINE SICHERUNG JE STUNDE (emm1537). Mit nur noch drei Kopien
+# (emm1536) verdraengten vier hintereinander entfernte Charaktere die ERSTE
+# Kopie - und nur die enthaelt noch alle. Innerhalb der Frist bleibt deshalb
+# die vorhandene stehen und gilt weiter: sie ist aelter als jede Loeschung
+# dieser Stunde. BEWUSSTE GRENZE: was zwischen der Kopie und dem Loeschen
+# neu von ESI kam (hoechstens eine Stunde), steht nicht darin - das liefert
+# ESI beim Wieder-Verknuepfen ohnehin erneut (letzte ~30 Tage).
+BACKUP_ABSTAND_S = 3600
+
+
+def backup_zeit_aus_name(name):
+    """Wann wurde die Sicherung "ledger-JJJJMMTT-HHMMSS[-grund].db" angelegt?
+    -> Epoche (lokale Zeit wie beim Anlegen) oder None, wenn der Name nicht
+    passt. Bewusst der NAME, nicht die Dateizeit: `shutil.copy2` uebernimmt
+    die Zeit der Datenbank, nicht die des Kopierens. Rein."""
+    kern = os.path.basename(str(name or ""))
+    if not kern.startswith("ledger-"):
+        return None
+    try:
+        return time.mktime(time.strptime(kern[7:22], "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def backup_noch_frisch(namen, now, abstand_s=BACKUP_ABSTAND_S):
+    """Die JUENGSTE vorhandene Sicherung, wenn sie juenger als `abstand_s`
+    ist - dann braucht es keine neue. Sonst None. Eine Sicherung "aus der
+    Zukunft" (Uhr verstellt) zaehlt nicht als frisch. Rein."""
+    beste = None
+    for n in (namen or []):
+        ts = backup_zeit_aus_name(n)
+        if ts is None or ts > float(now):
+            continue
+        if beste is None or ts > beste[0]:
+            beste = (ts, n)
+    if beste is not None and float(now) - beste[0] < float(abstand_s):
+        return beste[1]
+    return None
 
 
 def backup_db(reason: str = "") -> str | None:
@@ -16,7 +76,8 @@ def backup_db(reason: str = "") -> str | None:
     Sicherheitsnetz.
 
     Legt die Kopie in <appdata>/backups/ledger-<zeitstempel>[-reason].db ab und
-    hält nur die letzten 15 Backups (ältere werden entfernt). Gibt den Pfad der
+    hält nur die letzten `BACKUPS_BEHALTEN` Backups (ältere werden entfernt;
+    bis emm1536 waren es 15). Gibt den Pfad der
     Kopie zurück, oder None, wenn keine DB existiert / das Backup fehlschlägt.
 
     WICHTIG: Vor dem Kopieren wird der WAL-Inhalt in die Haupt-DB geschrieben
@@ -35,17 +96,23 @@ def backup_db(reason: str = "") -> str | None:
             pass
         bdir = os.path.join(config.app_data_dir(), "backups")
         os.makedirs(bdir, exist_ok=True)
+        # (emm1537) hoechstens eine je Stunde - die vorhandene gilt weiter.
+        _frisch = backup_noch_frisch(
+            [os.path.join(bdir, f) for f in os.listdir(bdir)
+             if f.startswith("ledger-") and f.endswith(".db")], time.time())
+        if _frisch:
+            return _frisch
         stamp = time.strftime("%Y%m%d-%H%M%S")
         safe = "".join(ch for ch in reason if ch.isalnum() or ch in "-_")[:40]
         name = f"ledger-{stamp}" + (f"-{safe}" if safe else "") + ".db"
         dest = os.path.join(bdir, name)
         shutil.copy2(src, dest)
-        # Rotation: nur die neuesten 15 Backups behalten.
+        # Rotation: nur die neuesten `BACKUPS_BEHALTEN` Backups behalten.
         backups = sorted(
             (os.path.join(bdir, f) for f in os.listdir(bdir)
              if f.startswith("ledger-") and f.endswith(".db")),
             key=os.path.getmtime)
-        for old in backups[:-15]:
+        for old in backups_ueberzaehlig(backups):
             try:
                 os.remove(old)
             except Exception:
@@ -91,6 +158,70 @@ def _conn():
     return c
 
 
+# ALLE ZEILEN IN EINEM ZUG (emm1718). NUTZER 27.12.2026: "das leuchtende
+# drehen der Waben ruckelt beim laden ... und bleibt ab und zu stehen".
+# GEMESSEN: sqlite gibt nach JEDER Zeile den Python-Schluessel ab und muss
+# ihn sich zurueckholen. Rechnet nebenher ein Hintergrund-Faden, kostet jede
+# Zeile dessen naechste Pause - 25'000 Order- und Buchungszeilen hielten das
+# Fenster in der Nachstellung ueber 25 s an, dieselben Zeilen allein 0,1 s.
+# So packt die DATENBANK alle Zeilen in EINEN Text: ein Schritt statt
+# tausender. ZAHLEN BLEIBEN EXAKT: Kommazahlen kommen mit 17 Stellen als Text
+# (die uebliche JSON-Ausgabe von sqlite rundet auf 15); eine sqlite-Fassung,
+# die das nicht genau kann, liest wie frueher Zeile fuer Zeile.
+_ZUG_GENAU = [None]
+_ZUG_PROBE = (0.1 + 0.2, 1 / 3, 838.6943022453962, 579256.2776470925,
+              12345678901234.56, 98765432109.87, 0.01, 1e-7 / 3, 2.0, 0.0,
+              -4837.129999999999, 5e10 / 7)
+
+
+def _zug_genau(c) -> bool:
+    if _ZUG_GENAU[0] is None:
+        try:
+            roh = c.execute("SELECT json_array(" + ",".join(
+                ["printf('%!.17g',?)"] * len(_ZUG_PROBE)) + ")",
+                _ZUG_PROBE).fetchone()[0]
+            _ZUG_GENAU[0] = tuple(
+                float(x) for x in json.loads(roh)) == _ZUG_PROBE
+        except Exception:
+            _ZUG_GENAU[0] = False
+    return _ZUG_GENAU[0]
+
+
+def _zeilen(c, sql, params=(), komma=()) -> list:
+    """`[dict(r) for r in c.execute(sql, params)]` in einem Zug. `komma` =
+    die Spalten, in denen Kommazahlen stehen koennen. Steht eine in einer
+    ANDEREN Spalte, meldet die Datenbank das mit, und es wird Zeile fuer Zeile
+    gelesen - nie still gerundet."""
+    if not _zug_genau(c):
+        return [dict(r) for r in c.execute(sql, params)]
+    namen = [d[0] for d in c.execute(
+        "SELECT * FROM (" + sql + ") LIMIT 0", params).description]
+    werte = ",".join(
+        ("CASE typeof(\"%s\") WHEN 'real' THEN printf('%%!.17g',\"%s\") "
+         "ELSE \"%s\" END" % (n, n, n)) if n in komma else '"%s"' % n
+        for n in namen)
+    rest = " OR ".join("typeof(\"%s\")='real'" % n for n in namen
+                       if n not in komma) or "0"
+    # (emm1827) IN STUECKEN: ein Text mit 30'000 Zeilen hielt den Python-
+    # Schluessel beim Zerlegen 40 ms am Stueck fest, mit Stuecken 2 ms -
+    # gleich schnell (gemessen 0,24 gegen 0,22 s).
+    aus = []
+    for roh, vergessen in c.execute(
+            "SELECT json_group_array(json_array(" + werte + ")), MAX(" + rest
+            + ") FROM (SELECT *, (ROW_NUMBER() OVER () - 1) / 1000 AS emm_teil"
+            " FROM (" + sql + ")) GROUP BY emm_teil ORDER BY emm_teil", params):
+        if vergessen:
+            return [dict(r) for r in c.execute(sql, params)]
+        aus += [dict(zip(namen, z)) for z in json.loads(roh)]
+    for n in komma:
+        if n not in namen:      # aeltere Datenbank: diese Spalte fehlt noch
+            continue
+        for z in aus:
+            if type(z[n]) is str:
+                z[n] = float(z[n])
+    return aus
+
+
 def init_db() -> None:
     with _conn() as c:
         c.executescript(
@@ -112,6 +243,9 @@ def init_db() -> None:
                 location_id    INTEGER,
                 PRIMARY KEY (transaction_id, character_id)
             );
+            -- (emm1900) asked once per shopping row: 951 ms without it
+            CREATE INDEX IF NOT EXISTS idx_tx_item
+                ON transactions (type_id, is_buy, date);
             CREATE TABLE IF NOT EXISTS type_names (
                 type_id   INTEGER PRIMARY KEY,
                 name      TEXT
@@ -187,6 +321,11 @@ def init_db() -> None:
     _migrate_order_mod_counts()
     _migrate_contract_prices_mean()
     _migrate_snapshot_source()
+    # DAS ALTER DES LETZTEN SCANS (emm1825) wird beim Start rund zehnmal
+    # gefragt; ohne Verzeichnis las jede Frage alle Zeilen (GEMESSEN 50 ms).
+    with _conn() as c:
+        c.execute("CREATE INDEX IF NOT EXISTS idx_snapshot_alter "
+                  "ON market_snapshot(source, updated_at)")
     _migrate_order_intervall_klick()
 
 
@@ -276,6 +415,18 @@ def _migrate_order_mod_counts() -> None:
         if cols and "gebuehr_summe" not in cols:
             c.execute("ALTER TABLE order_mod_counts "
                       "ADD COLUMN gebuehr_summe REAL DEFAULT 0")
+        # emm1547: was das WALLET ueber die Aenderungen dieser Order belegt
+        # - Summe der gezahlten Betraege, ihre Zahl, und das `issued`, zu
+        # dem zuletzt gebucht wurde (dieselbe Aenderung zaehlt nur einmal).
+        if cols and "wallet_summe" not in cols:
+            c.execute("ALTER TABLE order_mod_counts "
+                      "ADD COLUMN wallet_summe REAL DEFAULT 0")
+        if cols and "wallet_n" not in cols:
+            c.execute("ALTER TABLE order_mod_counts "
+                      "ADD COLUMN wallet_n INTEGER DEFAULT 0")
+        if cols and "wallet_issued" not in cols:
+            c.execute("ALTER TABLE order_mod_counts "
+                      "ADD COLUMN wallet_issued TEXT")
 
 
 def _migrate_contract_prices_mean() -> None:
@@ -306,6 +457,8 @@ def upsert_character(cid: int, name: str) -> None:
             "character_name=?, linked_at=?",
             (cid, name, _jetzt, _jetzt, name, _jetzt),
         )
+    _CHAR_IDS.clear()                                            # emm1769
+    _marke_weiter()                                              # emm1871
 
 
 def list_characters() -> list:
@@ -315,10 +468,30 @@ def list_characters() -> list:
     Liste im Programm. Vorher stand hier die Reihenfolge des Verknuepfens;
     wer genau DEN zuerst verknuepften braucht (Vorgabe-Charakter), fragt
     `erst_verknuepfter_id()`."""
-    with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT * FROM characters "
-            "ORDER BY character_name COLLATE NOCASE, added_at")]
+    def _lesen():
+        with _conn() as c:
+            return _zeilen(
+                c, "SELECT * FROM characters "
+                "ORDER BY character_name COLLATE NOCASE, added_at", (),
+                ("added_at", "tx_synced_at", "linked_at"))
+    return [dict(r) for r in _einmal_lesen("charaktere", _lesen)]
+
+
+_CHAR_IDS = {}
+
+
+def charakter_ids() -> frozenset:
+    """Die IDs aller verknuepften Charaktere, GEMERKT (emm1769).
+    GEMESSEN im grossen Klick-Test: `_handels_charaktere` fragte sie seit
+    emm1748 je Zeile der Sell list aus der Datenbank - mit seinen Daten stand
+    das Fenster bis zu 31 s. Verworfen wird beim Verknuepfen und Loesen; der
+    Schluessel nennt Datei und Lesefunktion (die Pruefungen tauschen beide)."""
+    schl = (str(config.db_path()), list_characters)
+    if schl not in _CHAR_IDS:
+        _CHAR_IDS.clear()
+        _CHAR_IDS[schl] = frozenset(
+            int(c["character_id"]) for c in list_characters())
+    return _CHAR_IDS[schl]
 
 
 def erst_verknuepfter_id():
@@ -351,6 +524,8 @@ def remove_character(cid: int) -> None:
     # Zeilen bleiben lesbar.
     with _conn() as c:
         c.execute("DELETE FROM characters WHERE character_id=?", (cid,))
+    _CHAR_IDS.clear()                                            # emm1769
+    _marke_weiter()                                              # emm1871
 
 
 def set_tx_synced(cid: int) -> None:
@@ -442,7 +617,22 @@ def eigenbedarf_setzen(schluessel, an=True) -> int:
     return n
 
 
-def eigenbedarf_mengen(cid=None, bau=None, paar=None) -> dict:
+def eigenbedarf_zeilen() -> list:
+    """Alle Transaktionen zu Items mit Eigenbedarf-Marke - fuer
+    `eigenbedarf_mengen(zeilen=...)`. Das Portfolio fragt je Charakter; ohne
+    das hier las es dieselbe Liste 26-mal (emm1720)."""
+    init_eigenbedarf()
+    with _conn() as c:
+        return _zeilen(
+            c, "SELECT t.*, (e.transaction_id IS NOT NULL) AS eigen "
+            "FROM transactions t" + _EIGEN_JOIN
+            + "WHERE t.type_id IN ("
+            "SELECT t2.type_id FROM tx_eigenbedarf e2 "
+            "JOIN transactions t2 ON t2.transaction_id=e2.transaction_id "
+            "AND t2.character_id=e2.character_id)", (), ("unit_price",))
+
+
+def eigenbedarf_mengen(cid=None, bau=None, paar=None, zeilen=None) -> dict:
     """{type_id: Stueck}, die als Eigenbedarf noch DA sind - das Portfolio
     zieht diese Menge vom gezeigten Bestand ab.
 
@@ -457,17 +647,10 @@ def eigenbedarf_mengen(cid=None, bau=None, paar=None) -> dict:
     gehoeren nicht einem Charakter) - `cid` waehlt nur noch, WESSEN
     Eigenbedarf zurueckkommt."""
     from . import market as _market
-    init_eigenbedarf()
-    with _conn() as c:
-        rows = [dict(r) for r in c.execute(
-            "SELECT t.*, (e.transaction_id IS NOT NULL) AS eigen "
-            "FROM transactions t" + _EIGEN_JOIN
-            + "WHERE t.type_id IN ("
-            "SELECT t2.type_id FROM tx_eigenbedarf e2 "
-            "JOIN transactions t2 ON t2.transaction_id=e2.transaction_id "
-            "AND t2.character_id=e2.character_id)")]
+    if zeilen is None:
+        zeilen = eigenbedarf_zeilen()
     return _market.eigenbedarf_rest(
-        rows, bau=bau, paar=paar,
+        zeilen, bau=bau, paar=paar,
         nur_char=(None if cid in (None, "all") else cid))
 
 
@@ -476,7 +659,7 @@ _EIGEN_JOIN = (" LEFT JOIN tx_eigenbedarf e ON e.transaction_id=t.transaction_id
 
 
 def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
-                     limit=None, mit_eigen=False) -> list:
+                     limit=None, mit_eigen=False, type_id=None) -> list:
     """Filtered transaction rows, newest first. `since` = ISO date string,
     `is_buy` = True/False, `name_like` = item-name substring, `limit` caps the
     number of rows returned so the UI never has to render tens of thousands.
@@ -496,7 +679,9 @@ def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
     if not mit_eigen:
         where.append("e.transaction_id IS NULL")
     join = _EIGEN_JOIN
-    if name_like:
+    if type_id is not None:      # GENAU dieses Item statt der Namenssuche
+        where.append("t.type_id=?"); params.append(int(type_id))   # emm1834
+    elif name_like:
         join += "LEFT JOIN type_names n ON n.type_id=t.type_id"
         where.append("n.name LIKE ?"); params.append(f"%{name_like}%")
     sql = ("SELECT t.*, (e.transaction_id IS NOT NULL) AS eigen "
@@ -506,11 +691,63 @@ def get_transactions(cid=None, since=None, is_buy=None, name_like=None,
     sql += " ORDER BY t.date DESC"
     if limit:
         sql += " LIMIT ?"; params.append(int(limit))
+    if limit or name_like:
+        with _conn() as c:
+            return _zeilen(c, sql, params, ("unit_price",))
+    return _tx_gemerkt(sql, params)
+
+
+# GEMERKTE TRANSAKTIONEN (emm1718): (Datei, Abfrage, Werte) -> (Siegel, Zeilen).
+# NUTZER 27.12.2026: "das leuchtende drehen der Waben ruckelt beim laden ...
+# und bleibt ab und zu stehen". GEMESSEN: ein `_recompute` las 144'000
+# Zeilen, davon 107'000 aus fuenf fast gleichen Lesungen dieser Tabelle.
+# sqlite gibt nach JEDER Zeile den Python-Schluessel ab; rechnet nebenher ein
+# Hintergrund-Faden, wartet das Fenster jedes Mal, bis er ihn hergibt.
+# Dasselbe Muster wie `get_snapshot` (emm1470): das SIEGEL ist EINE Zeile und
+# wird jedes Mal frisch gelesen - kommt, geht oder aendert sich eine
+# Transaktion oder eine Eigenbedarf-Marke, wird neu gelesen. Jeder Aufrufer
+# bekommt eigene Zeilen.
+_TX_MERKER = {}
+_TX_SPERRE = __import__("threading").Lock()
+
+
+def _tx_siegel(c):
+    return (tuple(c.execute(
+        "SELECT COUNT(*),TOTAL(transaction_id),TOTAL(character_id),"
+        "TOTAL(type_id),TOTAL(quantity),TOTAL(unit_price),TOTAL(is_buy),"
+        "TOTAL(location_id),MIN(date),MAX(date) FROM transactions").fetchone())
+        + tuple(c.execute(
+            "SELECT COUNT(*),TOTAL(transaction_id),TOTAL(character_id) "
+            "FROM tx_eigenbedarf").fetchone()))
+
+
+def _tx_gemerkt(sql, params):
+    key = (config.db_path(), sql, tuple(params))
     with _conn() as c:
-        return [dict(r) for r in c.execute(sql, params)]
+        sig = _tx_siegel(c)
+        with _TX_SPERRE:
+            alt = _TX_MERKER.get(key)
+        if alt is None or alt[0] != sig:
+            alt = (sig, _zeilen(c, sql, params, ("unit_price",)))
+            with _TX_SPERRE:
+                _TX_MERKER.pop(key, None)
+                _TX_MERKER[key] = alt
+                while len(_TX_MERKER) > 6:
+                    _TX_MERKER.pop(next(iter(_TX_MERKER)))
+    return [dict(r) for r in alt[1]]
 
 
-def transaction_stats(cid=None, since=None, is_buy=None, name_like=None) -> dict:
+def transaktionen_vorlesen():
+    """Die drei Lesungen, die ein `_recompute` braucht, im HINTERGRUND holen
+    (emm1718) - danach findet das Fenster sie fertig vor."""
+    get_transactions()
+    get_transactions(mit_eigen=True)
+    get_transactions(is_buy=True, mit_eigen=True)
+    all_names()
+
+
+def transaction_stats(cid=None, since=None, is_buy=None, name_like=None,
+                      type_id=None) -> dict:
     """Aggregate counts/sums in SQL (fast even for very large tables), so the
     summary never loads every row into memory.
 
@@ -526,7 +763,9 @@ def transaction_stats(cid=None, since=None, is_buy=None, name_like=None) -> dict
     if is_buy is not None:
         where.append("t.is_buy=?"); params.append(1 if is_buy else 0)
     join = _EIGEN_JOIN
-    if name_like:
+    if type_id is not None:                                        # emm1834
+        where.append("t.type_id=?"); params.append(int(type_id))
+    elif name_like:
         join += "LEFT JOIN type_names n ON n.type_id=t.type_id"
         where.append("n.name LIKE ?"); params.append(f"%{name_like}%")
     wsql = (" WHERE " + " AND ".join(where)) if where else ""
@@ -562,10 +801,18 @@ def name_to_type_id() -> dict:
 def all_names() -> dict:
     """{type_id: name} - der GANZE Namens-Cache (nach einem Market scan
     ~13k). Fuer die Vervollstaendigung im Preisverlauf; cached_names() mit
-    13k Parametern liefe in die SQLite-Grenze fuer Platzhalter."""
-    with _conn() as c:
-        rows = c.execute("SELECT type_id, name FROM type_names").fetchall()
-    return {r["type_id"]: r["name"] for r in rows if r["name"]}
+    13k Parametern liefe in die SQLite-Grenze fuer Platzhalter.
+
+    (emm1718) Gemerkt bis zum naechsten `save_names` - 21'600 Zeilen bei
+    jedem Neurechnen."""
+    pfad, stand = config.db_path(), _NAMEN_STAND[0]
+    alt = _ALLE_NAMEN.get(pfad)
+    if alt is None or alt[0] != stand:
+        with _conn() as c:
+            rows = _zeilen(c, "SELECT type_id, name FROM type_names")
+        alt = (stand, {r["type_id"]: r["name"] for r in rows if r["name"]})
+        _ALLE_NAMEN[pfad] = alt
+    return dict(alt[1])
 
 
 # GEMERKTE NAMEN (emm1470): Datei -> {type_id: name}. Geschrieben wird
@@ -575,6 +822,7 @@ def all_names() -> dict:
 # Einkauf (emm1448).
 _NAMEN_MERKER = {}
 _NAMEN_STAND = [0]
+_ALLE_NAMEN = {}                         # emm1718: Datei -> (Stand, alle Namen)
 
 
 def cached_names(type_ids) -> dict:
@@ -598,7 +846,7 @@ def cached_names(type_ids) -> dict:
     with _conn() as c:
         q = "SELECT type_id,name FROM type_names WHERE type_id IN (%s)" % \
             ",".join("?" * len(fehlt))
-        neu = {r["type_id"]: r["name"] for r in c.execute(q, fehlt)}
+        neu = {r["type_id"]: r["name"] for r in _zeilen(c, q, fehlt)}
     if stand == _NAMEN_STAND[0]:
         _NAMEN_MERKER.setdefault(pfad, {}).update(neu)
     aus.update(neu)
@@ -621,23 +869,18 @@ def doppelte_namen_ids(type_ids=None) -> set:
     Ein doppelter Name ist das Zeichen dafuer: mindestens einer der beiden
     stimmt nicht mehr (oder zwei Items heissen wirklich gleich - dann ist
     das Kopieren nach Namen ohnehin nicht eindeutig)."""
+    # (emm1657) EINMAL ZAEHLEN: vorher suchte die Datenbank zu JEDEM Namen
+    # seinen Zwilling in der ganzen Tabelle (3,6 s bei jedem Start).
+    # (emm1720) die Datenbank zaehlt - Python hielt dabei das Fenster an.
     with _conn() as c:
-        if type_ids is None:
-            rows = c.execute(
-                "SELECT type_id FROM type_names WHERE name IN ("
-                "SELECT name FROM type_names WHERE name IS NOT NULL AND name != '' "
-                "GROUP BY name HAVING COUNT(*) > 1)").fetchall()
-            return {int(r["type_id"]) for r in rows}
-        ids = sorted({int(t) for t in type_ids})
-        out = set()
-        for i in range(0, len(ids), 500):
-            teil = ids[i:i + 500]
-            q = ("SELECT a.type_id AS tid FROM type_names a WHERE a.type_id IN (%s) "
-                 "AND a.name IS NOT NULL AND a.name != '' AND EXISTS ("
-                 "SELECT 1 FROM type_names b WHERE b.name = a.name "
-                 "AND b.type_id != a.type_id)" % ",".join("?" * len(teil)))
-            out.update(int(r["tid"]) for r in c.execute(q, teil))
-        return out
+        rows = c.execute(
+            "SELECT type_id FROM type_names WHERE name IN ("
+            "SELECT name FROM type_names WHERE name IS NOT NULL AND name != '' "
+            "GROUP BY name HAVING COUNT(*) > 1)").fetchall()
+    doppelt = {int(r["type_id"]) for r in rows}
+    if type_ids is None:
+        return doppelt
+    return doppelt & {int(t) for t in type_ids}
 
 
 def save_names(mapping: dict) -> None:
@@ -746,11 +989,14 @@ def save_snapshot(rows: list, region: int = 10000002, source: str = None,
         # Spread hinter nur 1 Stück ist keiner. Alte Snapshots lesen 0 =
         # "unbekannt"; der Filter greift dann bewusst nicht.
         # `buy_konk` (emm1473): s. `kauf_zu_schlagen`.
-        for col in ("sell_best_qty", "buy_best_qty", "buy_konk"):
+        # `sell_leiter` (emm1728): s. `market.leiter_text`.
+        for col, art in (("sell_best_qty", "INTEGER DEFAULT 0"),
+                         ("buy_best_qty", "INTEGER DEFAULT 0"),
+                         ("buy_konk", "REAL DEFAULT 0"),
+                         ("sell_leiter", "TEXT DEFAULT ''")):
             try:
                 c.execute(f"ALTER TABLE market_snapshot ADD COLUMN {col} "
-                          + ("REAL" if col == "buy_konk" else "INTEGER")
-                          + " DEFAULT 0")
+                          + art)
             except Exception:
                 pass    # Spalte existiert schon
         # NUR DIE EIGENE QUELLE ersetzen (Sitzung 9): frueher loeschte jeder
@@ -766,12 +1012,12 @@ def save_snapshot(rows: list, region: int = 10000002, source: str = None,
         c.executemany(
             "INSERT OR REPLACE INTO market_snapshot "
             "(type_id,source,sell_min,buy_max,sell_qty,buy_qty,sell_orders,"
-            "buy_orders,updated_at,sell_best_qty,buy_best_qty,buy_konk)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "buy_orders,updated_at,sell_best_qty,buy_best_qty,buy_konk,"
+            "sell_leiter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(r["type_id"], src, r["sell_min"], r["buy_max"], r["sell_qty"],
               r["buy_qty"], r["sell_orders"], r["buy_orders"], now,
               r.get("sell_best_qty", 0) or 0, r.get("buy_best_qty", 0) or 0,
-              r.get("buy_konk", 0) or 0)
+              r.get("buy_konk", 0) or 0, r.get("sell_leiter") or "")
              for r in rows],
         )
         # REGION UNBEKANNT WIRD ALS 0 FESTGEHALTEN, nicht als Jita
@@ -822,8 +1068,9 @@ def get_snapshot(source: str = None) -> list:
         with _SNAP_SPERRE:
             alt = _SNAP_MERKER.get(key)
         if alt is None or alt[0] != sig:
-            alt = (sig, [dict(r) for r in c.execute(
-                "SELECT * FROM market_snapshot WHERE source=?", (src,))])
+            alt = (sig, _zeilen(
+                c, "SELECT * FROM market_snapshot WHERE source=?", (src,),
+                ("sell_min", "buy_max", "updated_at", "buy_konk")))
             with _SNAP_SPERRE:
                 _SNAP_MERKER.pop(key, None)
                 _SNAP_MERKER[key] = alt
@@ -917,6 +1164,7 @@ def note_asset_snapshot(bestand, vollstaendig=True, daten_ts=None) -> dict:
             if alt is None:
                 c.execute("INSERT OR REPLACE INTO scan_meta(k,v) "
                           "VALUES('assets_first_seen', ?)", (str(jetzt),))
+    _marke_weiter()                      # emm1655
     return asset_snapshot_info()
 
 
@@ -931,11 +1179,13 @@ def asset_snapshot_info() -> dict:
             return float(x)
         except (TypeError, ValueError):
             return None
-    try:
+    def _lesen():
         with _conn() as c:
-            werte = {r["k"]: r["v"] for r in c.execute(
+            return {r["k"]: r["v"] for r in c.execute(
                 "SELECT k, v FROM scan_meta WHERE k IN "
                 "('assets_changed_at','assets_checked_at','assets_first_seen')")}
+    try:
+        werte = _einmal_lesen("asset_stempel", _lesen)
     except sqlite3.OperationalError:
         # Tabelle noch nicht angelegt (init_db() lief nicht, frische
         # Installation, fremdes HOME): das ist kein Fehler, sondern schlicht
@@ -992,7 +1242,8 @@ def bump_order_mod_count(order_id: int, type_id: int, is_buy: bool,
 
 def order_preise_abgleichen(orders, broker_pct_je_order=None,
                             adv_broker_level: int = 0,
-                            broker_pct: float = 0.0) -> dict:
+                            broker_pct: float = 0.0,
+                            adv_je_order=None) -> dict:
     """ZAEHLT EINE AENDERUNG, WENN SICH DER PREIS DIESER ORDER WIRKLICH
     GEAENDERT HAT - und rechnet dabei die echte Gebuehr dazu (emm907/908).
 
@@ -1014,6 +1265,11 @@ def order_preise_abgleichen(orders, broker_pct_je_order=None,
     Schluesseln. `broker_pct_je_order`: optional {order_id: Prozentsatz}
     (die Fee haengt am Charakter und am Hub); sonst gilt `broker_pct`.
 
+    PREIS `None` = GERADE NICHT BEKANNT (emm1803): nur lesen. Faellt das
+    Orderbuch aus, bleibt nur der ESI-Preis der eigenen Orders - und der ist
+    nach einer Aenderung bis zu 20 Minuten alt. Neu -> alt -> neu zaehlte
+    dann als zwei weitere Aenderungen samt Gebuehren.
+
     ERSTE BEGEGNUNG ZAEHLT NICHT. Eine Order, deren Preis MoMa noch nie
     gesehen hat (`preis_gesehen` ist NULL), wird nur aufgenommen. Sonst
     zaehlte der erste Aufbau nach dieser Aenderung bei jeder Order eine
@@ -1034,7 +1290,8 @@ def order_preise_abgleichen(orders, broker_pct_je_order=None,
             _oid, _pr, _vol = (list(_o) + [None, None, None])[:3]
         if not _oid:
             continue
-        _liste.append((int(_oid), float(_pr or 0), int(_vol or 0)))
+        _liste.append((int(_oid), None if _pr is None else float(_pr),
+                       int(_vol or 0)))
     if not _liste:
         return {}
     _jetzt = time.time()
@@ -1049,6 +1306,11 @@ def order_preise_abgleichen(orders, broker_pct_je_order=None,
                 [o for o, _p, _v in _liste]).fetchall()}
         for _oid, _pr, _vol in _liste:
             _r = _vorher.get(_oid)
+            if _pr is None:
+                _raus[_oid] = {
+                    "mod_count": int(_r["mod_count"] or 0) if _r else 0,
+                    "gebuehr": float(_r["gebuehr_summe"] or 0) if _r else 0.0}
+                continue
             if _r is None:
                 # Noch nie gesehen: aufnehmen, NICHT zaehlen.
                 c.execute(
@@ -1075,7 +1337,9 @@ def order_preise_abgleichen(orders, broker_pct_je_order=None,
                 _bp = (broker_pct_je_order or {}).get(_oid, broker_pct)
                 _vol_alt = int(_r["vol_gesehen"] or _vol or 0)
                 _geb += _cfg.relist_gebuehr(
-                    float(_alt) * _vol_alt, _pr * _vol, _bp, adv_broker_level)
+                    float(_alt) * _vol_alt, _pr * _vol, _bp,
+                    # (emm1543) der Skill des Charakters DIESER Order
+                    (adv_je_order or {}).get(_oid, adv_broker_level))
                 _mc += 1
                 c.execute(
                     "UPDATE order_mod_counts SET mod_count=?, "
@@ -1090,6 +1354,59 @@ def order_preise_abgleichen(orders, broker_pct_je_order=None,
                     "WHERE order_id=?", (_vol, _oid))
             _raus[_oid] = {"mod_count": _mc, "gebuehr": _geb}
     return _raus
+
+
+def order_wallet_stand(stand) -> dict:
+    """Die AENDERUNGEN, DIE DAS WALLET BELEGT, je Order fortschreiben
+    (emm1547) -> {order_id: {"unchanged", "n", "total"}}.
+
+    `stand` = {order_id: (issued, art, isk)} aus
+    `market.aenderung_aus_wallet` (dazu das heutige `issued` der Order).
+      * "unchanged": die Order wurde nie geaendert - Summe und Zahl 0.
+      * "changed": die Buchung zu DIESEM `issued` ist die Gebuehr einer
+        Aenderung. Sie zaehlt EINMAL: erst ein neues `issued` (die naechste
+        Aenderung im Spiel) bucht wieder dazu. So waechst die Summe mit
+        jeder Aenderung, die Eve MoMa bei einem Laden sieht - gezahlt,
+        nicht gerechnet. Aenderungen zwischen zwei Ladungen kennt auch
+        diese Zaehlung nicht (nur die letzte davon)."""
+    import time
+    _migrate_order_mod_counts()
+    _jetzt = time.time()
+    aus = {}
+    if not stand:
+        return aus
+    with _conn() as c:
+        for _oid, (_iss, _art, _isk) in stand.items():
+            try:
+                _oid = int(_oid)
+            except (TypeError, ValueError):
+                continue
+            _zeile = c.execute(
+                "SELECT wallet_summe, wallet_n, wallet_issued FROM "
+                "order_mod_counts WHERE order_id=?", (_oid,)).fetchone()
+            if _zeile is None:
+                c.execute("INSERT OR IGNORE INTO order_mod_counts "
+                          "(order_id, mod_count, updated_at) VALUES (?,0,?)",
+                          (_oid, _jetzt))
+                _sum, _n, _alt = 0.0, 0, None
+            else:
+                _sum = float(_zeile["wallet_summe"] or 0.0)
+                _n = int(_zeile["wallet_n"] or 0)
+                _alt = _zeile["wallet_issued"]
+            if _art == "unchanged":
+                _sum, _n = 0.0, 0
+            elif _art == "changed":
+                if str(_iss) != str(_alt):
+                    _sum += float(_isk or 0.0)
+                    _n += 1
+            else:
+                continue
+            c.execute("UPDATE order_mod_counts SET wallet_summe=?, "
+                      "wallet_n=?, wallet_issued=? WHERE order_id=?",
+                      (_sum, _n, str(_iss), _oid))
+            aus[_oid] = {"unchanged": _art == "unchanged", "n": _n,
+                         "total": _sum}
+    return aus
 
 
 def get_order_mod_counts(order_ids: list) -> dict:
@@ -1245,10 +1562,10 @@ def get_buy_mod_fee_raw_by_type() -> dict:
     Skill - wird vom Aufrufer mit dem AKTUELLEN Satz draufgerechnet, als
     Näherung für alle historischen Nachbesserungen einheitlich)."""
     with _conn() as c:
-        rows = c.execute(
-            """SELECT type_id, SUM(mod_count * last_price * last_vol_remain) AS raw
+        rows = _zeilen(
+            c, """SELECT type_id, SUM(mod_count * last_price * last_vol_remain) AS raw
                FROM order_mod_counts WHERE is_buy = 1 AND mod_count > 0
-               GROUP BY type_id""").fetchall()
+               GROUP BY type_id""", (), ("raw",))
     return {r["type_id"]: (r["raw"] or 0.0) for r in rows}
 
 
@@ -1392,46 +1709,149 @@ def get_scan_region(default: int = 10000002) -> int:
     return int(row["v"])
 
 
+_REIN_GENAU = [None]
+
+
+def _rein_genau(c) -> bool:
+    """Liest DIESE sqlite-Fassung Kommazahlen aus einem JSON-Text exakt?"""
+    if _REIN_GENAU[0] is None:
+        try:
+            _REIN_GENAU[0] = tuple(r[0] for r in c.execute(
+                "SELECT value FROM json_each(?) ORDER BY key",
+                (json.dumps(_ZUG_PROBE),))) == _ZUG_PROBE
+        except Exception:
+            _REIN_GENAU[0] = False
+    return _REIN_GENAU[0]
+
+
 def save_history(type_id: int, entries: list, region: int = 10000002) -> None:
     import time
+    zeilen = [(e["date"], e.get("average"), e.get("highest"), e.get("lowest"),
+               e.get("volume"), e.get("order_count")) for e in entries]
     with _conn() as c:
-        c.executemany(
-            "INSERT OR REPLACE INTO history "
-            "(type_id,region,date,average,highest,lowest,volume,order_count) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            [(type_id, region, e["date"], e.get("average"), e.get("highest"),
-              e.get("lowest"), e.get("volume"), e.get("order_count")) for e in entries],
-        )
+        # (emm1827) IN EINEM ZUG statt 400 Schritten: jeder Schritt gab den
+        # Python-Schluessel ab und holte ihn zurueck - neben dem Fenster, das
+        # ihn gerade brauchte.
+        if _rein_genau(c):
+            c.execute(
+                "INSERT OR REPLACE INTO history "
+                "(type_id,region,date,average,highest,lowest,volume,order_count) "
+                "SELECT ?,?," + ",".join(
+                    "json_extract(value,'$[%d]')" % i for i in range(6))
+                + " FROM json_each(?) WHERE true",
+                (type_id, region, json.dumps(zeilen)))
+        else:
+            c.executemany(
+                "INSERT OR REPLACE INTO history "
+                "(type_id,region,date,average,highest,lowest,volume,order_count) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                [(type_id, region) + z for z in zeilen])
         c.execute("INSERT OR REPLACE INTO history_meta(type_id,region,updated_at) "
                   "VALUES(?,?,?)", (type_id, region, time.time()))
 
 
+# (emm1827) hier koennen Kommazahlen stehen - auch in den beiden Zaehlern,
+# die sonst die Zeile-fuer-Zeile-Lesung ausloesten
+_HISTORIE_KOMMA = ("average", "highest", "lowest", "volume", "order_count")
+
+
+class Historie(list):
+    """Die Tage einer Markthistorie, dazu `bis` = Tag des letzten Abrufs
+    ("JJJJ-MM-TT" oder None). `market.fenster_nach_datum` zaehlt von dort
+    zurueck (emm1671): eine 7 Tage alte Historie gegen ein Fenster bis HEUTE
+    halbierte den Tagesumsatz (100 am Tag -> 50 im 14-Tage-Fenster)."""
+    __slots__ = ("bis",)
+
+    def __init__(self, zeilen=(), bis=None):
+        super().__init__(zeilen)
+        self.bis = bis
+
+
+def _tag_utc(ts):
+    import datetime as _dt
+    try:
+        return (_dt.datetime.fromtimestamp(float(ts), _dt.timezone.utc)
+                .date().isoformat() if ts else None)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def get_history(type_id: int, region: int = 10000002) -> list:
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT date,average,highest,lowest,volume,order_count "
+        _m = c.execute("SELECT updated_at FROM history_meta WHERE type_id=? "
+                       "AND region=?", (type_id, region)).fetchone()
+        return Historie(_zeilen(                                # emm1827
+            c, "SELECT date,average,highest,lowest,volume,order_count "
             "FROM history WHERE type_id=? AND region=? ORDER BY date",
-            (type_id, region))]
+            (type_id, region), _HISTORIE_KOMMA),
+            _tag_utc(_m["updated_at"]) if _m else None)
 
 
-def get_histories(type_ids, region: int = 10000002) -> dict:
+def historien_stand(type_ids, region: int = 10000002) -> dict:
+    """{type_id: Zeitpunkt des letzten Abrufs} fuer DIESE Items (emm1780) -
+    aendert er sich nicht, gilt eine gemerkte Rechnung aus der Historie
+    weiter (`save_history` schreibt beides zusammen)."""
+    ids = sorted({int(t) for t in (type_ids or ())})
+    aus = {}
+    with _conn() as c:
+        for i in range(0, len(ids), 500):
+            teil = ids[i:i + 500]
+            for tid, ts in c.execute(
+                    "SELECT type_id,updated_at FROM history_meta WHERE region=? "
+                    "AND updated_at IS NOT NULL AND type_id IN (%s)"
+                    % ",".join("?" * len(teil)), [region] + teil).fetchall():
+                aus[int(tid)] = float(ts)
+    return aus
+
+
+def get_histories_ende(type_ids, region: int = 10000002, tage: int = 100) -> dict:
+    """Wie `get_histories`, aber je Item nur die letzten `tage` ZEILEN
+    (emm1780). Je Kalendertag gibt es hoechstens eine - die letzten `tage`
+    Tage sind also sicher dabei."""
+    ids = sorted({int(t) for t in (type_ids or ())})
+    aus = {t: Historie() for t in ids}
+    with _conn() as c:
+        for tid, ts in historien_stand(ids, region).items():
+            aus[tid].bis = _tag_utc(ts)
+        for tid in ids:
+            zl = _zeilen(                                       # emm1827
+                c, "SELECT date,average,highest,lowest,volume,order_count "
+                "FROM history WHERE type_id=? AND region=? "
+                "ORDER BY date DESC LIMIT ?", (tid, region, int(tage)),
+                _HISTORIE_KOMMA)
+            aus[tid].extend(reversed(zl))
+    return aus
+
+
+def get_histories(type_ids, region: int = 10000002, ab: str = None) -> dict:
     """Wie get_history, aber fuer VIELE Items in wenigen Abfragen (emm336,
     offen seit der Ladezeit-Messung emm237: 1729 Einzelabfragen im Scan, je
     eine neue Verbindung). {type_id: [Zeilen nach Datum]} - Items ohne Zeilen
-    stehen mit [] darin, genau wie get_history sie liefern wuerde."""
+    stehen mit [] darin, genau wie get_history sie liefern wuerde.
+
+    `ab` ("JJJJ-MM-TT", emm1657): nur Zeilen ab diesem Tag - fuer Rechnungen
+    ueber ein festes Fenster. Beim Start wurden ueber eine Million Zeilen
+    (Jahre) gelesen, gebraucht wurden 90 Tage."""
     ids = sorted({int(t) for t in (type_ids or ())})
-    out = {t: [] for t in ids}
+    out = {t: Historie() for t in ids}
+    _wo = " AND date>=?" if ab else ""
+    _p = [str(ab)] if ab else []
     if not ids:
         return out
     with _conn() as c:
         for i in range(0, len(ids), 500):          # SQLite-Grenze fuer ?-Platzhalter
             teil = ids[i:i + 500]
             for r in c.execute(
-                    "SELECT type_id,date,average,highest,lowest,volume,order_count "
-                    "FROM history WHERE region=? AND type_id IN (%s) "
-                    "ORDER BY type_id,date" % ",".join("?" * len(teil)),
+                    "SELECT type_id,updated_at FROM history_meta WHERE region=? "
+                    "AND type_id IN (%s)" % ",".join("?" * len(teil)),
                     [region] + teil):
-                d = dict(r)
+                out[r["type_id"]].bis = _tag_utc(r["updated_at"])
+            for d in _zeilen(                                   # emm1827
+                    c, "SELECT type_id,date,average,highest,lowest,volume,"
+                    "order_count FROM history WHERE region=? "
+                    "AND type_id IN (%s)%s ORDER BY type_id,date"
+                    % (",".join("?" * len(teil)), _wo),
+                    [region] + teil + _p, _HISTORIE_KOMMA):
                 out[d.pop("type_id")].append(d)
     return out
 
@@ -1462,24 +1882,46 @@ def markt_statistik(tage: int = 90) -> list:
     `volume > 0` haelt Tage OHNE Handel draussen - sie wuerden `tage`
     aufblaehen und einen Markt lebendiger aussehen lassen, als er ist.
     """
-    import datetime as _dt
-    ab = (_dt.date.today() - _dt.timedelta(days=max(1, int(tage)))).isoformat()
+    _jo, _wo, _pa = _fenster_je_item(tage)               # emm1633
     with _conn() as c:
         rows = c.execute(
-            "SELECT region, "
-            "       COUNT(DISTINCT type_id) AS items, "
-            "       SUM(volume)             AS volumen, "
-            "       SUM(volume * average)   AS isk, "
-            "       SUM(order_count)        AS orders, "
-            "       COUNT(DISTINCT date)    AS tage "
-            "FROM history WHERE date >= ? AND volume > 0 "
-            "GROUP BY region", (ab,)).fetchall()
+            "SELECT h.region AS region, "
+            "       COUNT(DISTINCT h.type_id) AS items, "
+            "       SUM(h.volume)             AS volumen, "
+            "       SUM(h.volume * h.average) AS isk, "
+            "       SUM(h.order_count)        AS orders, "
+            "       MIN(?, COUNT(DISTINCT h.date)) AS tage "
+            "FROM history h " + _jo + "WHERE " + _wo +
+            "GROUP BY h.region", [max(1, int(tage))] + _pa).fetchall()
     aus = [{"region": int(r["region"]), "items": int(r["items"] or 0),
             "volumen": int(r["volumen"] or 0), "isk": float(r["isk"] or 0.0),
             "orders": int(r["orders"] or 0), "tage": int(r["tage"] or 0)}
            for r in rows]
     aus.sort(key=lambda x: x["isk"], reverse=True)
     return aus
+
+
+def _fenster_je_item(tage):
+    """DAS ZEITFENSTER ENDET BEIM LETZTEN ABRUF DES ITEMS (emm1633).
+
+    Eine Region, die lange nicht gescannt wurde, hat ihre Historie nur bis
+    dahin - geteilt wurde trotzdem durch volle 90 Tage: Paladin in Amarr
+    4,5 statt 9,2 Stueck am Tag (Daten bis 31.10., heute 24.12.). Jetzt
+    zaehlen die `tage` Tage VOR dem Abruf (`history_meta`). Ist der Abruf
+    selbst aelter als das Fenster, bleibt es beim Fenster bis heute - ein
+    halbes Jahr alter Handel ist keine Auskunft.
+    -> (JOIN, WHERE, Parameter) fuer eine Abfrage mit `history h`."""
+    import datetime as _dt
+    t = max(1, int(tage))
+    ab = _dt.date.today() - _dt.timedelta(days=t)
+    frueh = (ab - _dt.timedelta(days=t)).isoformat()
+    ab = ab.isoformat()
+    return (" LEFT JOIN history_meta hm ON hm.type_id = h.type_id "
+            "AND hm.region = h.region ",
+            " h.date >= ? AND h.volume > 0 AND h.date >= CASE WHEN "
+            "date(hm.updated_at, 'unixepoch') >= ? THEN "
+            "date(hm.updated_at, 'unixepoch', ?) ELSE ? END ",
+            [frueh, ab, f"-{t} days", ab])
 
 
 def ort_top_gehandelt(source: str, region: int, tage: int = 90,
@@ -1509,22 +1951,22 @@ def ort_top_gehandelt(source: str, region: int, tage: int = 90,
     Rang absteigend; `sell_min` = guenstigste Sell-Order an DIESEM Ort
     (Verkaufspreis der Gewinn-Spalte, emm924).
     """
-    import datetime as _dt
-    ab = (_dt.date.today() - _dt.timedelta(days=max(1, int(tage)))).isoformat()
+    _jo, _wo, _pa = _fenster_je_item(tage)               # emm1633
     with _conn() as c:
         rows = c.execute(
             "SELECT s.type_id AS type_id, COALESCE(s.sell_qty,0) AS menge, "
             "       COALESCE(s.sell_min,0) AS sell_min, "
             "       h.vol AS gehandelt, h.isk AS isk, h.abs AS abschluesse "
             "FROM market_snapshot s JOIN ("
-            "    SELECT type_id, SUM(volume) AS vol, "
-            "           SUM(volume * average) AS isk, "
-            "           SUM(order_count) AS abs FROM history "
-            "    WHERE region = ? AND date >= ? AND volume > 0 "
-            "    GROUP BY type_id) h ON h.type_id = s.type_id "
+            "    SELECT h.type_id AS type_id, SUM(h.volume) AS vol, "
+            "           SUM(h.volume * h.average) AS isk, "
+            "           SUM(h.order_count) AS abs FROM history h " + _jo +
+            "    WHERE h.region = ? AND " + _wo +
+            "    GROUP BY h.type_id) h ON h.type_id = s.type_id "
             "WHERE s.source = ? AND COALESCE(s.sell_qty,0) > 0 "
             "ORDER BY h.isk * h.abs DESC LIMIT ?",
-            (int(region), ab, str(source), max(1, int(limit)))).fetchall()
+            [int(region)] + _pa
+            + [str(source), max(1, int(limit))]).fetchall()
     return [{"type_id": int(r["type_id"]), "menge": int(r["menge"]),
              "gehandelt": int(r["gehandelt"] or 0),
              "isk": float(r["isk"] or 0.0),
@@ -1537,21 +1979,20 @@ def item_handel(region: int, tids, tage: int = 90) -> dict:
     `tage` Tage (emm930, Doctrines: "Abschluesse/Tag + Stueck/Tag").
     Dieselbe Quelle wie Market Stats (`history`), nur fuer die genannten
     Items. Items ohne Historie fehlen im Ergebnis."""
-    import datetime as _dt
     ids = sorted({int(x) for x in (tids or [])})
     if not ids:
         return {}
-    ab = (_dt.date.today() - _dt.timedelta(days=max(1, int(tage)))).isoformat()
+    _jo, _wo, _pa = _fenster_je_item(tage)               # emm1633
     out = {}
     with _conn() as c:
         for i in range(0, len(ids), 500):
             teil = ids[i:i + 500]
             for r in c.execute(
-                    "SELECT type_id, SUM(volume) AS vol, "
-                    "       SUM(order_count) AS abs FROM history "
-                    "WHERE region = ? AND date >= ? AND volume > 0 "
-                    f"AND type_id IN ({','.join('?' * len(teil))}) "
-                    "GROUP BY type_id", [int(region), ab] + teil):
+                    "SELECT h.type_id AS type_id, SUM(h.volume) AS vol, "
+                    "       SUM(h.order_count) AS abs FROM history h " + _jo +
+                    "WHERE h.region = ? AND " + _wo +
+                    f"AND h.type_id IN ({','.join('?' * len(teil))}) "
+                    "GROUP BY h.type_id", [int(region)] + _pa + teil):
                 out[int(r["type_id"])] = {"vol": int(r["vol"] or 0),
                                           "abs": int(r["abs"] or 0)}
     return out
@@ -1573,16 +2014,15 @@ def region_top_items(region: int, tage: int = 90, limit: int = 15) -> list:
     Rueckgabe [{type_id, volumen, isk, tage}], ISK absteigend; `tage` =
     Tage mit Handel.
     """
-    import datetime as _dt
-    ab = (_dt.date.today() - _dt.timedelta(days=max(1, int(tage)))).isoformat()
+    _jo, _wo, _pa = _fenster_je_item(tage)               # emm1633
     with _conn() as c:
         rows = c.execute(
-            "SELECT type_id, SUM(volume) AS volumen, "
-            "       SUM(volume * average) AS isk, "
-            "       COUNT(DISTINCT date) AS tage "
-            "FROM history WHERE region = ? AND date >= ? AND volume > 0 "
-            "GROUP BY type_id ORDER BY isk DESC LIMIT ?",
-            (int(region), ab, max(1, int(limit)))).fetchall()
+            "SELECT h.type_id AS type_id, SUM(h.volume) AS volumen, "
+            "       SUM(h.volume * h.average) AS isk, "
+            "       COUNT(DISTINCT h.date) AS tage "
+            "FROM history h " + _jo + "WHERE h.region = ? AND " + _wo +
+            "GROUP BY h.type_id ORDER BY isk DESC LIMIT ?",
+            [int(region)] + _pa + [max(1, int(limit))]).fetchall()
     return [{"type_id": int(r["type_id"]), "volumen": int(r["volumen"] or 0),
              "isk": float(r["isk"] or 0.0), "tage": int(r["tage"] or 0)}
             for r in rows]
@@ -1783,6 +2223,33 @@ def set_tx_backfill_done(character_id: int) -> None:
                   (character_id,))
 
 
+def verkaeufe_seit(marke):
+    """({(transaction_id, character_id)}, neue Marke) - Verkaeufe, die seit
+    `marke` GESPEICHERT wurden (emm1717, "Gewinn seit dem letzten Start").
+
+    Die Marke ist die Zeilennummer, nicht Datum oder transaction_id: EVE
+    liefert einen Verkauf bis zu einer Stunde spaeter, und je Charakter zu
+    einer anderen Zeit - nach Datum fehlte er dann. Ein Charakter ohne Zeile
+    vor der Marke ist NEU verknuepft: seine alten Verkaeufe sind keine
+    Neuigkeit. Eigenbedarf zaehlt nicht. `marke` None = nur die neue Marke."""
+    init_eigenbedarf()
+    with _conn() as c:
+        oben = int(c.execute("SELECT MAX(rowid) m FROM transactions")
+                   .fetchone()["m"] or 0)
+        if marke is None:
+            return set(), oben
+        m = min(int(marke), oben)
+        alt = {r["character_id"] for r in c.execute(
+            "SELECT DISTINCT character_id FROM transactions WHERE rowid<=?",
+            (m,))}
+        neu = {(r["transaction_id"], r["character_id"]) for r in c.execute(
+            "SELECT t.transaction_id, t.character_id FROM transactions t"
+            + _EIGEN_JOIN + " WHERE t.rowid>? AND t.is_buy=0 "
+            "AND e.transaction_id IS NULL", (m,))
+            if r["character_id"] in alt}
+    return neu, oben
+
+
 def newest_transaction_id(character_id: int):
     """Höchste gespeicherte transaction_id dieses Charakters (oder None) -
     Stopp-Marke fürs Rückwärtsblättern beim ESI-Abruf (Lücke schließen,
@@ -1864,9 +2331,10 @@ def order_issued_bekannt() -> dict:
     Datum AELTER als das heutige `issued` der Order, liegt es naeher an
     ihrem Einstellen (EVE setzt `issued` bei jeder Preisaenderung neu)."""
     with _conn() as c:
-        rows = c.execute("SELECT order_id, last_issued FROM order_intervall "
-                         "WHERE last_issued IS NOT NULL").fetchall()
-    return {int(r[0]): r[1] for r in rows if r[1]}
+        rows = _zeilen(c, "SELECT order_id, last_issued FROM order_intervall "
+                          "WHERE last_issued IS NOT NULL")
+    return {int(r["order_id"]): r["last_issued"] for r in rows
+            if r["last_issued"]}
 
 
 def init_order_erst_issued():
@@ -1888,9 +2356,8 @@ def order_erst_issued_alle() -> dict:
     `market.order_bezugsdaten`)."""
     init_order_erst_issued()
     with _conn() as c:
-        rows = c.execute(
-            "SELECT order_id, issued FROM order_erst_issued").fetchall()
-    return {int(r[0]): r[1] for r in rows if r[1]}
+        rows = _zeilen(c, "SELECT order_id, issued FROM order_erst_issued")
+    return {int(r["order_id"]): r["issued"] for r in rows if r["issued"]}
 
 
 def order_erst_issued_merken(daten, ts=None) -> int:
@@ -1941,11 +2408,12 @@ def sell_orders_seit(seit_iso: str) -> list:
     gleich grosse Order deren Kauf zugeordnet."""
     init_order_history()
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT order_id, character_id, type_id, location_id, price, "
+        return _zeilen(
+            c, "SELECT order_id, character_id, type_id, location_id, price, "
             "issued, volume_total, volume_remain, is_buy_order, state "
             "FROM order_history WHERE is_buy_order=0 AND issued>=?",
-            (str(seit_iso),))]
+            (str(seit_iso),),
+            ("price",))
 
 
 def offene_sell_orders() -> list:
@@ -1955,10 +2423,11 @@ def offene_sell_orders() -> list:
     Mengen-Abgleich Order <-> Kauf (`market.order_kauf_abgleich`)."""
     init_order_history()
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT order_id, character_id, type_id, location_id, price, "
+        return _zeilen(
+            c, "SELECT order_id, character_id, type_id, location_id, price, "
             "issued, volume_total, volume_remain, is_buy_order "
-            "FROM order_history WHERE state='open' AND is_buy_order=0")]
+            "FROM order_history WHERE state='open' AND is_buy_order=0", (),
+            ("price",))
 
 
 def kauf_orders_seit(seit_iso: str) -> list:
@@ -1970,10 +2439,115 @@ def kauf_orders_seit(seit_iso: str) -> list:
     gefuellten Stueck tragen die Gebuehr)."""
     init_order_history()
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT order_id, character_id, type_id, location_id, price, issued, "
+        return _zeilen(
+            c, "SELECT order_id, character_id, type_id, location_id, price, issued, "
             "volume_total, volume_remain, state FROM order_history WHERE is_buy_order=1 "
-            "AND issued>=?", (str(seit_iso),))]
+            "AND issued>=?", (str(seit_iso),),
+            ("price",))
+
+
+def kauf_orders_mit_dauer() -> list:
+    """ALLE eigenen Kauf-Orders samt `duration` und der Summe der bekannten
+    Aenderungsgebuehren `change_fees` (emm1542) - fuer die Kaufgebuehr im
+    Einkaufspreis (`market.kaufgebuehr_je_kauf`). `duration` 0 = Sofortkauf
+    (keine Broker Fee), > 0 = echte Kauf-Order. `change_fees` ist
+    `order_mod_counts.gebuehr_summe` (None, wenn die Order dort fehlt)."""
+    init_order_history()
+    _migrate_order_mod_counts()         # emm1547: `wallet_summe` muss da sein
+    with _conn() as c:
+        return _zeilen(
+            c, "SELECT o.order_id, o.character_id, o.type_id, o.location_id, "
+            "o.price, o.issued, o.duration, o.volume_total, o.volume_remain, "
+            # (emm1547) die hoehere der beiden Summen: nach der Formel
+            # gezaehlt oder im Wallet belegt
+            "o.state, MAX(COALESCE(m.gebuehr_summe, 0), "
+            "COALESCE(m.wallet_summe, 0)) AS change_fees "
+            "FROM order_history o LEFT JOIN order_mod_counts m "
+            "ON m.order_id=o.order_id WHERE o.is_buy_order=1", (),
+            ("price", "change_fees",))
+
+
+def verkauf_orders_mit_wallet() -> list:
+    """ALLE eigenen Sell-Orders samt der im WALLET belegten Summe ihrer
+    Aenderungsgebuehren (`wallet_summe`, `wallet_issued`, emm1599) - fuer
+    `market.verkauf_aenderungen`. Die Formel-Summe (`gebuehr_summe`) bleibt
+    bewusst draussen: im Gewinn zaehlt nur Gezahltes."""
+    init_order_history()
+    _migrate_order_mod_counts()
+    with _conn() as c:
+        return _zeilen(
+            c, "SELECT o.order_id, o.character_id, o.type_id, o.location_id, "
+            "o.price, o.issued, o.volume_total, "
+            "COALESCE(m.wallet_summe, 0) AS wallet_summe, m.wallet_issued "
+            "FROM order_history o LEFT JOIN order_mod_counts m "
+            "ON m.order_id=o.order_id "
+            "WHERE o.is_buy_order=0 AND o.duration>0", (),
+            ("price", "wallet_summe",))
+
+
+def journal_siegel():
+    """Aendert sich, sobald eine Wallet-Buchung dazukommt oder geht
+    (emm1827) - daran haengt, was sich das Fenster daraus gemerkt hat."""
+    init_journal()
+    with _conn() as c:
+        return (config.db_path(),) + tuple(c.execute(
+            "SELECT COUNT(*), MAX(rowid) FROM wallet_journal").fetchone())
+
+
+def gebuehr_buchungen_seit(seit_iso: str) -> list:
+    """Wallet-Buchungen `brokers_fee` UND `scc_surcharge` ab `seit_iso`
+    (emm1553): [{"character_id", "date", "ref_type", "amount"}] - fuer
+    `market.buchungen_mit_scc`. Die Ableitung der Struktur-Gebuehr will NUR
+    den Anteil des Besitzers (`_gebuehr_buchungen(..., roh=True)`)."""
+    init_journal()
+    with _conn() as c:
+        return _zeilen(
+            c, "SELECT character_id, date, ref_type, amount FROM wallet_journal "
+            "WHERE ref_type IN ('brokers_fee', 'scc_surcharge') AND date>=?",
+            (str(seit_iso),),
+            ("amount",))
+
+
+def verkauf_eingestellt_seit(ts) -> dict:
+    """{type_id: Stueck} der eigenen Sell-Orders, die seit `ts` (Epoche)
+    eingestellt oder geaendert wurden (emm1583) - Ware, die den Hangar
+    Richtung Markt verlassen hat. Eine nur im Preis geaenderte Order zaehlt
+    mit: dann haelt die Uebergabe-Frist eher zu wenig (Regel 3)."""
+    import datetime as _dt
+    if not ts:
+        return {}
+    init_order_history()
+    ab = _dt.datetime.fromtimestamp(
+        float(ts), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with _conn() as c:
+        return {int(r[0]): int(r[1] or 0) for r in c.execute(
+            "SELECT type_id, SUM(volume_total) FROM order_history "
+            "WHERE is_buy_order=0 AND issued>=? GROUP BY type_id", (ab,))
+            if r[0]}
+
+
+def scc_ab_je_char() -> dict:
+    """{character_id: Datum der ersten gespeicherten `scc_surcharge`-Buchung}
+    (emm1582) - davor kennt Eve MoMa von einer Struktur-Order nur den Anteil
+    des Besitzers (s. `market.scc_unbekannt`)."""
+    init_journal()
+    with _conn() as c:
+        return {int(r[0]): r[1] for r in c.execute(
+            "SELECT character_id, MIN(date) FROM wallet_journal "
+            "WHERE ref_type='scc_surcharge' GROUP BY character_id")}
+
+
+def orders_je_sekunde(seit_iso: str) -> list:
+    """Alle eigenen echten Orders (offen UND geschlossen, `duration` > 0) ab
+    `seit_iso` als [{"character_id", "issued"}] (emm1551) - damit
+    `market.aenderung_aus_wallet` sieht, ob eine Order ihre Sekunde mit
+    anderen teilt, die laengst verkauft sind (gemeinsam eingestellt, EINE
+    Buchung)."""
+    init_order_history()
+    with _conn() as c:
+        return _zeilen(
+            c, "SELECT character_id, issued FROM order_history "
+            "WHERE duration>0 AND issued>=?", (str(seit_iso),))
 
 
 def kauf_orders_fuer_liste(seit_iso: str) -> list:
@@ -1983,10 +2557,11 @@ def kauf_orders_fuer_liste(seit_iso: str) -> list:
     ("open", "weg", "cancelled", "expired"). Zeilen wie `kauf_orders_seit`."""
     init_order_history()
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT order_id, character_id, type_id, location_id, price, issued, "
+        return _zeilen(
+            c, "SELECT order_id, character_id, type_id, location_id, price, issued, "
             "volume_total, volume_remain, state FROM order_history WHERE is_buy_order=1 "
-            "AND (state='open' OR issued>=?)", (str(seit_iso),))]
+            "AND (state='open' OR issued>=?)", (str(seit_iso),),
+            ("price",))
 
 
 def max_kauf_order_id() -> int:
@@ -2001,26 +2576,16 @@ def max_kauf_order_id() -> int:
     return int(row["m"] or 0) if row else 0
 
 
-def broker_buchungen_seit(seit_iso: str) -> list:
-    """Wallet-Buchungen der Art `brokers_fee` ab `seit_iso` (emm1324):
-    [{"character_id", "date", "amount"}] - fuer die Ableitung der Broker Fee
-    je Spielerstruktur (`market.broker_fee_je_struktur`)."""
-    init_journal()
-    with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT character_id, date, amount FROM wallet_journal "
-            "WHERE ref_type='brokers_fee' AND date>=?", (str(seit_iso),))]
-
-
 def orders_seit(seit_iso: str) -> list:
     """Eigene Orders (offen und geschlossen), die ab `seit_iso` eingestellt
     oder zuletzt geaendert wurden (emm1324): [{"character_id",
     "location_id", "price", "issued", "volume_total"}]."""
     init_order_history()
     with _conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT character_id, location_id, price, issued, volume_total "
-            "FROM order_history WHERE issued>=?", (str(seit_iso),))]
+        return _zeilen(
+            c, "SELECT character_id, location_id, price, issued, volume_total "
+            "FROM order_history WHERE issued>=?", (str(seit_iso),),
+            ("price",))
 
 
 def init_order_history():
@@ -2049,6 +2614,8 @@ def init_order_history():
         # Spalte: `order_history` wird ohne Spaltennamen beschrieben.
         c.execute("""CREATE TABLE IF NOT EXISTS order_reichweite (
             order_id INTEGER PRIMARY KEY, reichweite TEXT)""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_orderhist_item
+                     ON order_history (type_id)""")
         c.execute("""CREATE INDEX IF NOT EXISTS idx_orderhist_char
                      ON order_history (character_id, type_id)""")
         c.execute("""CREATE TABLE IF NOT EXISTS order_history_stand (
@@ -2172,13 +2739,16 @@ def kauf_reichweite_am_ort(location_id):
     return max(zeilen, key=lambda z: (z[1], weite(z[0])))[0]
 
 
-def eigene_offene_order_ids() -> set:
-    """order_ids aller eigenen offenen Orders (emm1473) - nie Konkurrenz."""
+def eigene_offene_order_ids(is_buy=None) -> set:
+    """order_ids aller eigenen offenen Orders (emm1473) - nie Konkurrenz.
+    `is_buy` (emm1636): nur eine Seite."""
     try:
         init_order_history()
         with _conn() as c:
             return {int(r["order_id"]) for r in c.execute(
-                "SELECT order_id FROM order_history WHERE state='open'")}
+                "SELECT order_id, is_buy_order FROM order_history "
+                "WHERE state='open'")
+                if is_buy is None or bool(r["is_buy_order"]) == bool(is_buy)}
     except sqlite3.Error:
         return set()
 
@@ -2325,7 +2895,7 @@ def offene_order_mengen(cid=None, mit_seiten=False) -> dict:
     sql += " GROUP BY type_id"
     out = {}
     with _conn() as c:
-        for r in c.execute(sql, params):
+        for r in _zeilen(c, sql, params):
             if r["type_id"] is None:
                 continue
             out[int(r["type_id"])] = {"sell": int(r["verkauf"] or 0),
@@ -2374,7 +2944,8 @@ def auslaufende_orders(cid=None, tage=7, jetzt=None) -> list:
         params.append(int(cid))
     out = []
     with _conn() as c:
-        rows = list(c.execute(sql, params))
+        rows = [tuple(r.values()) for r in _zeilen(c, sql, params,
+                                                   ("price",))]
     for r in rows:
         try:
             _d = _dt.datetime.fromisoformat(str(r[6]).replace("Z", "+00:00"))
@@ -2434,12 +3005,17 @@ def journal_fee_sums(character_id=None, since: str = "") -> dict:
     früheste erfasste Datum (für den Hinweis "seit Aufzeichnung")."""
     init_journal()
     w, params = [], []
-    if character_id not in (None, "all"):
+    if isinstance(character_id, (set, frozenset)):      # emm1748
+        w.append("character_id IN (%s)" % ",".join("?" * len(character_id)))
+        params.extend(sorted(character_id))
+    elif character_id not in (None, "all"):
         w.append("character_id=?"); params.append(character_id)
     if since:
         w.append("date>=?"); params.append(since)
     wsql = (" WHERE " + " AND ".join(w)) if w else ""
-    out = {"brokers_fee": 0.0, "transaction_tax": 0.0, "earliest": None}
+    # (emm1553) dazu der SCC-Zuschlag an Spielerstrukturen
+    out = {"brokers_fee": 0.0, "transaction_tax": 0.0, "scc_surcharge": 0.0,
+           "earliest": None}
     with _conn() as c:
         for r in c.execute("SELECT ref_type, SUM(amount) s FROM wallet_journal"
                            + wsql + " GROUP BY ref_type", params):
@@ -2498,6 +3074,88 @@ JOB_QUELLEN = ("klick", "signatur", "reservierung", "nutzer", "eindeutig",
 PLAN_KEINER = "-"
 
 
+# (emm1655) ZAEHLER DER SCHREIBVORGAENGE, die den gezaehlten Bestand eines
+# Bauplans aendern (Job-Zuordnung, Bestands-Stempel). Der Bauplan merkt sich
+# seinen Bestand fuer EIN Neurechnen - aendert sich diese Zahl, gilt der
+# Merker nicht mehr. Immer NACH dem Schreiben hochzaehlen.
+_BESTAND_MARKE = [0]
+
+
+def bestand_marke() -> int:
+    return _BESTAND_MARKE[0]
+
+
+def _marke_weiter():
+    _BESTAND_MARKE[0] += 1
+
+
+# (emm1871) EIN NEURECHNEN LIEST JEDE TABELLE EINMAL. Nutzer 30.12.2026:
+# "alles eins nach dem anderen los" - am 29.12. stand das Fenster 92-mal.
+# GEMESSEN beim Oeffnen von "Multi Build Plan 2": 1'108 neue Verbindungen zur
+# Datenbank, 277-mal derselbe Bestands-Stempel, 390-mal dieselben
+# Zuordnungen. Jede gibt den Python-Schluessel ab; rechnet nebenher ein Abruf,
+# wartet das Fenster jedes Mal auf ihn (bei ihm bis 13,7 s).
+# Der Merker lebt nur in `lesen_merken()`, nur im eigenen Faden, und gilt nur,
+# solange sich `bestand_marke()` nicht aendert (jeder Schreiber zaehlt sie
+# NACH dem Schreiben hoch).
+_LESE_MERK = threading.local()
+
+
+@contextlib.contextmanager
+def lesen_merken():
+    """Solange der Block laeuft, werden Zuordnungen, Bestands-Stempel und
+    Charaktere nur einmal gelesen. Verschachtelt gilt der aeussere."""
+    if getattr(_LESE_MERK, "m", None) is not None:
+        yield
+        return
+    _LESE_MERK.m = {}
+    try:
+        yield
+    finally:
+        _LESE_MERK.m = None
+
+
+def _einmal_lesen(name, lesen):
+    """`lesen()` - in `lesen_merken()` hoechstens einmal je Stand. NUR LESEN:
+    wer das Ergebnis herausgibt, gibt eine Kopie."""
+    m = getattr(_LESE_MERK, "m", None)
+    if m is None:
+        return lesen()
+    marke = _BESTAND_MARKE[0]            # VOR dem Lesen: nie zu neu gemerkt
+    alt = m.get(name)
+    if alt is None or alt[0] != marke:
+        alt = m[name] = (marke, lesen())
+    return alt[1]
+
+
+# (emm1861) ZUORDNUNG "ALS OB": nur gelesen, nie geschrieben, und nur im
+# eigenen Faden - ein Abruf im Hintergrund sieht davon nichts.
+_ALS_OB = threading.local()
+
+
+@contextlib.contextmanager
+def zuordnung_als_ob(eintraege):
+    """Solange der Block laeuft, gelten `eintraege` {job_id: {plan_id,
+    type_id, runs, quelle, ts}} als Zuordnungen (emm1861) - fuer die Frage
+    "was fehlte diesem Plan, wenn der Job seiner waere?". Beantwortet wird
+    sie so von DENSELBEN Rechnungen wie sonst, nicht von einem Nachbau."""
+    vorher = getattr(_ALS_OB, "zu", None)
+    _ALS_OB.zu = {int(_j): dict(_e) for _j, _e in (eintraege or {}).items()}
+    _marke_weiter()
+    try:
+        yield
+    finally:
+        _ALS_OB.zu = vorher
+        _marke_weiter()
+
+
+def _mit_als_ob(aus, plan_id=None):
+    for _j, _e in (getattr(_ALS_OB, "zu", None) or {}).items():
+        if plan_id is None or str(_e.get("plan_id")) == str(plan_id):
+            aus.setdefault(_j, dict(_e))
+    return aus
+
+
 def init_job_zuordnung():
     with _conn() as c:
         c.execute(
@@ -2508,6 +3166,19 @@ def init_job_zuordnung():
                    runs      INTEGER,
                    quelle    TEXT,
                    ts        REAL)""")
+
+
+def _zuordnung_lesen(sql, params=()) -> list:
+    """Aus `job_zuordnung` lesen, EINE Verbindung (emm1871): frueher legte
+    jede Frage die Tabelle vorher noch einmal an. Fehlt sie wirklich, wird
+    sie angelegt und noch einmal gelesen."""
+    try:
+        with _conn() as c:
+            return c.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        init_job_zuordnung()
+        with _conn() as c:
+            return c.execute(sql, params).fetchall()
 
 
 def job_zuordnung_setzen(job_id, plan_id, type_id, runs, quelle, ts=None):
@@ -2531,11 +3202,14 @@ def job_zuordnung_setzen(job_id, plan_id, type_id, runs, quelle, ts=None):
             "(job_id, plan_id, type_id, runs, quelle, ts) VALUES (?,?,?,?,?,?)",
             (int(job_id), str(plan_id), int(type_id or 0), int(runs or 0),
              str(quelle), float(ts if ts is not None else _t.time())))
-        return cur.rowcount > 0
+        neu = cur.rowcount > 0
+    _marke_weiter()                      # emm1655
+    return neu
 
 
-def job_zuordnung_umhaengen(job_id, plan_id):
-    """Zuordnung eines Jobs ERSETZEN - nur fuer eine Nutzer-Korrektur."""
+def job_zuordnung_umhaengen(job_id, plan_id, ts=None):
+    """Zuordnung eines Jobs ERSETZEN - nur fuer eine Nutzer-Korrektur.
+    `ts` (emm1855) wie bei `job_zuordnung_setzen`: der START des Jobs."""
     if job_id is None:
         return False
     init_job_zuordnung()
@@ -2544,8 +3218,11 @@ def job_zuordnung_umhaengen(job_id, plan_id):
         cur = c.execute(
             "UPDATE job_zuordnung SET plan_id=?, quelle='nutzer', ts=? "
             "WHERE job_id=?",
-            (str(plan_id), float(_t.time()), int(job_id)))
-        return cur.rowcount > 0
+            (str(plan_id), float(ts if ts is not None else _t.time()),
+             int(job_id)))
+        neu = cur.rowcount > 0
+    _marke_weiter()                      # emm1655
+    return neu
 
 
 def job_zuordnung_plan_wechsel(job_ids, von_plan, zu_plan) -> int:
@@ -2566,6 +3243,7 @@ def job_zuordnung_plan_wechsel(job_ids, von_plan, zu_plan) -> int:
                 n += cur.rowcount
             except (TypeError, ValueError):
                 continue
+    _marke_weiter()                      # emm1655
     return n
 
 
@@ -2573,22 +3251,24 @@ def job_zuordnung_fuer_plan(plan_id) -> dict:
     """{job_id: {plan_id, type_id, runs, quelle, ts}} dieses Plans."""
     if plan_id is None:
         return {}
-    init_job_zuordnung()
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT job_id,plan_id,type_id,runs,quelle,ts FROM job_zuordnung "
-            "WHERE plan_id=?", (str(plan_id),)).fetchall()
-    return {int(r["job_id"]): {"plan_id": r["plan_id"], "type_id": r["type_id"],
-                               "runs": r["runs"], "quelle": r["quelle"],
-                               "ts": r["ts"]} for r in rows}
+
+    rows = _einmal_lesen(("zuordnung", str(plan_id)), lambda: _zuordnung_lesen(
+        "SELECT job_id,plan_id,type_id,runs,quelle,ts "
+        "FROM job_zuordnung WHERE plan_id=?", (str(plan_id),)))
+    return _mit_als_ob(
+        {int(r["job_id"]): {"plan_id": r["plan_id"], "type_id": r["type_id"],
+                            "runs": r["runs"], "quelle": r["quelle"],
+                            "ts": r["ts"]} for r in rows}, plan_id)
 
 
 def job_zuordnung_alle() -> dict:
     """{job_id: plan_id} - fuer die Frage \"ist dieser Job schon vergeben?\"."""
-    init_job_zuordnung()
-    with _conn() as c:
-        rows = c.execute("SELECT job_id,plan_id FROM job_zuordnung").fetchall()
-    return {int(r["job_id"]): r["plan_id"] for r in rows}
+    rows = _einmal_lesen("zuordnung_alle", lambda: _zuordnung_lesen(
+        "SELECT job_id,plan_id FROM job_zuordnung"))
+    aus = {int(r["job_id"]): r["plan_id"] for r in rows}
+    for _j, _e in (getattr(_ALS_OB, "zu", None) or {}).items():
+        aus.setdefault(_j, str(_e.get("plan_id")))
+    return aus
 
 
 def job_zuordnung_details() -> dict:
@@ -2596,9 +3276,9 @@ def job_zuordnung_details() -> dict:
     die Uebersicht "Job assignments" (emm427, Umhaengen bestaetigter Jobs)."""
     init_job_zuordnung()
     with _conn() as c:
-        rows = c.execute(
-            "SELECT job_id,plan_id,type_id,runs,quelle,ts FROM job_zuordnung"
-        ).fetchall()
+        rows = _zeilen(
+            c, "SELECT job_id,plan_id,type_id,runs,quelle,ts "
+            "FROM job_zuordnung", (), ("ts",))
     return {int(r["job_id"]): {"plan_id": r["plan_id"], "type_id": r["type_id"],
                                "runs": r["runs"], "quelle": r["quelle"],
                                "ts": r["ts"]} for r in rows}
@@ -2623,7 +3303,28 @@ def job_zuordnung_loeschen(plan_id) -> int:
     with _conn() as c:
         cur = c.execute("DELETE FROM job_zuordnung WHERE plan_id=?",
                         (str(plan_id),))
-        return cur.rowcount
+        n = cur.rowcount
+    _marke_weiter()                      # emm1655
+    return n
+
+
+def job_zuordnung_jobs_loeschen(job_ids) -> int:
+    """Die Zuordnungen einzelner Jobs entfernen (emm1647) - fuer Jobs, die
+    EVE als abgebrochen meldet: ihr Material ist weg, gebaut wurde nichts,
+    also darf der Plan sie nicht laenger als eigenen Fortschritt fuehren."""
+    ids = sorted({int(j) for j in (job_ids or ())})
+    if not ids:
+        return 0
+    init_job_zuordnung()
+    n = 0
+    with _conn() as c:
+        for i in range(0, len(ids), 500):
+            teil = ids[i:i + 500]
+            cur = c.execute("DELETE FROM job_zuordnung WHERE job_id IN (%s)"
+                            % ",".join("?" * len(teil)), teil)
+            n += max(0, cur.rowcount)
+    _marke_weiter()                      # emm1655
+    return n
 
 
 # ---- BAUKOSTEN-BASIS JE ITEM (emm1245, Projekt "Bauplan -> Handel") ------
@@ -2657,10 +3358,16 @@ def init_bau_kostenbasis():
         if "frozen" not in _sp:
             c.execute("ALTER TABLE bau_kostenbasis "
                       "ADD COLUMN frozen INTEGER DEFAULT 0")
+        # (emm1605) traegt der Baupreis die Rueckfracht der Endprodukte
+        # schon? NULL = vor emm1605 gespeichert, unbekannt.
+        if "rueckfracht" not in _sp:
+            c.execute("ALTER TABLE bau_kostenbasis "
+                      "ADD COLUMN rueckfracht INTEGER")
 
 
 def bau_kostenbasis_setzen(plan_id, plan_name, zeilen, ts=None,
-                           eingefroren=False, runde=0.0) -> int:
+                           eingefroren=False, runde=0.0,
+                           rueckfracht=None) -> int:
     """Die Endprodukte EINES Plans eintragen (und in die Sell list stellen).
     `zeilen` = [(type_id, name, qty, cost_unit, sell_unit)]. Dasselbe Item
     desselben Plans wird ERSETZT (nochmal schicken = neuer Stand), andere
@@ -2677,7 +3384,20 @@ def bau_kostenbasis_setzen(plan_id, plan_name, zeilen, ts=None,
     (emm1282) AUSSER DER PLAN WURDE NEU GEBAUT: `runde` = wann der Plan
     JETZT eingefroren wurde. Stammt der alte Klick aus einem Durchgang, der
     schon erledigt und gemerkt ist (`bau_durchgang`), beginnt der Zeitpunkt
-    neu - sonst traegt der zweite Bau den Zeitpunkt des ersten."""
+    neu - sonst traegt der zweite Bau den Zeitpunkt des ersten.
+
+    (emm1609) UND AUSSER DER ERSTE KLICK GALT EINEM ENTWURF: war der Plan
+    beim alten Klick NICHT eingefroren und ist er es jetzt, zaehlt der
+    Zeitpunkt fruehestens ab dem Einfrieren (`runde`) - vorher war kein
+    Material gekauft, also konnte nichts aus diesem Plan verkauft werden.
+    Gemessen am 24.12.2026: Klick am 05.12., eingefroren am 21.12. ->
+    Verkaeufe dazwischen (Purifier, Flycatcher, Bifrost aus aelteren
+    Plaenen) bekamen die Kosten des neuen Plans, Profits 69,4 Mio zu hoch.
+    War der alte Klick schon eingefroren, bleibt er wie bisher (mitten im
+    Bau neu einfrieren ist kein neuer Bau).
+
+    `rueckfracht` (emm1605): stecken die Fahrten der Endprodukte schon in
+    `cost_unit` (`mw_helpers.plan_traegt_rueckfracht`)? None = unbekannt."""
     if plan_id is None:
         return 0
     init_bau_kostenbasis()
@@ -2696,11 +3416,15 @@ def bau_kostenbasis_setzen(plan_id, plan_name, zeilen, ts=None,
                 continue
             _ts_z = _ts
             _alt = c.execute(
-                "SELECT ts FROM bau_kostenbasis WHERE type_id=? AND plan_id=?",
+                "SELECT ts,frozen FROM bau_kostenbasis "
+                "WHERE type_id=? AND plan_id=?",
                 (tid, str(plan_id))).fetchone()
             try:
                 if _alt is not None and float(_alt[0] or 0) > 0:
                     _ts_z = min(_ts, float(_alt[0]))
+                    # (emm1609) der alte Klick galt einem Entwurf
+                    if eingefroren and not _alt[1]:
+                        _ts_z = min(_ts, max(_ts_z, float(runde or 0.0)))
             except (TypeError, ValueError):
                 pass
             # (emm1282) der alte Klick gehoert zu einem erledigten Durchgang
@@ -2710,22 +3434,24 @@ def bau_kostenbasis_setzen(plan_id, plan_name, zeilen, ts=None,
             c.execute(
                 "INSERT OR REPLACE INTO bau_kostenbasis "
                 "(type_id,plan_id,plan_name,name,qty,cost_unit,sell_unit,"
-                "in_liste,ts,frozen) VALUES (?,?,?,?,?,?,?,1,?,?)",
+                "in_liste,ts,frozen,rueckfracht) "
+                "VALUES (?,?,?,?,?,?,?,1,?,?,?)",
                 (tid, str(plan_id), str(plan_name or ""), str(name or ""),
-                 qty, cost_unit, sell_unit, _ts_z, 1 if eingefroren else 0))
+                 qty, cost_unit, sell_unit, _ts_z, 1 if eingefroren else 0,
+                 None if rueckfracht is None else int(bool(rueckfracht))))
             n += 1
     return n
 
 
 def bau_kostenbasis_alle(nur_liste=False) -> list:
     """[{type_id, plan_id, plan_name, name, qty, cost_unit, sell_unit,
-    in_liste, ts}] - aelteste zuerst. `nur_liste`: nur was in der Sell
-    list steht."""
+    in_liste, ts, frozen, rueckfracht}] - aelteste zuerst. `nur_liste`: nur
+    was in der Sell list steht. `rueckfracht` None = unbekannt (emm1605)."""
     init_bau_kostenbasis()
     with _conn() as c:
         rows = c.execute(
             "SELECT type_id,plan_id,plan_name,name,qty,cost_unit,sell_unit,"
-            "in_liste,ts,frozen FROM bau_kostenbasis "
+            "in_liste,ts,frozen,rueckfracht FROM bau_kostenbasis "
             + ("WHERE in_liste=1 " if nur_liste else "")
             + "ORDER BY ts, plan_id, type_id").fetchall()
     return [{"type_id": int(r["type_id"]), "plan_id": r["plan_id"],
@@ -2734,15 +3460,20 @@ def bau_kostenbasis_alle(nur_liste=False) -> list:
              "cost_unit": float(r["cost_unit"] or 0.0),
              "sell_unit": float(r["sell_unit"] or 0.0),
              "in_liste": bool(r["in_liste"]), "ts": r["ts"],
-             "frozen": bool(r["frozen"])} for r in rows]
+             "frozen": bool(r["frozen"]),
+             "rueckfracht": (None if r["rueckfracht"] is None
+                             else bool(r["rueckfracht"]))} for r in rows]
 
 
-def bau_kostenbasis_aus_liste(type_id=None) -> int:
-    """Ein Item aus der Sell list nehmen - die Kostenbasis bleibt. Ohne
-    Angabe ALLE (emm1250: "Clear list" der Verkaufsliste)."""
+def bau_kostenbasis_aus_liste(type_id=None, plan_id=None) -> int:
+    """Ein Item (oder einen Plan) aus der Sell list nehmen - die Kostenbasis
+    bleibt. Ohne Angabe ALLE (emm1250: "Clear list" der Verkaufsliste)."""
     init_bau_kostenbasis()
     with _conn() as c:
-        if type_id is None:
+        if plan_id is not None:                          # emm1772: "Reopen"
+            cur = c.execute("UPDATE bau_kostenbasis SET in_liste=0 "
+                            "WHERE plan_id=? AND in_liste=1", (str(plan_id),))
+        elif type_id is None:
             cur = c.execute("UPDATE bau_kostenbasis SET in_liste=0 "
                             "WHERE in_liste=1")
         else:
@@ -2873,7 +3604,13 @@ def init_bau_durchgang():
                    cost_unit REAL,
                    ts        REAL,
                    plan_name TEXT,
+                   rueckfracht INTEGER,
                    PRIMARY KEY (plan_id, runde, type_id))""")
+        # (emm1582) Tabelle von vorher: Spalte nachruesten
+        if "rueckfracht" not in {r[1] for r in c.execute(
+                "PRAGMA table_info(bau_durchgang)")}:
+            c.execute("ALTER TABLE bau_durchgang ADD COLUMN "
+                      "rueckfracht INTEGER")
 
 
 def bau_durchgang_merken(zeilen) -> int:
@@ -2903,10 +3640,11 @@ def bau_durchgang_merken(zeilen) -> int:
                 pass
             c.execute(
                 "INSERT OR REPLACE INTO bau_durchgang "
-                "(plan_id,runde,type_id,qty,cost_unit,ts,plan_name) "
-                "VALUES (?,?,?,?,?,?,?)",
+                "(plan_id,runde,type_id,qty,cost_unit,ts,plan_name,"
+                "rueckfracht) VALUES (?,?,?,?,?,?,?,?)",
                 (pid, runde, tid, qty, cost, ts,
-                 str(zeile.get("plan_name") or "")))
+                 str(zeile.get("plan_name") or ""),
+                 1 if zeile.get("rueckfracht") else 0))      # emm1582
             n += 1
     return n
 
@@ -2917,13 +3655,29 @@ def bau_durchgang_alle() -> list:
     init_bau_durchgang()
     with _conn() as c:
         rows = c.execute(
-            "SELECT plan_id,runde,type_id,qty,cost_unit,ts,plan_name "
+            "SELECT plan_id,runde,type_id,qty,cost_unit,ts,plan_name,"
+            "rueckfracht "
             "FROM bau_durchgang ORDER BY ts, plan_id, runde, type_id"
         ).fetchall()
-    return [{"plan_id": str(r[0]), "runde": float(r[1] or 0.0),
-             "type_id": int(r[2]), "qty": int(r[3] or 0),
-             "cost_unit": float(r[4] or 0.0), "ts": float(r[5] or 0.0),
-             "plan_name": r[6] or ""} for r in rows]
+    return [dict({"plan_id": str(r[0]), "runde": float(r[1] or 0.0),
+                  "type_id": int(r[2]), "qty": int(r[3] or 0),
+                  "cost_unit": float(r[4] or 0.0), "ts": float(r[5] or 0.0),
+                  "plan_name": r[6] or ""},
+                 **({"rueckfracht": True} if r[7] else {})) for r in rows]
+
+
+def bau_durchgang_ohne(plan_id, runde, type_ids) -> int:
+    """Endprodukte, von denen KEIN Stueck gebaut wurde, aus dem gemerkten
+    Durchgang nehmen (emm1772). -> Anzahl."""
+    init_bau_durchgang()
+    n = 0
+    with _conn() as c:
+        for tid in type_ids or []:
+            n += c.execute(
+                "DELETE FROM bau_durchgang WHERE plan_id=? AND runde=? "
+                "AND type_id=?",
+                (str(plan_id), float(runde or 0.0), int(tid))).rowcount
+    return n
 
 
 def bau_durchgang_loeschen(plan_id) -> int:
@@ -3111,6 +3865,17 @@ def init_favorites():
                    kind TEXT, name TEXT,
                    region_id INTEGER, station_id INTEGER,
                    structure_id INTEGER, character_id INTEGER)""")
+        # (emm1498) NUR GEFUNDEN ODER SELBST ALS HUB GEWAEHLT? Nutzer
+        # 19.12.2026: "ich wollte strukturen zum bauen hinzufuegen keine
+        # neuen Tradehubs, Tradhubs hinzufuegen hat seinen eigenen Button
+        # oben neben Global Hub Dropdown. so solls sein". Die Suche markiert
+        # ihre Funde seit Sitzung 17 mit `discovered` - gespeichert wurde
+        # das Merkmal aber NIE (keine Spalte), also stand jeder Fund in
+        # allen Hub-Listen. Alte Zeilen bekommen 0 = Hub, wie sie es bisher
+        # waren: fuer bestehende Nutzer verschwindet nichts.
+        cols = [r[1] for r in c.execute("PRAGMA table_info(favorites)").fetchall()]
+        if "discovered" not in cols:
+            c.execute("ALTER TABLE favorites ADD COLUMN discovered INTEGER DEFAULT 0")
 
 
 def _favorite_schluessel(fav) -> tuple:
@@ -3133,8 +3898,15 @@ def add_favorite(fav: dict) -> bool:
     DER CHARAKTER ZAEHLT MIT: bei einer Struktur ruft der gemerkte Charakter
     das Orderbuch ab (Docking-Zugang). Ist der alte Eintrag an einen NICHT
     mehr verlinkten Charakter gebunden und der neue an einen verlinkten,
-    wird der Eintrag auf den neuen Charakter umgeschrieben statt abgelehnt."""
+    wird der Eintrag auf den neuen Charakter umgeschrieben statt abgelehnt.
+
+    `discovered` (emm1498): True = der Ort wurde nur GEFUNDEN (Suche nach
+    Material/Orders) - er ist ein Ort zum Verknuepfen, kein Handels-Hub
+    (`hub_favorites` laesst ihn aus). Wer denselben Ort spaeter SELBST
+    hinzufuegt ("+" neben dem Hub), macht ihn damit zum Hub; ein Fund
+    macht aus einem Hub nie wieder einen blossen Ort."""
     init_favorites()
+    _entdeckt = 1 if fav.get("discovered") else 0
     _neu = _favorite_schluessel(fav)
     if _neu[1] or _neu[2]:
         _da = _verlinkte_charaktere()
@@ -3146,13 +3918,17 @@ def add_favorite(fav: dict) -> bool:
                     with _conn() as c:
                         c.execute("UPDATE favorites SET character_id=?, name=? WHERE id=?",
                                   (_neu_cid, fav.get("name") or _alt.get("name"), _alt["id"]))
+                if not _entdeckt and int(_alt.get("discovered") or 0):
+                    with _conn() as c:      # emm1498: selbst gewaehlt -> Hub
+                        c.execute("UPDATE favorites SET discovered=0 WHERE id=?",
+                                  (_alt["id"],))
                 return False
     with _conn() as c:
         c.execute(
-            "INSERT INTO favorites(kind,name,region_id,station_id,structure_id,character_id)"
-            " VALUES (?,?,?,?,?,?)",
+            "INSERT INTO favorites(kind,name,region_id,station_id,structure_id,"
+            "character_id,discovered) VALUES (?,?,?,?,?,?,?)",
             (fav["kind"], fav["name"], fav.get("region_id"), fav.get("station_id"),
-             fav.get("structure_id"), fav.get("character_id")))
+             fav.get("structure_id"), fav.get("character_id"), _entdeckt))
     return True
 
 
@@ -3194,6 +3970,15 @@ def list_favorites() -> list:
         return [dict(r) for r in c.execute("SELECT * FROM favorites ORDER BY name")]
 
 
+def hub_favorites() -> list:
+    """Die gemerkten Orte, die HANDELS-HUBS sind (emm1498): alles ausser den
+    nur gefundenen (`discovered`). EINE Stelle fuer jede Hub-Liste (Global
+    Hub, Regional Trading, Firesales, Market stats). Wer ALLE Orte braucht -
+    Verknuepfen einer Bau-Struktur, Bau-Ort-Waehler, Namen nachschlagen -
+    nimmt weiter `list_favorites`."""
+    return [f for f in list_favorites() if not f.get("discovered")]
+
+
 # ---- shopping list ----------------------------------------------------------
 def init_shopping():
     """'done' ist eine Altlast: das Abhaken-Feature im Einkaufswagen wurde
@@ -3221,11 +4006,96 @@ def init_shopping():
             c.execute("ALTER TABLE shopping ADD COLUMN seit TEXT")
         if "tx_bis" not in cols:
             c.execute("ALTER TABLE shopping ADD COLUMN tx_bis INTEGER DEFAULT 0")
+        # (emm1802) `tx_weg` = die schon abgezogenen transaction_ids (JSON).
+        # ERSETZT `tx_bis`: die Wallets der Charaktere kommen zu verschiedenen
+        # Zeiten - ein frueherer Kauf, der spaeter gemeldet wurde, lag unter
+        # der hoechsten Nummer und wurde NIE abgezogen (zu viel gekauft).
+        # `abzug_ab` = ab wann Kaeufe zaehlen, seit die Menge neu gesetzt
+        # wurde (`update_shopping`); leer = `seit`.
+        if "tx_weg" not in cols:
+            c.execute("ALTER TABLE shopping ADD COLUMN tx_weg TEXT DEFAULT ''")
+        if "abzug_ab" not in cols:
+            c.execute("ALTER TABLE shopping ADD COLUMN abzug_ab TEXT DEFAULT ''")
+        # HERKUNFT (emm1538): aus welchem Handels-Reiter die Zeile kam
+        # (`HERKUNFT_TABS`). Eigene Spalte, weil `source` zugleich die
+        # KAUFART ist und sich umstellen laesst (emm973) - und weil auch
+        # Bauplan-Zeilen "daytrade" tragen (emm1257). Vorhandene Zeilen aus
+        # Swing Trade und Regional Trading sind eindeutig und werden einmal
+        # uebernommen.
+        if "herkunft" not in cols:
+            c.execute("ALTER TABLE shopping ADD COLUMN herkunft TEXT DEFAULT ''")
+            c.execute("UPDATE shopping SET herkunft=source "
+                      "WHERE source IN ('swing', 'region')")
+        # GRENZEN (emm1677): was der Handels-Reiter beim Hinzufuegen wusste -
+        # Zielregion, Absatz dort, hoechster lohnender Kaufpreis (JSON, s.
+        # `sh_grenzen`). Ohne sie rechnete "Suggested quantity" mit dem
+        # Absatz am Hub oben.
+        if "grenzen" not in cols:
+            c.execute("ALTER TABLE shopping ADD COLUMN grenzen TEXT DEFAULT ''")
+        # ... und was davon GEKAUFT wurde, je Item (das Portfolio zeigt es).
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS kauf_herkunft (
+                   type_id INTEGER PRIMARY KEY, herkunft TEXT, ts TEXT)""")
+        # (emm1900) WELCHER KAUF WAR FUER DEN HANDEL, Stueck je Transaktion
+        # (`zeile` = `seit` der Zeile, fuer die er zaehlt) - und die Zeilen,
+        # die er aus der Liste genommen hat: die Wallet meldet einen Kauf bis
+        # zu einer Stunde spaeter, eine eigene Buy-Order fuellt sich Tage
+        # danach.
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS handel_kauf (
+                   transaction_id INTEGER, character_id INTEGER,
+                   type_id INTEGER, menge INTEGER, zeile TEXT,
+                   PRIMARY KEY (transaction_id, character_id, zeile))""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_handel_kauf "
+                  "ON handel_kauf (type_id)")
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS shopping_weg (
+                   type_id INTEGER, qty INTEGER, herkunft TEXT, seit TEXT,
+                   abzug_ab TEXT, tx_bis INTEGER, tx_weg TEXT, bis TEXT,
+                   row_key TEXT)""")
         # FAVORITEN-ITEMS (emm962). Eigene Tabelle `item_favoriten` - die
         # Tabelle `favorites` gehoert den HUBS (Strukturen), nicht verwechseln.
         c.execute(
             """CREATE TABLE IF NOT EXISTS item_favoriten (
                    type_id INTEGER PRIMARY KEY, name TEXT, ts REAL)""")
+        # (emm1680) Menge und Kaufart je Favorit - die Favoriten sind ein
+        # zweiter Reiter der Shopping list mit denselben Funktionen.
+        # qty NULL = nie eingestellt (dann gilt der Vorschlag).
+        cols = [r[1] for r in c.execute("PRAGMA table_info(item_favoriten)")]
+        for _sp, _typ in (("qty", "INTEGER"), ("source", "TEXT DEFAULT ''")):
+            if _sp not in cols:
+                c.execute(f"ALTER TABLE item_favoriten ADD COLUMN {_sp} {_typ}")
+
+
+# Die Favoriten tragen in der Shopping list die id FAV_BASIS + type_id
+# (Listen-Zeilen: 1, 2, 3 ...; Bauplan-Zeilen: negativ). `update_shopping`
+# und `remove_shopping` erkennen sie daran - so arbeiten alle Knoepfe der
+# Liste ohne Sonderfall auch auf Favoriten.
+FAV_BASIS = 2_000_000_000
+
+
+def ist_fav_id(row_id) -> bool:
+    return isinstance(row_id, int) and row_id > FAV_BASIS
+
+
+def fav_zeilen() -> list:
+    """Die Favoriten als Zeilen wie `list_shopping()` (emm1680)."""
+    init_shopping()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT type_id, name, qty, source FROM item_favoriten "
+            "ORDER BY name COLLATE NOCASE, type_id").fetchall()
+    return [{"id": FAV_BASIS + int(r["type_id"]), "type_id": int(r["type_id"]),
+             "name": r["name"] or str(r["type_id"]), "qty": r["qty"],
+             "buy_price": 0.0, "sell_price": 0.0, "done": 0,
+             "source": r["source"] or "", "sugg_qty": 0, "herkunft": "",
+             "grenzen": "", "fav": True} for r in rows]
+
+
+def fav_leeren():
+    init_shopping()
+    with _conn() as c:
+        c.execute("DELETE FROM item_favoriten")
 
 
 def fav_items() -> list:
@@ -3241,14 +4111,16 @@ def fav_items() -> list:
             for r in rows]
 
 
-def fav_item_dazu(type_id, name) -> bool:
+def fav_item_dazu(type_id, name, qty=None) -> bool:
     """Item in die Favoriten. False, wenn es schon drin stand (kein
     Doppel - type_id ist der Schluessel)."""
     init_shopping()
     with _conn() as c:
         cur = c.execute(
-            "INSERT OR IGNORE INTO item_favoriten(type_id, name, ts) VALUES (?,?,?)",
-            (int(type_id), item_name_rein(name) or str(name or type_id), time.time()))
+            "INSERT OR IGNORE INTO item_favoriten(type_id, name, ts, qty) "
+            "VALUES (?,?,?,?)",
+            (int(type_id), item_name_rein(name) or str(name or type_id),
+             time.time(), int(qty) if qty else None))
         return cur.rowcount > 0
 
 
@@ -3272,8 +4144,17 @@ _NAME_MARKER = "\u2605\u26a0\u2197\u26a1\u2713\ufe0f\u25cf\u2022"
 
 def item_name_rein(name) -> str:
     """Item-Name ohne vorangestellte Anzeige-Marker (★ ⚠ ↗ ⚡ ✓ ● •) und
-    ohne Rand-Leerzeichen - so, wie EVE ihn im Multibuy versteht. Rein."""
+    ohne Rand-Leerzeichen - so, wie EVE ihn im Multibuy versteht. Rein.
+    (emm1862) Auch ohne unsere Hinweise dahinter: "(order running)" und
+    "(for a build plan)" gingen sonst mit in Suche, Favoriten und Verlauf."""
     s = str(name or "").strip()
+    if s.endswith(")"):
+        from .sprache import t
+        for h in (t("(order running)"), t("(order running: {n})").split("{")[0],
+                  t("(for a build plan)")):
+            i = s.rfind(" " + h)
+            if i > 0:
+                s = s[:i].rstrip()
     while s and (s[0] in _NAME_MARKER or s[0].isspace()):
         s = s[1:]
     return s.strip()
@@ -3298,12 +4179,38 @@ def hangar_name(zeile) -> str:
     return s
 
 
-def add_shopping(type_id, name, qty, buy=0.0, sell=0.0, source="", sugg_qty=0):
+# Die Handels-Reiter, deren Namen das Portfolio als Herkunft zeigt (emm1538).
+HERKUNFT_TABS = ("daytrade", "swing", "region")
+
+
+def sh_grenzen(row) -> dict:
+    """Die beim Hinzufuegen gemerkten Grenzen einer Zeile der Shopping list
+    (emm1677), {} wenn es keine gibt (von Hand, Daytrade, alte Zeilen)."""
+    try:
+        g = json.loads((row or {}).get("grenzen") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return g if isinstance(g, dict) else {}
+
+
+# Ruft das Fenster, sobald etwas auf die Einkaufsliste kommt (emm1731) -
+# EINE Stelle statt siebzehn. Nur fuers Bild, nie fuer eine Rechnung.
+EINKAUF_MELDER = None
+
+
+def add_shopping(type_id, name, qty, buy=0.0, sell=0.0, source="", sugg_qty=0,
+                 herkunft="", grenzen=None):
     """Add qty of an item. If the item is already on the list, the quantity is
     accumulated into the existing row (multibuy-style merge). The 'source'
     (daytrade / swing / …) of an existing row is kept, not overwritten.
     'sugg_qty' is the daily-volume-based suggested quantity, stored so the
-    shopping list can apply it later per button."""
+    shopping list can apply it later per button.
+    `herkunft` (emm1538) = der Handels-Reiter, aus dem die Zeile kommt
+    (`HERKUNFT_TABS`), sonst "". Eine Zeile, die schon eine Herkunft hat,
+    behaelt sie. `grenzen` (emm1677) gehoeren zur Herkunft und werden nur
+    mit ihr gesetzt."""
+    herkunft = herkunft if herkunft in HERKUNFT_TABS else ""
+    _gr = json.dumps(grenzen) if (grenzen and herkunft) else ""
     name = item_name_rein(name)
     init_shopping()
     with _conn() as c:
@@ -3315,28 +4222,250 @@ def add_shopping(type_id, name, qty, buy=0.0, sell=0.0, source="", sugg_qty=0):
                           (qty, sugg_qty, row["id"]))
             else:
                 c.execute("UPDATE shopping SET qty=qty+? WHERE id=?", (qty, row["id"]))
+            if herkunft:
+                c.execute("UPDATE shopping SET herkunft=?, grenzen=? WHERE id=? "
+                          "AND (herkunft IS NULL OR herkunft='')",
+                          (herkunft, _gr, row["id"]))
         else:
             c.execute("INSERT INTO shopping(type_id,name,qty,buy_price,sell_price,"
-                      "source,sugg_qty,seit) VALUES (?,?,?,?,?,?,?,?)",
+                      "source,sugg_qty,seit,herkunft,grenzen) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (type_id, name, qty, buy, sell, source, sugg_qty,
-                       _utc_iso_jetzt()))
+                       _utc_iso_jetzt(), herkunft, _gr))
+    if EINKAUF_MELDER is not None:
+        EINKAUF_MELDER(type_id)
 
 
-def _utc_iso_jetzt() -> str:
+def _sh_kaeufe(c, r):
+    """(Kaeufe des Items seit dem Anlegen der Zeile `r` bzw. seit ihrer neu
+    gesetzten Menge, schon abgezogene transaction_ids) - EINE Lesung fuers
+    Abziehen (emm980/emm1802) und fuer die Handels-Kaeufe (emm1900)."""
+    try:
+        weg = {int(x) for x in json.loads(r["tx_weg"] or "[]")}
+    except (TypeError, ValueError):
+        weg = set()
+    kaeufe = c.execute(
+        "SELECT transaction_id AS tx, quantity AS menge, character_id AS cid, "
+        "date, unit_price AS preis FROM transactions "
+        "WHERE type_id=? AND is_buy=1 AND date>=? ORDER BY date, tx",
+        (r["type_id"], max(r["seit"], r["abzug_ab"] or ""))).fetchall()
+    if not weg and int(r["tx_bis"] or 0):   # Zeile von vor emm1802
+        weg = {int(k["tx"]) for k in kaeufe if int(k["tx"]) <= int(r["tx_bis"])}
+    return kaeufe, weg
+
+
+def _plan_order_preise(c, type_id, plan_orders):
+    """{(character_id, Preis)} der Buy-Orders dieses Items, die einem Bauplan
+    gehoeren (emm1900): was zu diesem Preis gekauft wurde, ist seins."""
+    if not plan_orders:
+        return set()
+    return {(int(o["character_id"]), round(float(o["price"] or 0), 2))
+            for o in c.execute(
+                "SELECT character_id, price, order_id FROM order_history "
+                "WHERE is_buy_order=1 AND type_id=?", (type_id,))
+            if int(o["order_id"]) in plan_orders}
+
+
+def _handel_kaeufe_zeile(c, r, bis, plan_orders):
+    """DIE KAEUFE EINER ZEILE AUS DAYTRADE / SWING TRADE / REGIONAL TRADING
+    ALS HANDEL MERKEN (emm1900) - hoechstens so viele Stueck, wie sie noch
+    verlangt; jedes Stueck eines Kaufs gehoert nur EINER Zeile. Zaehlt nicht:
+    was eine Order gefuellt hat, die er einem Bauplan zugeordnet hat
+    (`plan_orders`). `bis` = wann die Zeile aus der Liste genommen wurde:
+    danach zaehlen nur noch Kaeufe ueber eigene Buy-Orders, die er bis dahin
+    gestellt hatte, hoechstens ihre gefuellte Menge.
+    -> Zeitpunkt des juengsten gemerkten Kaufs oder None."""
+    kaeufe, weg = _sh_kaeufe(c, r)
+    if not kaeufe:
+        return None
+    fremd = _plan_order_preise(c, r["type_id"], plan_orders)
+    gefuellt = {}           # cid -> Stueck, die nach `bis` noch zaehlen
+    if bis:
+        for o in c.execute(
+                "SELECT h.character_id AS cid, h.order_id AS oid, "
+                "h.volume_total - h.volume_remain AS voll, "
+                "COALESCE(e.issued, h.issued) AS ab FROM order_history h "
+                "LEFT JOIN order_erst_issued e ON e.order_id=h.order_id "
+                "WHERE h.is_buy_order=1 AND h.type_id=? "
+                "AND COALESCE(h.duration, 1)>0", (r["type_id"],)):
+            if (int(o["oid"]) not in plan_orders and int(o["voll"] or 0) > 0
+                    and r["row_key"] == r["seit"]
+                    and r["seit"] <= str(o["ab"] or "") <= bis):
+                gefuellt[int(o["cid"])] = (
+                    gefuellt.get(int(o["cid"]), 0) + int(o["voll"]))
+    schon = {}              # (tx, cid) -> {Zeile: Stueck}
+    for h in c.execute("SELECT * FROM handel_kauf WHERE type_id=?",
+                       (r["type_id"],)):
+        schon.setdefault((int(h["transaction_id"]), int(h["character_id"])),
+                         {})[h["zeile"]] = int(h["menge"])
+    frei, letzter = int(r["qty"] or 0), None
+    offen = []
+    for k in kaeufe:
+        key = (int(k["tx"]), int(k["cid"]))
+        meins = schon.get(key, {}).get(r["row_key"], 0)
+        if meins:
+            gefuellt[key[1]] = gefuellt.get(key[1], 0) - meins
+            letzter = k["date"]
+            if key[0] not in weg:       # abgezogenes steckt schon in `qty`
+                frei -= meins
+        elif key[0] not in weg:
+            offen.append((k, key))
+    for k, key in offen:
+        if (key[1], round(float(k["preis"] or 0), 2)) in fremd:
+            continue
+        n = min(frei, int(k["menge"] or 0) - sum(schon.get(key, {}).values()))
+        if bis and k["date"] > bis:
+            n = min(n, gefuellt.get(key[1], 0))
+        if n <= 0:
+            continue
+        c.execute("INSERT OR IGNORE INTO handel_kauf VALUES (?,?,?,?,?)",
+                  (key[0], key[1], int(r["type_id"]), n, r["row_key"]))
+        frei -= n
+        gefuellt[key[1]] = gefuellt.get(key[1], 0) - n
+        letzter = k["date"]
+    return letzter
+
+
+def handel_kaeufe() -> dict:
+    """{(transaction_id, character_id): Stueck}, die fuer den HANDEL gekauft
+    wurden (emm1900) - sie gehoeren keinem Bauplan."""
+    init_shopping()
+    with _conn() as c:
+        return {(int(r["t"]), int(r["c"])): int(r["n"]) for r in c.execute(
+            "SELECT transaction_id AS t, character_id AS c, SUM(menge) AS n "
+            "FROM handel_kauf GROUP BY transaction_id, character_id")}
+
+
+def handel_bestand() -> dict:
+    """{(type_id, character_id, ort): Stueck}, die fuer den Handel gekauft und
+    dort noch nicht wieder verkauft sind (emm1900)."""
+    init_shopping()
+    aus = {}
+    try:
+        with _conn() as c:
+            for r in c.execute(
+                    "SELECT h.type_id AS t, h.character_id AS c, "
+                    "x.location_id AS o, SUM(h.menge) AS n, MIN(x.date) AS ab "
+                    "FROM handel_kauf h JOIN transactions x "
+                    "ON x.transaction_id=h.transaction_id "
+                    "AND x.character_id=h.character_id "
+                    "GROUP BY h.type_id, h.character_id, x.location_id"
+                    ).fetchall():
+                weg = c.execute(
+                    "SELECT SUM(quantity) AS n FROM transactions WHERE "
+                    "type_id=? AND character_id=? AND location_id=? "
+                    "AND is_buy=0 AND date>=?",
+                    (r["t"], r["c"], r["o"], r["ab"])).fetchone()["n"] or 0
+                if int(r["n"]) > int(weg):
+                    aus[(int(r["t"]), int(r["c"]), int(r["o"] or 0))] = (
+                        int(r["n"]) - int(weg))
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise                  # der Aufrufer schreibt es ins Protokoll
+        return {}                  # Tabelle `transactions` noch nicht da
+    return aus
+
+
+def kauf_herkunft_nachtragen(plan_orders=()) -> int:
+    """WOHER KAM, WAS GEKAUFT WURDE? (emm1538, Nutzer 22.12.2026: "wenn man
+    Items ueber Daytrade tab auf shoppingliste gemacht hat und dann die Items
+    kauft dass sie als Daytrade getaggt weden /swingtrade und Regional
+    Trade").
+
+    Je Zeile der Shopping list MIT Herkunft: gibt es einen KAUF dieses Items
+    nach dem Anlegen der Zeile (`date >= seit`, alle verknuepften
+    Charaktere), merkt sich `kauf_herkunft` fuer das Item diese Herkunft -
+    die JUENGSTE gewinnt. Unabhaengig vom Abziehen (emm980, abschaltbar) und
+    deshalb VOR ihm zu rufen: eine fertig gekaufte Zeile verschwindet dort.
+    GRENZE wie bei emm980: das Wallet sagt nicht, WOFUER gekauft wurde.
+    Seit emm1900 dazu je KAUF, wie viele Stueck fuer den Handel waren
+    (`_handel_kaeufe_zeile`) - auch fuer Zeilen, die er schon aus der Liste
+    genommen hat. -> Anzahl nachgetragener Items."""
+    init_shopping()
+    init_order_history()
+    init_order_erst_issued()
+    plan_orders = {int(o) for o in plan_orders or ()}
+    n = 0
+    try:
+        with _conn() as c:
+            # NUR SCHREIBEN, WENN ES ETWAS GIBT: ein DELETE holt sich auch
+            # ohne Treffer die Schreibsperre. GEMESSEN: speichert im
+            # Hintergrund gerade ein anderer Faden, stand das Fenster so
+            # lange still (3 s Speichern = 2,7 s Haenger).
+            _alt = (_utc_iso_jetzt(-SH_WEG_TAGE * 86400),)
+            if c.execute("SELECT 1 FROM shopping_weg WHERE bis<? LIMIT 1",
+                         _alt).fetchone():
+                c.execute("DELETE FROM shopping_weg WHERE bis<?", _alt)
+            _sp = "type_id, herkunft, seit, qty, abzug_ab, tx_bis, tx_weg"
+            rows = c.execute(
+                f"SELECT {_sp}, bis, row_key FROM shopping_weg UNION ALL "
+                f"SELECT {_sp}, '' AS bis, seit AS row_key FROM shopping "
+                "WHERE herkunft IS NOT NULL AND herkunft<>'' "
+                "AND seit IS NOT NULL AND seit<>'' ORDER BY seit").fetchall()
+            for r in rows:
+                if r["herkunft"] not in HERKUNFT_TABS:
+                    continue
+                _d1900 = _handel_kaeufe_zeile(c, r, r["bis"], plan_orders)
+                s = {"d": _d1900} if r["bis"] else c.execute(
+                    "SELECT MAX(date) AS d FROM transactions "
+                    "WHERE type_id=? AND is_buy=1 AND date>=?",
+                    (r["type_id"], r["seit"])).fetchone()
+                if not s or not s["d"]:
+                    continue
+                n += 1
+                _da = c.execute(            # steht schon da: nicht schreiben
+                    "SELECT herkunft, ts FROM kauf_herkunft WHERE type_id=?",
+                    (int(r["type_id"]),)).fetchone()
+                if _da is not None and (
+                        str(_da["ts"] or "") > s["d"] or (
+                            _da["ts"], _da["herkunft"]) == (
+                            s["d"], r["herkunft"])):
+                    continue
+                c.execute(
+                    "INSERT INTO kauf_herkunft(type_id, herkunft, ts) "
+                    "VALUES (?,?,?) ON CONFLICT(type_id) DO UPDATE SET "
+                    "herkunft=excluded.herkunft, ts=excluded.ts "
+                    "WHERE excluded.ts >= kauf_herkunft.ts",
+                    (int(r["type_id"]), r["herkunft"], s["d"]))
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise                  # der Aufrufer schreibt es ins Protokoll
+        return 0                   # Tabelle `transactions` noch nicht da
+    return n
+
+
+def kauf_herkunft_alle() -> dict:
+    """{type_id: Herkunft} - was `kauf_herkunft_nachtragen` gemerkt hat."""
+    try:
+        with _conn() as c:
+            return {int(r["type_id"]): r["herkunft"] for r in c.execute(
+                "SELECT type_id, herkunft FROM kauf_herkunft")
+                if r["herkunft"] in HERKUNFT_TABS}
+    except sqlite3.OperationalError:
+        return {}
+
+
+SH_WEG_TAGE = 95           # so lange kann eine Buy-Order hoechstens laufen (90)
+
+
+def _utc_iso_jetzt(plus_s=0) -> str:
     """Jetzt als ISO-Zeit in UTC - dasselbe Format wie `transactions.date`
     (ESI: 2026-11-22T10:15:00Z), damit beide als Text vergleichbar sind."""
     import datetime as _dt
-    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(
+        seconds=plus_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def shopping_kaeufe_abziehen(jetzt_iso=None) -> list:
+def shopping_kaeufe_abziehen(jetzt_iso=None, plan_orders=()) -> list:
     """GEKAUFTES VON DER EINKAUFSLISTE ABZIEHEN (emm980, Nutzer 22.11.2026:
     "3. ja auch shopping list" - "pruefe dann bauen").
 
     Je Zeile: alle KAEUFE dieses Items aus dem Wallet (alle verknuepften
-    Charaktere), die NACH dem Anlegen der Zeile liegen (`date >= seit`) und
-    noch nicht abgezogen wurden (`transaction_id > tx_bis`). Die Menge sinkt
-    um das Gekaufte; ist nichts mehr uebrig, verschwindet die Zeile.
+    Charaktere), die NACH dem Anlegen der Zeile liegen (`date >= seit`, bzw.
+    nach der letzten neu gesetzten Menge: `abzug_ab`) und noch nicht
+    abgezogen wurden (`tx_weg`, jede Transaktion einzeln - emm1802). Die
+    Menge sinkt um das Gekaufte; ist nichts mehr uebrig, verschwindet die
+    Zeile.
 
     Eine Zeile ohne `seit` (aus der Zeit vor emm980) bekommt beim ersten
     Lauf `jetzt` - fuer sie zaehlen also nur Kaeufe ab jetzt, nie alte.
@@ -3345,31 +4474,45 @@ def shopping_kaeufe_abziehen(jetzt_iso=None) -> list:
     Zeilen. GRENZE (dem Nutzer gesagt): das Wallet sagt nicht, WOFUER
     gekauft wurde - ein Kauf desselben Items fuer etwas anderes zaehlt mit."""
     init_shopping()
+    # emm1538: VOR dem Loeschen fertiger Zeilen
+    kauf_herkunft_nachtragen(plan_orders)
+    plan_orders = {int(o) for o in plan_orders or ()}
     jetzt = jetzt_iso or _utc_iso_jetzt()
     out = []
     with _conn() as c:
         rows = c.execute(
-            "SELECT id, type_id, name, qty, seit, tx_bis FROM shopping").fetchall()
+            "SELECT id, type_id, name, qty, seit, tx_bis, tx_weg, abzug_ab "
+            "FROM shopping").fetchall()
         for r in rows:
             if not r["seit"]:
                 c.execute("UPDATE shopping SET seit=? WHERE id=?",
                           (jetzt, r["id"]))
                 continue
-            s = c.execute(
-                "SELECT COALESCE(SUM(quantity), 0) AS menge, "
-                "       COALESCE(MAX(transaction_id), 0) AS bis "
-                "FROM transactions WHERE type_id=? AND is_buy=1 "
-                "AND date>=? AND transaction_id>?",
-                (r["type_id"], r["seit"], int(r["tx_bis"] or 0))).fetchone()
-            gekauft = int(s["menge"] or 0)
+            kaeufe, weg = _sh_kaeufe(c, r)
+            neu = [k for k in kaeufe if int(k["tx"]) not in weg]
+            # (emm1902) FUER EINEN BAUPLAN GEKAUFT nimmt der Handelsliste
+            # nichts weg. GEMESSEN: 1000 auf der Handelsliste, die Buy-Order
+            # eines Plans fuellt 595 - es blieben 405 stehen, zu wenig. Die
+            # Kaeufe gelten als erledigt: faellt der Plan spaeter weg, zieht
+            # sie auch dann niemand ab.
+            _plan = _plan_order_preise(c, r["type_id"], plan_orders)
+            gekauft = sum(int(k["menge"] or 0) for k in neu
+                          if (int(k["cid"]), round(float(k["preis"] or 0), 2))
+                          not in _plan)
             if gekauft <= 0:
+                if neu:
+                    c.execute("UPDATE shopping SET tx_weg=? WHERE id=?",
+                              (json.dumps(sorted(
+                                  weg | {int(k["tx"]) for k in neu})),
+                               r["id"]))
                 continue
             rest = int(r["qty"] or 0) - gekauft
             if rest <= 0:
                 c.execute("DELETE FROM shopping WHERE id=?", (r["id"],))
             else:
-                c.execute("UPDATE shopping SET qty=?, tx_bis=? WHERE id=?",
-                          (rest, int(s["bis"] or 0), r["id"]))
+                c.execute("UPDATE shopping SET qty=?, tx_weg=? WHERE id=?",
+                          (rest, json.dumps(sorted(
+                              weg | {int(k["tx"]) for k in neu})), r["id"]))
             out.append({"type_id": int(r["type_id"]), "name": r["name"],
                         "bought": gekauft, "rest": max(0, rest),
                         "entfernt": rest <= 0})
@@ -3383,21 +4526,77 @@ def list_shopping():
 
 
 def update_shopping(row_id, **fields):
+    """Felder einer Zeile setzen.
+
+    EINE NEU GESETZTE MENGE GILT AB JETZT (emm1802): "qty" setzt `abzug_ab`.
+    GEMESSEN: 100 auf der Liste, 40 gekauft, die Wallet meldet es noch nicht,
+    er stellt selbst auf 60 - danach zog Eve MoMa die 40 noch einmal ab und
+    zeigte 20, also zu wenig. `seit` bleibt stehen: daran haengt die Herkunft
+    (`kauf_herkunft_nachtragen`)."""
     if not fields:
         return
+    if "qty" in fields and not ist_fav_id(row_id):
+        init_shopping()
+        fields = {**fields, "abzug_ab": _utc_iso_jetzt()}
+        with _conn() as c:
+            _handel_vor_aenderung(c, row_id, int(fields["qty"] or 0))
     cols = ", ".join(f"{k}=?" for k in fields)
+    if ist_fav_id(row_id):                                  # emm1680
+        with _conn() as c:
+            c.execute(f"UPDATE item_favoriten SET {cols} WHERE type_id=?",
+                      (*fields.values(), row_id - FAV_BASIS))
+        return
     with _conn() as c:
         c.execute(f"UPDATE shopping SET {cols} WHERE id=?",
                   (*fields.values(), row_id))
 
 
 def remove_shopping(row_id):
+    if ist_fav_id(row_id):                                  # emm1680
+        fav_item_weg(row_id - FAV_BASIS)
+        return
+    init_shopping()
     with _conn() as c:
+        _handels_zeilen_merken(c, " AND id=?", (row_id,))
         c.execute("DELETE FROM shopping WHERE id=?", (row_id,))
 
 
+def _handel_vor_aenderung(c, row_id, neu):
+    """Die Menge einer Handels-Zeile wird neu gesetzt: ihre Kaeufe zaehlen
+    erst ab jetzt (`abzug_ab`). Was er bis dahin gekauft hat und die Wallet
+    noch nicht zeigt, bleibt trotzdem Handel (emm1900)."""
+    r = c.execute("SELECT * FROM shopping WHERE id=? AND herkunft<>'' "
+                  "AND seit<>''", (row_id,)).fetchone()
+    if r is None or max(r["seit"], r["abzug_ab"] or "") > _utc_iso_jetzt(-60):
+        return                          # gerade erst: noch nichts gekauft
+    alt = int(r["qty"] or 0)
+    offen = (alt - neu if neu < alt else alt) - sum(
+        int(h["menge"]) for h in c.execute(
+            "SELECT h.menge FROM handel_kauf h JOIN transactions x "
+            "ON x.transaction_id=h.transaction_id AND "
+            "x.character_id=h.character_id WHERE h.zeile=? AND h.type_id=? "
+            "AND x.date>=?", (r["seit"], r["type_id"],
+                              max(r["seit"], r["abzug_ab"] or ""))))
+    if offen > 0:
+        _jetzt = _utc_iso_jetzt()
+        c.execute("INSERT INTO shopping_weg VALUES (?,?,?,?,?,?,?,?,?)",
+                  (r["type_id"], offen, r["herkunft"], r["seit"],
+                   r["abzug_ab"], r["tx_bis"], r["tx_weg"], _jetzt,
+                   r["seit"] + "|" + _jetzt))
+
+
+def _handels_zeilen_merken(c, wo="", werte=()):
+    """Was aus einem Handels-Reiter kam und jetzt aus der Liste geht, noch
+    kennen, bis die Wallet seine Kaeufe zeigt (`shopping_weg`, emm1900)."""
+    c.execute("INSERT INTO shopping_weg SELECT type_id, qty, herkunft, seit, "
+              "abzug_ab, tx_bis, tx_weg, ?, seit FROM shopping WHERE herkunft<>'' "
+              "AND seit<>''" + wo, (_utc_iso_jetzt(), *werte))
+
+
 def clear_shopping():
+    init_shopping()
     with _conn() as c:
+        _handels_zeilen_merken(c)
         c.execute("DELETE FROM shopping")
 
 
@@ -3448,20 +4647,39 @@ def ignored_containers() -> set:
 
 
 # ---- item volumes (m3) cache -----------------------------------------------
+_VOLUMEN_DA = set()       # Datenbanken, in denen die Tabelle sicher steht
+
+
 def init_volumes():
+    # (emm1821) Einmal je Datei: `cached_volumes` laeuft beim Zeichnen von
+    # Portfolio und Sell list je Zeile - jedes Mal eine zweite Verbindung nur
+    # fuer "gibt es die Tabelle schon".
+    pfad = config.db_path()
+    if pfad in _VOLUMEN_DA:
+        return
     with _conn() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS type_volumes (
                          type_id INTEGER PRIMARY KEY, volume REAL)""")
+    _VOLUMEN_DA.add(pfad)
 
 
 def cached_volumes(type_ids) -> dict:
-    init_volumes()
     if not type_ids:
         return {}
-    with _conn() as c:
-        q = "SELECT type_id, volume FROM type_volumes WHERE type_id IN (%s)" % \
-            ",".join("?" * len(type_ids))
-        return {r["type_id"]: r["volume"] for r in c.execute(q, list(type_ids))}
+
+    def _lesen():
+        init_volumes()
+        with _conn() as c:
+            q = "SELECT type_id, volume FROM type_volumes WHERE type_id IN (%s)" % \
+                ",".join("?" * len(type_ids))
+            return {r["type_id"]: r["volume"]
+                    for r in _zeilen(c, q, list(type_ids), ("volume",))}
+    try:
+        return _lesen()
+    except sqlite3.OperationalError:
+        # Datei unter demselben Namen ausgetauscht (Sicherung zurueckgespielt)
+        _VOLUMEN_DA.discard(config.db_path())
+        return _lesen()
 
 
 def save_volumes(mapping: dict):

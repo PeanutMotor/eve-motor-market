@@ -315,7 +315,7 @@ def station_system(station_id):
 def kauf_kandidat(o, station_id):
     """Eine Kauf-Order AUSSERHALB der Station, die sie erreichen KOENNTE
     (Reichweite groesser als "station") -> (type_id, preis, menge, reichweite,
-    system) oder None. Rein."""
+    system, Mindestmenge) oder None. Rein."""
     try:
         if not o.get("is_buy_order") or o.get("location_id") == station_id:
             return None
@@ -323,7 +323,7 @@ def kauf_kandidat(o, station_id):
         if rg in ("station", "None", ""):
             return None
         return (o["type_id"], o["price"], o["volume_remain"], rg,
-                o.get("system_id"))
+                o.get("system_id"), int(o.get("min_volume") or 1))
     except (KeyError, AttributeError):
         return None
 
@@ -387,12 +387,13 @@ def kauf_reichweite_anwenden(agg, kandidaten, hub_system, spruenge_fn=None) -> i
     if not kandidaten or hub_system is None:
         return 0
     systeme = set()
-    for _t, _p, _v, rg, sysid in kandidaten:
+    for _t, _p, _v, rg, sysid, *_mind in kandidaten:
         if sysid is not None and rg not in ("region", "solarsystem"):
             systeme.add(int(sysid))
     spr = (spruenge_fn or spruenge_viele)(systeme, hub_system) if systeme else {}
     n = 0
-    for tid, preis, menge, rg, sysid in kandidaten:
+    neu1671 = set()
+    for tid, preis, menge, rg, sysid, *_mind in kandidaten:
         a = agg.get(tid)
         if a is None or not reichweite_erreicht(rg, sysid, hub_system, spr):
             continue
@@ -400,12 +401,17 @@ def kauf_reichweite_anwenden(agg, kandidaten, hub_system, spruenge_fn=None) -> i
         if "buy_orders" in a:
             a["buy_orders"] += 1
         a["buy_qty"] += menge
+        if "buy_leiter" in a:                               # emm1671
+            a["buy_leiter"].append((preis, menge, *_mind))
+            neu1671.add(tid)
         if preis > a["buy_max"]:
             a["buy_max"] = preis
             if "buy_best_qty" in a:
                 a["buy_best_qty"] = menge
         elif preis == a["buy_max"] and "buy_best_qty" in a:
             a["buy_best_qty"] += menge
+    for tid in neu1671:
+        agg[tid]["buy_leiter"].sort(key=lambda x: -x[0])
     return n
 
 
@@ -494,8 +500,10 @@ def fetch_hub_orders(region_id: int, station_id: int, progress=None) -> dict:
             tid = o["type_id"]
             a = agg.setdefault(tid, {"sell_min": 0.0, "buy_max": 0.0,
                                      "sell_qty": 0, "buy_qty": 0,
-                                     "sell_orders": []})
+                                     "sell_orders": [], "buy_leiter": []})
             if o["is_buy_order"]:
+                a["buy_leiter"].append((o["price"], o["volume_remain"],
+                                        int(o.get("min_volume") or 1)))
                 a["buy_qty"] += o["volume_remain"]
                 a["buy_max"] = max(a["buy_max"], o["price"])
             else:
@@ -565,7 +573,8 @@ def load_location_orders(loc: dict, settings, progress=None) -> dict:
         raise
     agg = {tid: {"sell_min": b["sell_min"], "buy_max": b["buy_max"],
                  "sell_qty": b["sell_qty"], "buy_qty": b["buy_qty"],
-                 "sell_orders": list(b["sell"])}
+                 "sell_orders": list(b["sell"]),
+                 "buy_leiter": list(b.get("buy_mind") or b.get("buy") or [])}
            for tid, b in book.items()}
     # (emm1472) wie an einer NPC-Station: auch Kauf-Orders der Region, die
     # bis hierher reichen. Scheitert das, gelten die der Struktur allein.
@@ -631,7 +640,8 @@ def leere_zielmaerkte(source: dict, target: dict, deals: list, cap: int = 200) -
     return [tid for _w, tid in kandidaten[:max(0, int(cap))]]
 
 
-def bewerte_leeren_markt(tid, quell_preis, hist, tax, broker, ziel_eintrag=None):
+def bewerte_leeren_markt(tid, quell_preis, hist, tax, broker, ziel_eintrag=None,
+                         quell_leiter=None):
     """Macht aus einem leeren Zielmarkt einen Treffer - oder None.
 
     ES GIBT AM ZIEL KEINEN PREIS. Das ist der ganze Punkt und zugleich das
@@ -675,8 +685,12 @@ def bewerte_leeren_markt(tid, quell_preis, hist, tax, broker, ziel_eintrag=None)
         return None
     tagesmenge = sum((r.get("volume") or 0) for r in letzte30) / 30.0
     t = ziel_eintrag or {}
-    return {
+    # (emm1675) DIE LEITER DER QUELLE GEHOERT DAZU: ohne sie war der Einkauf
+    # der Preis des billigsten EINEN Stuecks (423 % statt 7,4 %), und die
+    # Preisleiter unten kam vom Hub oben statt von der gewaehlten Quelle.
+    d = {
         "type_id": tid,
+        "modus": "relist", "want": 1,
         "source_sell": quell_preis,
         "target_sell": schaetzung,
         "target_buy": t.get("buy_max", 0) or 0,
@@ -684,7 +698,7 @@ def bewerte_leeren_markt(tid, quell_preis, hist, tax, broker, ziel_eintrag=None)
         "margin": gewinn / quell_preis * 100.0,
         "target_demand": t.get("buy_qty", 0) or 0,
         "target_supply": 0,               # genau darum geht es: nichts da
-        "sell_orders": [],
+        "sell_orders": sorted(quell_leiter or []),
         "leerer_markt": True,
         "sell_geschaetzt": True,
         "tage_mit_umsatz_7": tage_mit_umsatz,
@@ -695,8 +709,126 @@ def bewerte_leeren_markt(tid, quell_preis, hist, tax, broker, ziel_eintrag=None)
         # ganzer Sinn der nachgewiesene Absatz ist.
         "target_vol": tagesmenge,
         "target_frisch": _mk_fnd.tage_seit_handel(hist),
-        "score": gewinn * max(1, min(int(tagesmenge), 10_000)),
     }
+    quelle_nach_absatz(d, tagesmenge)
+    if d["profit_unit"] <= 0:
+        return None
+    d["score"] = d["profit_unit"] * max(1, min(int(tagesmenge), 10_000))
+    return d
+
+
+def leiter_schnitt(leiter, menge):
+    """(Ø-Preis, gefuellte Stueck) fuer `menge` Stueck aus einer Preisleiter
+    [(Preis, Stueck), ...] - die beste Stufe zuerst. Rein."""
+    voll, isk = 0, 0.0
+    for preis, vol in leiter:
+        if voll >= menge:
+            break
+        n = min(menge - voll, vol)
+        isk += n * preis
+        voll += n
+    return (isk / voll if voll else 0.0), voll
+
+
+def abnehmbar(sell_leiter, buy_leiter, steuer):
+    """Die Kauf-Orders, die sich mit der Ware der Quelle ueberhaupt bedienen
+    lassen (emm1675) -> [(Preis, Stueck)], bestes Gebot zuerst. Eine Order mit
+    Mindestmenge nimmt weniger gar nicht an - ein bekannter Koeder: 10'000 zu
+    200, mindestens 10'000, waehrend die Quelle 50 hat. `buy_leiter` =
+    [(Preis, Stueck[, Mindestmenge])]. Rein."""
+    aus = []
+    for preis, menge, *mind in sorted(buy_leiter or (), reverse=True):
+        da = sum(v for p, v in sell_leiter or () if p < preis * (1 - steuer))
+        if da >= min(mind[0] if mind else 1, menge):
+            aus.append((preis, menge))
+    return aus
+
+
+ABSATZ_TAGE = 7     # Regional "Sell order": hoechstens so viele Tage Absatz
+
+
+def absatz_menge(d, tage=ABSATZ_TAGE):
+    """Was das Ziel in `tage` Tagen verkauft - so viel schlaegt Regional
+    Trading bei "Sell order" hoechstens vor (emm1676, Nutzer 26.12.2026: "Ja,
+    beide beheben"). Vorher galt die ganze guenstige Menge der Quelle:
+    GEMESSEN Amarr -> Jita lagen 355 von 1018 Treffern ueber 7 Tagen Absatz,
+    98 ueber 30. Aufgerundet; None, wenn der Absatz unbekannt ist (Struktur,
+    nicht geholt) oder der Treffer ein Sofort-Verkauf ist."""
+    import math
+    if d.get("modus") != "relist" or d.get("target_vol") is None:
+        return None
+    return math.ceil(max(0.0, float(d["target_vol"])) * tage)
+
+
+def lohnende_menge(d, marge=0.0):
+    """Wie viele Stueck dieses Sofort-Treffers sich mit mindestens `marge`
+    (Anteil) lohnen, nach Sales Tax und Fracht (emm1675) - Stufe gegen Stufe,
+    wie `sofort_menge`. None, wenn der Treffer kein Sofort-Verkauf ist."""
+    if d.get("modus") != "instant" or "buy_leiter" not in d:
+        return None
+    st, fr = float(d.get("steuer") or 0.0), float(d.get("haul_unit") or 0.0)
+    return sofort_menge(d.get("sell_orders"),
+                        [((p * (1 - st) - fr) / (1 + marge), v)
+                         for p, v in d["buy_leiter"]], 0.0)
+
+
+def sofort_menge(sell_leiter, buy_leiter, steuer):
+    """Wie viele Stueck lohnen sich, wenn man an der Quelle aus Sell-Orders
+    kauft und am Ziel SOFORT an Kauf-Orders verkauft (emm1671)? Stufe gegen
+    Stufe, solange das Gebot nach Sales Tax ueber dem Kaufpreis liegt. Vorher
+    galt das hoechste Gebot fuer jede Menge - eine Kauf-Order ueber 1 Stueck
+    machte 1000 Stueck zum Geschaeft. Rein."""
+    s = [[p, v] for p, v in sorted(sell_leiter or ()) if v > 0]
+    b = [[p, v] for p, v in sorted(buy_leiter or (), reverse=True) if v > 0]
+    i = j = menge = 0
+    while i < len(s) and j < len(b) and b[j][0] * (1 - steuer) > s[i][0]:
+        n = min(s[i][1], b[j][1])
+        menge += n
+        s[i][1] -= n
+        b[j][1] -= n
+        i += s[i][1] <= 0
+        j += b[j][1] <= 0
+    return menge
+
+
+def sofort_mit_fracht(d, fracht):
+    """Ein Sofort-Treffer samt Fracht je Stueck (emm1805, Pruefung Block 4):
+    die Fracht macht die letzten, knappen Stuecke zum Verlust. Bisher wurde
+    sie vom Schnitt ALLER Stuecke abgezogen - ein Treffer, bei dem sich nur
+    die besten 5 von 40 lohnen, stand mit zu kleiner Marge da oder fehlte
+    ganz ("freight eats the profit"). Jetzt Preis, Gewinn und Menge nur fuer
+    die Stuecke, die sich MIT Fracht lohnen. Kopie, wenn sich etwas aendert;
+    `profit_unit` bleibt vor Fracht. Rein."""
+    if d.get("modus") != "instant" or not d.get("buy_leiter") or fracht <= 0:
+        return d
+    n = lohnende_menge(dict(d, haul_unit=fracht))
+    if not n or n >= (d.get("target_demand") or 0):
+        return d
+    want = min(n, 1000)
+    buy = leiter_schnitt(sorted(d["sell_orders"]), want)[0]
+    sell = leiter_schnitt(sorted(d["buy_leiter"], reverse=True), want)[0]
+    profit = sell * (1 - float(d.get("steuer") or 0.0)) - buy
+    return dict(d, source_sell=buy, target_buy=sell, profit_unit=profit,
+                margin=profit / buy * 100.0, target_demand=n, want=want)
+
+
+def quelle_nach_absatz(d, tagesmenge):
+    """Regional "Sell order" (emm1671): den Einkaufspreis eines Treffers ueber
+    mindestens ein VIERTEL des Tagesabsatzes am Ziel mitteln - beim Suchen ist
+    der noch nicht bekannt, und ohne Kauf-Orders am Ziel zaehlte nur das
+    billigste EINE Stueck der Quelle. Aendert `d`, nur nach oben."""
+    import math
+    want = min(1000, math.ceil(max(0.0, float(tagesmenge or 0)) / 4.0))
+    if (d.get("modus") != "relist" or want <= (d.get("want") or 1)
+            or not d.get("sell_orders")):
+        return d
+    buy, _voll = leiter_schnitt(d["sell_orders"], want)
+    if buy > d["source_sell"]:
+        d["profit_unit"] -= buy - d["source_sell"]
+        d["source_sell"] = buy
+        d["margin"] = d["profit_unit"] / buy * 100.0
+        d["want"] = want
+    return d
 
 
 def arbitrage(source: dict, target: dict, settings: dict, filters: dict,
@@ -728,15 +860,16 @@ def arbitrage(source: dict, target: dict, settings: dict, filters: dict,
         if not t:
             continue
         want = min(max(int(t.get("buy_qty", 0)), 1), 1000)
-        filled = 0
-        spent = 0.0
-        for price, vol in ladder:
-            take = min(want - filled, vol)
-            spent += take * price
-            filled += take
-            if filled >= want:
-                break
-        buy = (spent / filled) if filled else sell_min
+        if sell_mode == "instant":
+            _leiter = abnehmbar(ladder, t.get("buy_leiter") or
+                                [(t["buy_max"], max(1, int(t["buy_qty"] or 0)))],
+                                tax)
+            _lohnt = sofort_menge(ladder, _leiter, tax)
+            if not _lohnt:
+                continue                    # emm1671: kein Stueck mit Gewinn
+            want = min(max(1, _lohnt), 1000)
+        buy, filled = leiter_schnitt(ladder, want)
+        buy = buy if filled else sell_min
         if buy <= 0:
             continue
         if pmin and buy < pmin:
@@ -744,9 +877,9 @@ def arbitrage(source: dict, target: dict, settings: dict, filters: dict,
         if pmax and buy > pmax:
             continue
         if sell_mode == "instant":
-            sell_price = t["buy_max"]
+            sell_price = leiter_schnitt(_leiter, want)[0]
             net = sell_price * (1 - tax)
-            liquidity = t["buy_qty"]
+            liquidity = _lohnt
         else:
             sell_price = t["sell_min"]
             net = sell_price * (1 - tax - broker)
@@ -765,13 +898,57 @@ def arbitrage(source: dict, target: dict, settings: dict, filters: dict,
             "type_id": tid,
             "source_sell": buy,
             "target_sell": t["sell_min"],
-            "target_buy": t["buy_max"],
+            "target_buy": sell_price if sell_mode == "instant" else t["buy_max"],
             "profit_unit": profit,
             "margin": margin,
-            "target_demand": t["buy_qty"],
+            "target_demand": liquidity,
+            "modus": sell_mode, "want": want,               # emm1671
+            **({"buy_leiter": _leiter, "steuer": tax}       # emm1675
+               if sell_mode == "instant" else {}),
             "target_supply": t["sell_qty"],
             "sell_orders": sorted(s.get("sell_orders", [])),
             "score": profit * max(1, min(liquidity, 10_000)),
         })
     out.sort(key=lambda r: r["score"], reverse=True)
     return out[:cap]
+
+
+def regional_am_tag(d, anteil, tage):
+    """Gewinn je Tag eines Regional-Treffers mit eigener Sell-Order
+    (emm1688): vom Tagesabsatz am Ziel der Anteil `anteil` aus der
+    Einkaufsliste, eingekauft fuer `tage` Tage - und zwar Stufe fuer Stufe aus
+    den Sell-Orders der Quelle. Liegt dort weniger, zaehlt nur das. None, wenn
+    Absatz oder Orders unbekannt sind. Rein."""
+    vol, orders = d.get("target_vol"), d.get("sell_orders")
+    if not vol or not isinstance(orders, list) or not orders or tage <= 0:
+        return None
+    rest = max(1, int(round(float(vol) * tage * anteil)))
+    basis = float(d["profit_unit"]) + float(d["source_sell"])
+    summe = 0.0
+    for preis, menge in sorted(orders):
+        if rest <= 0 or basis - preis <= 0:
+            break
+        n = min(rest, menge)
+        summe += n * (basis - preis)
+        rest -= n
+    return summe / tage
+
+
+def sofort_gewinn(d):
+    """Gewinn EINER Fahrt bei Sofort-Verkauf an die Kauf-Orders am Ziel
+    (emm1688): Stufe gegen Stufe wie `sofort_menge`, nach Sales Tax und
+    Fracht. Danach sind die Kauf-Orders weg - deshalb nie "je Tag". Rein."""
+    st, fr = float(d.get("steuer") or 0.0), float(d.get("haul_unit") or 0.0)
+    s = [[p, v] for p, v in sorted(d.get("sell_orders") or ()) if v > 0]
+    b = [[p * (1 - st) - fr, v] for p, v in
+         sorted(d.get("buy_leiter") or (), reverse=True) if v > 0]
+    i = j = 0
+    summe = 0.0
+    while i < len(s) and j < len(b) and b[j][0] > s[i][0]:
+        n = min(s[i][1], b[j][1])
+        summe += n * (b[j][0] - s[i][0])
+        s[i][1] -= n
+        b[j][1] -= n
+        i += s[i][1] <= 0
+        j += b[j][1] <= 0
+    return summe

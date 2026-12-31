@@ -95,6 +95,54 @@ def buendel_gekaufte_enden(plan: dict) -> list:
                   if dec.get(t) == "buy")
 
 
+def buendel_bedarf_je_ende(plan: dict, tid) -> dict:
+    """{ende: Menge} - wie viel von Item `tid` jedes ENDPRODUKT eines
+    Buendels braucht (emm1552, Nutzer 23.12.2026: "dann wird gezeigt welche
+    Endprodukte denn dafuer sorgen dass man soviel mehr Blueprints kaufen
+    muesste. dann wuerde ich eher Endprodukte austauschen statt mehr
+    Blueprints zu kaufen").
+
+    ANTEILIG NACH BEDARF durch den Rezeptbaum - dieselbe Zuordnung wie
+    `buendel_kosten_je_ende`: braucht A 40 X und B 50 X, entfallen auf A
+    40/90 von allem, was fuer X noetig ist. Ein Endprodukt, das Zutat eines
+    anderen Endes ist, gibt seinen Anteil weiter. Rechnet nur mit
+    `build_mats` und `buendel_enden` des Plans. Die Summe ueber alle Enden
+    ist der Bedarf an `tid` im Plan. Ohne Buendel {}. Rein."""
+    enden = {int(e): float(q) for e, q in
+             dict(plan.get("buendel_enden") or {}).items()}
+    if not enden:
+        return {}
+    build_mats = plan.get("build_mats") or {}
+    bedarf, eltern = {}, {}
+    for p, zutaten in build_mats.items():
+        for m, jq in zutaten or ():
+            bedarf[int(m)] = bedarf.get(int(m), 0.0) + float(jq)
+            eltern.setdefault(int(m), []).append((int(p), float(jq)))
+    for e, q in enden.items():
+        bedarf[e] = bedarf.get(e, 0.0) + q
+    memo = {}
+
+    def _anteil(x):
+        if x in memo:
+            return memo[x]
+        memo[x] = {}                    # Kreis-Schutz
+        aus = {}
+        if x in enden:
+            aus[x] = aus.get(x, 0.0) + enden[x]
+        for p, jq in eltern.get(x, ()):
+            b = bedarf.get(p, 0.0)
+            if b <= 0:
+                continue
+            for e, q in _anteil(p).items():
+                aus[e] = aus.get(e, 0.0) + jq * q / b
+        memo[x] = aus
+        return aus
+    try:
+        return dict(_anteil(int(tid)))
+    except (TypeError, ValueError):
+        return {}
+
+
 def buendel_kosten_je_ende(plan: dict) -> dict:
     """Was kostet JEDES Endprodukt eines Buendels - obwohl der Plan geteilte
     Zwischenprodukte nur EINMAL kauft oder baut?
@@ -414,6 +462,53 @@ def item_category_map() -> dict:
     return obj
 
 
+# WELCHES BILD BEKOMMT EIN MULTI-BAUPLAN (emm1865)? EVE-Gruppen der Schiffe,
+# gelesen aus der SDE am 29.12.2026 (baubare Gruppen der Kategorie 6).
+# Battlecruiser und Command Ships: es gibt kein eigenes Bild - Kreuzer.
+_BILD_GRUPPEN = {
+    "frigate": (25, 31, 237, 324, 830, 831, 834, 893, 1022, 1283, 1527),
+    "destroyer": (420, 541, 1305, 1534),
+    "cruiser": (26, 358, 419, 540, 832, 833, 894, 906, 963, 1201, 1972),
+    "battleship": (27, 381, 898, 900),
+    "capital": (30, 485, 547, 659, 883, 1538, 4594, 5120),
+    "industrial": (28, 380, 463, 513, 543, 902, 941, 1202, 4902),
+}
+_BILD_JE_GRUPPE = {g: b for b, gs in _BILD_GRUPPEN.items() for g in gs}
+# Module, Munition, Drohnen, Subsysteme, Jaeger | alles rund um Strukturen
+_BILD_JE_KATEGORIE = {7: "module", 8: "module", 18: "module", 32: "module",
+                      87: "module", 22: "structure", 23: "structure",
+                      39: "structure", 40: "structure", 46: "structure",
+                      65: "structure", 66: "structure"}
+PLAN_BILDER = tuple(_BILD_GRUPPEN) + ("module", "rig", "structure", "eve")
+
+
+def plan_bild_klasse(category_id, group_id, rig_gruppen=()) -> str:
+    """Bild-Klasse eines Items; "eve" = passt zu keinem Bild. Rein."""
+    if category_id == 6:
+        return _BILD_JE_GRUPPE.get(group_id, "eve")
+    if category_id == 7 and group_id in (rig_gruppen or ()):
+        return "rig"
+    return _BILD_JE_KATEGORIE.get(category_id, "eve")
+
+
+def plan_bild(enden, kategorien, rig_gruppen=(), je_run=None) -> str:
+    """Wovon baut dieser Multi-Bauplan am meisten (emm1865)? Nutzer
+    29.12.2026: "schauen von was am meisten gebaut wird ... baut ein Plan 5
+    Battleshits und 20 Fregatten, dann kommt das BP_Frigattes als Bild".
+
+    `enden` = [(type_id, Stueck)], `kategorien` wie `item_category_map`.
+    Gezaehlt werden RUNS (`je_run` = {type_id: Stueck je Run}): ein Run
+    Munition sind 5'000 Schuss und schluege sonst jedes Schiff. Gleichstand:
+    was im Plan zuerst steht. Rein."""
+    zahl = {}
+    for tid, menge in enden or ():
+        kat = (kategorien or {}).get(tid) or (None, None, None)
+        b = plan_bild_klasse(kat[0], kat[1], rig_gruppen)
+        je = max(1, int((je_run or {}).get(tid) or 1))
+        zahl[b] = zahl.get(b, 0) + max(0, -(-int(menge or 0) // je))
+    return max(zahl, key=zahl.get) if zahl else "eve"
+
+
 # Standard-Rassen-IDs (feste EVE-Konstanten, seit Spielbeginn unverändert):
 RACE_NAMES = {1: "Caldari", 2: "Minmatar", 4: "Amarr", 8: "Gallente"}
 
@@ -466,7 +561,7 @@ def item_race_map() -> dict:
 def bp_science_skills_map() -> dict:
     """blueprint_id -> set(skill_id) der zeitrelevanten Science-Skills (je −1 %
     Fertigungszeit/Level). Leer, wenn die SDE (noch) keine solchen Daten hat –
-    dann einmal „Baurezepte laden“ (neuer SDE-Download) ausführen."""
+    dann einmal „SDE laden“ (neuer SDE-Download) ausführen."""
     if not os.path.exists(_db_path()):
         return {}
     try:
@@ -478,6 +573,21 @@ def bp_science_skills_map() -> dict:
         return out
     except Exception:
         return {}
+
+
+def bp_limit_geladen() -> bool:
+    """True, wenn die Rezeptdaten die Run-Grenze je Kopie tragen (Tabelle
+    `bp_limit`, emm1500). False bei Rezepten von vor diesem Stand - dann
+    plant MoMa Kopien OHNE Obergrenze, und die Oberflaeche sagt es
+    (emm1512). NUR LESEN."""
+    if not os.path.exists(_db_path()):
+        return False
+    try:
+        with _conn() as c:
+            return c.execute(
+                "SELECT 1 FROM bp_limit LIMIT 1").fetchone() is not None
+    except Exception:
+        return False
 
 
 def bp_job_skills_map() -> dict:
@@ -521,22 +631,17 @@ def skills_fehlen(req, char_skills):
     ist dagegen wirklich Stufe 0 (ESI listet nur injizierte Skills)."""
     if not req or not char_skills:
         return []
-    hat = {}
-    for k, v in char_skills.items():
-        try:
-            hat[int(k)] = int(v or 0)
-        except (TypeError, ValueError):
-            continue
-    if not hat:
-        return []
     out = []
     for sid, need in req.items():
         try:
             sid_i, need_i = int(sid), int(need or 0)
         except (TypeError, ValueError):
             continue
-        if need_i > 0 and hat.get(sid_i, 0) < need_i:
-            out.append((sid_i, need_i, hat.get(sid_i, 0)))
+        _st = _skill_stufe(char_skills, sid_i) if need_i > 0 else need_i
+        if _st < need_i:
+            out.append((sid_i, need_i, _st))
+    if out and not _norm_skill_keys(char_skills):
+        return []                                # kein einziger lesbar
     return sorted(out)
 
 
@@ -658,9 +763,22 @@ def item_volume_map(type_ids=None) -> dict:
         alle = _sde_merk("volumen", _laden)
         if not type_ids:
             return dict(alle)
-        return {t: alle[t] for t in (int(x) for x in type_ids) if t in alle}
+        aus = {t: alle[t] for t in (int(x) for x in type_ids) if t in alle}
     except Exception:
         return {}
+    # (emm1627) wo die SDE nur die aufgebaute Groesse kennt, gilt das
+    # gepackte ESI-Volumen, wenn es schon im Cache liegt - so zeigt auch die
+    # Einkaufsliste bei einem Schiff nicht mehr 20'000 statt 2'500 m³.
+    try:
+        _auf = ships_with_unpackaged_volume(list(aus))
+        if _auf:
+            from . import store as _st1627
+            for t, v in _st1627.cached_volumes(sorted(_auf)).items():
+                if v:
+                    aus[t] = v
+    except Exception:
+        pass
+    return aus
 
 
 def transport_estimate(buy: dict, volumes: dict, capacity_m3: float = 0.0,
@@ -804,6 +922,22 @@ def multihub_split(leiter, menge):
         _d[2] += _n * _lp
         offen -= _n
     return {h: (v[0], v[1], v[2]) for h, v in out.items()}, offen
+
+
+def multihub_split_ganz(leiter, menge):
+    """Wie `multihub_split`, aber fuer die GANZE Menge (emm1815): was die
+    Hubs zusammen nicht anbieten, zaehlt beim Hub der teuersten bekannten
+    Order. Dort bewerten `multihub_pfn` und `multihub_kosten_fuer_buy` den
+    Rest schon immer - nur seine FRACHT fehlte, die Baukosten waren bei
+    duennem Markt zu niedrig. Fuer Kosten und Fracht; die Einkaufslisten je
+    Hub nehmen weiter `multihub_split` (kaufen kann man den Rest dort nicht).
+    -> {hub_key: (stueck, kosten_roh, kosten_mit_fracht)}. Rein."""
+    teile, rest = multihub_split(leiter, menge)
+    if rest > 0 and leiter:
+        _lp, _m, _hub, _roh = leiter[-1]
+        n, roh, mit = teile.get(_hub, (0, 0.0, 0.0))
+        teile[_hub] = (n + rest, roh + rest * _roh, mit + rest * _lp)
+    return teile
 
 
 def multihub_pfn(basis_fn, buecher, fracht_je_hub=None, volumes=None,
@@ -1084,7 +1218,12 @@ def ships_with_unpackaged_volume(type_ids) -> set:
     packaged_volume (invVolumes) hat — item_volume_map() musste dann auf die
     AS-FIT-Größe zurückfallen, die für Fracht viel zu groß ist (z.B. Vagabond
     ~15'000 m³ as-fit vs. ~2'500 m³ gepackt). Zum Warnen, bevor man den
-    Frachtraum-Zahlen für Schiffe/Strukturen im Plan blind vertraut."""
+    Frachtraum-Zahlen für Schiffe/Strukturen im Plan blind vertraut.
+
+    (emm1627) AUCH CAPITAL-MODULE UND CONTAINER: gemessen an 7'290 ESI-
+    Volumen weichen ausser den Schiffen genau die Module ab 1'000 m³ ab
+    (25000mm Plates, 10000MN Afterburner: 4'000 statt 1'000 m³ gepackt) und
+    die Container - Capital-Module trugen die vierfache Fracht."""
     ids = list(type_ids or [])
     if not os.path.exists(_db_path()) or not ids:
         return set()
@@ -1092,8 +1231,9 @@ def ships_with_unpackaged_volume(type_ids) -> set:
     def _laden():
         with _conn() as c:
             return {r["type_id"] for r in c.execute(
-                "SELECT type_id FROM item_cat WHERE category_id IN (6,65) "
-                "AND packaged_volume IS NULL")}
+                "SELECT type_id FROM item_cat WHERE packaged_volume IS NULL "
+                "AND (category_id IN (2,6,65) "
+                "     OR (category_id = 7 AND volume >= 1000))")}
     try:
         return _sde_merk("ungepackt", _laden) & {int(t) for t in ids}
     except Exception:
@@ -1188,6 +1328,17 @@ def _container_gids_from(names_by_gid) -> set:
     return out
 
 
+def _gruppen_namen() -> dict:
+    """{group_id: Name} aus der SDE, gemerkt (emm1871). GEMESSEN: der
+    Bestandsabruf las die Tabelle je Charakter zweimal und nahm dem Fenster
+    dabei die Rechenzeit weg. NUR LESEN."""
+    def _lesen():
+        with _conn() as c:
+            return {r["group_id"]: r["name"] for r in c.execute(
+                "SELECT group_id, name FROM group_name")}
+    return _sde_merk("gruppen_namen", _lesen)
+
+
 def container_group_ids() -> set:
     """group_ids der Behaelter-Gruppen aus der lokalen SDE (Schutzgitter wie
     bei den Schwesterfunktionen: keine Datenbank -> leeres Set. Dann gilt
@@ -1195,10 +1346,7 @@ def container_group_ids() -> set:
     if not os.path.exists(_db_path()):
         return set()
     try:
-        with _conn() as c:
-            rows = {r["group_id"]: r["name"]
-                    for r in c.execute("SELECT group_id, name FROM group_name")}
-        return _container_gids_from(rows)
+        return _container_gids_from(_gruppen_namen())
     except Exception:
         return set()
 
@@ -1226,13 +1374,11 @@ def frachter_type_ids() -> set:
     if not os.path.exists(_db_path()):
         return set()
     try:
-        with _conn() as c:
-            rows = {r["group_id"]: r["name"]
-                    for r in c.execute("SELECT group_id, name FROM group_name")}
-        gids = _frachter_gids_from(rows)
+        gids = _frachter_gids_from(_gruppen_namen())
         if not gids:
             return set()
-        return {t for t, v in item_category_map().items() if v[1] in gids}
+        return set(_sde_merk("frachter_typen", lambda: {
+            t for t, v in item_category_map().items() if v[1] in gids}))
     except Exception:
         return set()
 
@@ -1247,7 +1393,8 @@ def container_type_ids() -> set:
     if not gids:
         return set()
     try:
-        return {t for t, v in item_category_map().items() if v[1] in gids}
+        return set(_sde_merk("behaelter_typen", lambda: {
+            t for t, v in item_category_map().items() if v[1] in gids}))
     except Exception:
         return set()
 
@@ -1268,7 +1415,7 @@ def reprocess_map() -> dict:
     Tabelle noch nie gefuellt wurde (Fassung vor 1.0.9)."""
     if not os.path.exists(_db_path()):
         return {}
-    try:
+    def _laden():
         with _conn() as c:
             portion = {int(r["type_id"]): int(r["portion_size"] or 1)
                        for r in c.execute("SELECT type_id, portion_size "
@@ -1280,6 +1427,9 @@ def reprocess_map() -> dict:
                 e = out.setdefault(t, {"portion": portion.get(t, 1), "out": {}})
                 e["out"][int(r["material_id"])] = int(r["quantity"] or 0)
             return out
+    try:                                                     # emm1821: gemerkt
+        return {t: {"portion": e["portion"], "out": dict(e["out"])}
+                for t, e in _sde_merk("reprocess", _laden).items()}
     except Exception:
         return {}
 
@@ -1321,9 +1471,11 @@ def reprocess_skill_ids() -> dict:
     if not os.path.exists(_db_path()):
         return {}
     try:
-        with _conn() as c:
-            return {str(r["name"]): int(r["type_id"])
-                    for r in c.execute("SELECT name, type_id FROM reprocess_skill_ids")}
+        def _laden():
+            with _conn() as c:
+                return {str(r["name"]): int(r["type_id"]) for r in c.execute(
+                    "SELECT name, type_id FROM reprocess_skill_ids")}
+        return dict(_sde_merk("repro_skills", _laden))       # emm1821
     except Exception:
         return {}
 
@@ -1335,9 +1487,11 @@ def reprocess_erz_skill() -> dict:
     if not os.path.exists(_db_path()):
         return {}
     try:
-        with _conn() as c:
-            return {int(r["type_id"]): int(r["skill_id"])
-                    for r in c.execute("SELECT type_id, skill_id FROM reprocess_erz_skill")}
+        def _laden():
+            with _conn() as c:
+                return {int(r["type_id"]): int(r["skill_id"]) for r in c.execute(
+                    "SELECT type_id, skill_id FROM reprocess_erz_skill")}
+        return dict(_sde_merk("repro_erz_skill", _laden))    # emm1821
     except Exception:
         return {}
 
@@ -1363,7 +1517,7 @@ def reprocess_struktur_sde() -> dict:
     """{"bonus": {name: pct}, "rig": {type_id: {"name","mult","hi","low","null"}}}
     aus der SDE (strRefiningYieldBonus der Refineries, refiningYieldMultiplier
     + Sicherheits-Faktoren der Standup-Reprocessing-Rigs). Leer vor dem
-    ersten "Load recipes" mit dem Stand vom 18.09.2026."""
+    ersten "Load SDE" mit dem Stand vom 18.09.2026."""
     if not os.path.exists(_db_path()):
         return {"bonus": {}, "rig": {}}
     out = {"bonus": {}, "rig": {}}
@@ -1540,13 +1694,16 @@ def bester_reprocess_char(skills_by_char, implant_by_char, skill_ids, erz_skill_
             cid_i = int(cid)
         except (TypeError, ValueError):
             continue
-        sk = {int(k): v for k, v in (sk or {}).items()} if sk else {}
         if not sk:
             continue
         imp = (implant_by_char or {}).get(cid_i, (implant_by_char or {}).get(str(cid_i), 0.0))
-        f = reprocess_char_faktor(sk.get(int(rid), 0), sk.get(int(eid), 0),
-                                  sk.get(int(erz_skill_id), 0) if erz_skill_id else 0,
-                                  imp)
+        # (emm1821) nur die drei gefragten Skills nachschlagen: vorher wurde
+        # fuer JEDES Erz die ganze Skill-Liste JEDES Charakters umgeschrieben -
+        # GEMESSEN 2,3 von 2,6 s je Neurechnen eines Bauplans mit
+        # Reprocessing und Orderbuechern (1'512 Aufrufe, 25 Charaktere).
+        f = reprocess_char_faktor(
+            _skill_stufe(sk, int(rid)), _skill_stufe(sk, int(eid)),
+            _skill_stufe(sk, int(erz_skill_id)) if erz_skill_id else 0, imp)
         if f is None:
             continue
         if best[1] is None or f > best[1] or (f == best[1] and cid_i < best[0]):
@@ -1785,9 +1942,24 @@ _RIG_EFFECT_DOMAINS = [
     # ZUERST ein Industry-Fenster, das eine Intermediate-Reaktion OHNE
     # Abzug zeigt - und eine Erklaerung, warum dieselbe Reaktion am selben
     # Ort einmal 2'300 und einmal 2'250 verlangt hat.
+    #
+    # AUFGELOEST (emm1592): der L-Set-Rig des Nutzers traegt ALLE DREI Effekte
+    # (Comp + Hyb + Bio) - deshalb wirkte er auf alles, was er gemessen hat.
+    # Welche Gruppen ein einzelner Effekt trifft, steht in CCPs eigenen
+    # Filterdaten (industrytargetfilters 16-18): Composite = Intermediate
+    # Materials, Composite UND Unrefined Mineral; Hybrid = Hybrid Polymers;
+    # Biochemical = Biochemical Material und Molecular-Forged Materials. Die
+    # M-Set-Rigs (Athanor) tragen je EINEN - vorher bekam dort jede Reaktion
+    # 2 % Material und 20 % Zeit, also zu wenig Einkauf. `rig_domains` fasst
+    # alle drei wieder zu "reaction" zusammen.
+    ("ReactionComp", "reaction_rig_comp"),
+    ("ReactionHyb", "reaction_rig_hyb"),
+    ("ReactionBio", "reaction_rig_bio"),
     ("Reaction", "reaction"),
     ("Reactor", "reaction"),
 ]
+_RIG_REAKTION_DREI = frozenset(
+    ("reaction_rig_comp", "reaction_rig_hyb", "reaction_rig_bio"))
 # de_scan5: an
 
 
@@ -1809,6 +1981,9 @@ def rig_domains(effect_names) -> set:
                 else:
                     doms.add(dom)
                 break
+    if _RIG_REAKTION_DREI <= doms:
+        # (emm1592) alle drei Reaktionsarten = der generische Reaktor-Rig
+        doms = (doms - _RIG_REAKTION_DREI) | {"reaction"}
     return doms
 
 
@@ -1839,6 +2014,27 @@ _RIG_SUPERCAP_HINTS = ("Titan", "Supercarrier")
 _RIG_CAP_SHIP_HINTS = ("Carrier", "Command Carrier", "Dreadnought", "Titan",
                        "Supercarrier", "Force Auxiliary", "Capital Industrial")
 
+# (emm1601) Gruppen aus CCPs Industrie-Filtern (`industrytargetfilters`,
+# gelesen 24.12.2026), fuer die Kategorie, Name oder Metagruppe nicht genuegen.
+_RIG_GRUPPEN_STRUKTUR = frozenset((          # Filter 12 "Structures"
+    "Structure Components", "Fuel Block", "Skyhook"))
+_RIG_GRUPPEN_KOMPONENTE = frozenset((        # Filter 14 "Components"
+    "Tool", "Construction Components", "Data Interfaces",
+    "Hybrid Tech Components"))
+_RIG_GRUPPEN_EQUIPMENT = frozenset((         # Filter 2 "Equipment"
+    "Cargo Container", "Secure Cargo Container",
+    "Audit Log Secure Container", "Freight Container"))
+_RIG_SCHIFFE_ADVANCED = frozenset((          # Filter 6, 8, 10
+    "Assault Frigate", "Interdictor", "Covert Ops", "Interceptor",
+    "Stealth Bomber", "Electronic Attack Ship", "Expedition Frigate",
+    "Tactical Destroyer", "Logistics Frigate", "Command Destroyer",
+    "Heavy Assault Cruiser", "Deep Space Transport", "Command Ship",
+    "Exhumer", "Logistics", "Force Recon Ship", "Heavy Interdiction Cruiser",
+    "Combat Recon Ship", "Strategic Cruiser", "Blockade Runner",
+    "Flag Cruiser", "Black Ops", "Marauder", "Jump Freighter"))
+_RIG_SCHIFFE_BEIDE = frozenset(("Expedition Command Ship",))   # 7 UND 8
+_RIG_SCHIFFE_OHNE = frozenset(("Corvette",))                   # in keinem
+
 # Schiffsgroesse je SDE-Gruppenname - die Achse, die den Falcon-Fehlbau
 # verursacht hat. Vorher trug ein Schiff nur "advanced_ship"/"basic_ship" ohne
 # Groesse, konnte sich also mit KEINEM groessenspezifischen Rig
@@ -1866,6 +2062,9 @@ _SHIP_SIZE_GROUPS = {
         "Force Recon Ship", "Combat Recon Ship", "Strategic Cruiser",
         "Command Ship", "Industrial", "Blockade Runner",
         "Deep Space Transport", "Mining Barge", "Exhumer",
+        # emm1601: heutige Gruppennamen aus CCPs Filtern 7 und 8
+        "Hauler", "Expedition Command Ship", "Special Edition Yachts",
+        "Flag Cruiser",
     },
     "large": {
         "Battleship", "Marauder", "Black Ops", "Elite Battleship",
@@ -1900,21 +2099,41 @@ def item_domains(category_id, group_name, meta_group_id, is_reaction=False) -> s
         # Platinum Technite) fälschlich den Rig-Zeitbonus.
         g = (group_name or "").lower()
         tags = {"reaction"}
+        # `reaction_rig_*` (emm1592): welcher der drei Reaktor-Rig-Effekte
+        # diese Gruppe trifft - s. `_RIG_EFFECT_DOMAINS`. Eine unbekannte
+        # Gruppe bekommt nur den generischen Rig (lieber zu viel Material).
         if "intermediate" in g:
-            tags.add("reaction_intermediate")
+            tags |= {"reaction_intermediate", "reaction_rig_comp"}
         elif "composite" in g:
-            tags.add("reaction_composite")
+            tags |= {"reaction_composite", "reaction_rig_comp"}
+        elif "unrefined" in g:
+            tags |= {"reaction_other", "reaction_rig_comp"}
         elif "hybrid" in g:
-            tags.add("reaction_hybrid")
+            tags |= {"reaction_hybrid", "reaction_rig_hyb"}
         elif "biochem" in g:
-            tags.add("reaction_biochem")
+            tags |= {"reaction_biochem", "reaction_rig_bio"}
         elif "molecular" in g:
-            tags.add("reaction_molecular")
+            tags |= {"reaction_molecular", "reaction_rig_bio"}
         else:
             tags.add("reaction_other")
         return tags
     g = group_name or ""
-    adv = meta_group_id in _ADV_META
+    # (emm1601) CCPs FILTER JE GRUPPE/KATEGORIE, die der Namens-Abgleich
+    # unten nicht traf (`industrytargetfilters` 2, 12 und 14). Beleg aus dem
+    # Spiel: Helium Fuel Block in der Sotiyo des Nutzers (24.12.2026) mit
+    # "Installed Rig -4.2 %" - Eve MoMa gab 0 %. Vorher trafen die Rigs
+    # auch R.A.M., Starbase-Teile, Implantate, Booster, Deployables und
+    # Container nicht (zu viel Material, zu lange Bauzeit).
+    if g in _RIG_GRUPPEN_STRUKTUR or category_id in (23, 39, 40, 65, 66):
+        return {"structure"}
+    if g in _RIG_GRUPPEN_KOMPONENTE:
+        return {"advanced_component"}
+    if g in _RIG_GRUPPEN_EQUIPMENT or category_id in (20, 22):
+        return {"equipment"}
+    # T2/T3 heisst fuer den Rig: CCPs GRUPPE steht im Advanced-Filter. Die
+    # Metagruppe allein liess Sonder-Schiffe (Fraktions-Assault-Frigates
+    # u. a.) am Basic-Rig haengen (emm1601).
+    adv = meta_group_id in _ADV_META or g in _RIG_SCHIFFE_ADVANCED
     # Module / Ladung / Drohnen
     if category_id == 7:
         return {"equipment"}
@@ -1963,6 +2182,11 @@ def item_domains(category_id, group_name, meta_group_id, is_reaction=False) -> s
         stufe = "advanced" if adv else "basic"
         groesse = ship_size(g)
         allgemein = {"advanced_ship"} if adv else {"basic_ship"}
+        if g in _RIG_SCHIFFE_OHNE:      # emm1601: nur der XL-Rig "Ships"
+            return allgemein
+        if g in _RIG_SCHIFFE_BEIDE:     # emm1601: in beiden Medium-Filtern
+            return allgemein | {f"basic_{groesse}_ship",
+                                f"advanced_{groesse}_ship"}
         if groesse == GROESSE_UNBEKANNT:
             # Markiert statt geraten: schneidet sich mit keinem Rig -> 0 %.
             return allgemein | {f"{stufe}_ship_{GROESSE_UNBEKANNT}"}
@@ -2955,6 +3179,23 @@ def download_sde(progress=None):
                     # de_scan4: an
             except Exception:
                 pass
+        # (emm1500) RUNS JE KOPIE. Nutzer 19.12.2026, Bilder aus dem Spiel:
+        # "ich kann hier nicht mehr als 30 Runs per Copy machen, MoMa will
+        # aber 41" (Punisher), "daselbe bei der Cormorant, mehr als 20 gehen
+        # nicht". GEMESSEN an der SDE vom 17.12.2026: `maxProductionLimit`
+        # steht NICHT in `industryActivity` (dort suchte der Abruf oben seit
+        # Sitzung 8 vergeblich), sondern in `industryBlueprints` - Punisher
+        # 30, Cormorant 20, Rifter 30. Es ist die Obergrenze fuer die Runs
+        # EINER KOPIE, KEINE Grenze fuer einen Job aus dem Original (Mjolnir
+        # XL Torpedo: 100, gebaut wird aus dem Original mit 988 Runs).
+        # Deshalb eine EIGENE Tabelle - `activities.max_runs` bleibt leer,
+        # sonst deckelte der Run planner jeden Job aus einem Original.
+        try:
+            bp_lim = src.execute(
+                "SELECT typeID,maxProductionLimit "
+                "FROM industryBlueprints").fetchall()
+        except Exception:
+            bp_lim = []
         try:
             _write_max_runs_diagnostic(src, _act_has_max_runs)
         except Exception:
@@ -3398,6 +3639,13 @@ def download_sde(progress=None):
             act_rows.append((int(r[0]), int(r[1]), int(r[2] or 0), mr))
         except (TypeError, ValueError):
             continue
+    bp_lim_rows = []                    # emm1500: Runs je Kopie
+    for r in bp_lim:
+        try:
+            if r[1] is not None and int(r[1]) > 0:
+                bp_lim_rows.append((int(r[0]), int(r[1])))
+        except (TypeError, ValueError):
+            continue
 
     # meta-group per type (T1=1, T2=2, Storyline=3, Faction=4, Officer=5,
     # Deadspace=6, T3=14 …). 0 = unknown (NOT assumed Tech I, so LP/Faction items
@@ -3614,6 +3862,14 @@ def download_sde(progress=None):
             "INSERT INTO activities(blueprint_id,activity_id,time,max_runs) "
             "VALUES (?,?,?,?)",
             act_rows)
+        # (emm1500) hier angelegt, nicht in init_db: eine Datenbank von vor
+        # diesem Stand bekommt die Tabelle beim naechsten "Load recipes".
+        c.execute("CREATE TABLE IF NOT EXISTS bp_limit ("
+                  "blueprint_id INTEGER PRIMARY KEY, max_runs INTEGER)")
+        c.execute("DELETE FROM bp_limit")
+        c.executemany(
+            "INSERT OR REPLACE INTO bp_limit(blueprint_id,max_runs) "
+            "VALUES (?,?)", bp_lim_rows)
         if item_cat_rows:
             c.execute("DELETE FROM item_cat")
             c.executemany(
@@ -3805,6 +4061,9 @@ class Recipes:
                                      # muessen gekauft werden (emm826)
         self.invention_copy_mats = {}  # t2_bpc_id -> [(mat,qty)] fuers KOPIEREN (je Versuch)
         self.activity_time = {}      # (blueprint_id, activity_id) -> base time (s)
+        self.bp_kopie_limit = {}     # blueprint_id -> max Runs EINER KOPIE
+                                     # (emm1500; leer = unbekannt, bis
+                                     # "Load recipes" einmal gelaufen ist)
         self.activity_max_runs = {}  # (blueprint_id, activity_id) -> max Runs/Job
                                       # (0/fehlt = kein Limit laut SDE)
         with _conn() as c:
@@ -3876,6 +4135,13 @@ class Recipes:
                     self.activity_time[(_bp, _akt)] = _sek
                     self.activity_max_runs[(_bp, _akt)] = _mr or 0
             except Exception:
+                pass
+            try:                        # emm1500
+                for _bp, _mr in _ganze_tabelle(
+                        c, ("blueprint_id", "max_runs"), "bp_limit"):
+                    if _mr:
+                        self.bp_kopie_limit[int(_bp)] = int(_mr)
+            except Exception:           # alte Datenbank ohne die Tabelle
                 pass
             # assemble invention info keyed by the produced BPC. Je BPC ALLE
             # Quellen (emm826): invention_for_bpc behaelt sein 4-Tupel-Format
@@ -3975,6 +4241,96 @@ def owned_bp_runs(blueprints, target_bp_ids=None):
         if total > 0:
             runs[bid] = total
     return runs, bpo_ids
+
+
+# ---------------------------------------------------------------------------
+# EIGENE T2-KOPIEN ZAEHLEN NUR MIT PASSENDER ME/TE (emm1557)
+#
+# NUTZER 23.12.2026 (zu "alte Kopien zaehlen mit"): "Das darf aber nicht fuer
+# die T2 Copys so sein. Es sei denn ME/TE stimmt ueberein."
+#
+# GEMESSEN: `owned_bp_runs` zaehlt JEDE eigene Kopie der T2-Blaupause, egal
+# mit welcher ME/TE. Der Plan rechnet das Material des T2-Items aber mit der
+# ME der ERFUNDENEN Kopie (2 % + Decryptor, `invention_outcome`). Eine alte
+# Kopie mit schlechterer ME braucht im Spiel MEHR Material, als gekauft
+# wurde - der Job startet nicht (Regel 3). MEINE AUSLEGUNG, dem Nutzer so
+# gesagt: gezaehlt wird, was MINDESTENS so gut ist wie die erfundene Kopie
+# (ME und TE gleich oder besser) - eine bessere Kopie braucht weniger
+# Material, damit fehlt nichts.
+def owned_bpc_zeilen(blueprints, target_bp_ids=None):
+    """{bp_id: [(Runs zusammen, ME, TE), ...]} der eigenen KOPIEN aus der
+    ESI-Blaupausenliste - die Rohform hinter `owned_bp_runs`, mit ME/TE je
+    Stapel. Blaupausen mit Original fehlen (unbegrenzt, s. dort), Stapel
+    ohne Runs auch. Rein."""
+    aus, bpo = {}, set()
+    for b in blueprints or []:
+        bid = b.get("type_id")
+        if bid is None or (target_bp_ids is not None
+                           and bid not in target_bp_ids):
+            continue
+        if b.get("is_bpo"):
+            bpo.add(bid)
+            continue
+        try:
+            r = int(b.get("quantity", 1) or 1) * int(b.get("runs", 0) or 0)
+            me = int(b.get("material_efficiency", 0) or 0)
+            te = int(b.get("time_efficiency", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if r > 0:
+            aus.setdefault(bid, []).append((r, me, te))
+    for bid in bpo:
+        aus.pop(bid, None)
+    return aus
+
+
+def owned_runs_passend(zeilen, mindest):
+    """({bp: Runs, die zaehlen}, {bp: Runs, die NICHT zaehlen}) aus
+    `owned_bpc_zeilen`. `mindest` = {bp: (ME, TE)}: eine Kopie zaehlt nur,
+    wenn ihre ME UND ihre TE mindestens so hoch sind; ohne Eintrag zaehlt
+    alles (wie bisher). Rein."""
+    gut, weg = {}, {}
+    for bid, rows in (zeilen or {}).items():
+        m = (mindest or {}).get(bid)
+        for r, me, te in (rows or ()):
+            if m is not None and (me < m[0] or te < m[1]):
+                weg[bid] = weg.get(bid, 0) + r
+            else:
+                gut[bid] = gut.get(bid, 0) + r
+    return gut, weg
+
+
+def blaupausen_passend(blueprints, mindest):
+    """Die Blaupausen-Liste OHNE die Kopien, deren ME oder TE unter dem
+    Mindestwert ihrer Blaupause liegt (`mindest` {bp: (ME, TE)}) - fuer
+    Stellen, die die Liste selbst auswerten (emm1563: die Liste "T2 copies
+    needed" zaehlte weiter jede Kopie, waehrend die Karte daneben sagte,
+    sie zaehle nicht). Originale und Blaupausen ohne Mindestwert bleiben.
+    Rein."""
+    aus = []
+    for b in blueprints or []:
+        m = (mindest or {}).get(b.get("type_id"))
+        if m is not None and not b.get("is_bpo"):
+            try:
+                if (int(b.get("material_efficiency", 0) or 0) < m[0]
+                        or int(b.get("time_efficiency", 0) or 0) < m[1]):
+                    continue
+            except (TypeError, ValueError):
+                continue
+        aus.append(b)
+    return aus
+
+
+def invention_mindest(bp_ids, opts):
+    """{bp: (ME %, TE %)} der Kopie, die die Invention dieser Blaupause mit
+    dem Decryptor des Plans liefert - `decryptor_fuer_bp` und
+    `invention_outcome`, dieselben zwei Stellen wie die Material-Rechnung
+    (`_invention_me_pct`). Rein."""
+    aus = {}
+    for bp in (bp_ids or ()):
+        o = invention_outcome(1, 1.0, decryptor_fuer_bp(bp, opts or {}))
+        aus[bp] = (int(o["me_pct"]), int(o["te_pct"]))
+    return aus
 
 
 def owned_bpc_kopien(blueprints, target_bp_ids=None):
@@ -4081,12 +4437,18 @@ def build_cost(type_id, price_fn, recipes: Recipes, opts: dict,
     stillschweigend guenstiger rechnen, sondern es sichtbar machen).
 
     BEWUSSTE NÄHERUNG (kein Bug): ME wird hier KONTINUIERLICH gerechnet
-    (qty x (1 - ME)), OHNE die EVE-Rundung "aufrunden je Run, mindestens 1
-    Material pro Run" - diese Pro-Stück-Funktion kennt keine Run-Zahl und wird
-    vom Scanner für hunderte Items auf einmal genutzt. Deshalb weichen die
-    Zahlen minimal vom Ingame-Industriefenster ab (v.a. bei kleinen
-    Materialmengen). production_plan() rundet exakt wie EVE - für den
-    verbindlichen Bauplan gelten DESSEN Zahlen."""
+    (qty x (1 - ME)), OHNE das Aufrunden auf ganze Stück - diese Pro-Stück-
+    Funktion kennt keine Run-Zahl und wird vom Scanner für hunderte Items auf
+    einmal genutzt. Deshalb weichen die Zahlen minimal vom Ingame-
+    Industriefenster ab. production_plan() rundet exakt wie EVE - für den
+    verbindlichen Bauplan gelten DESSEN Zahlen.
+
+    "MINDESTENS 1 JE RUN" GILT AUCH HIER (emm1591): das ist keine Rundung,
+    sondern eine Regel, die mit jeder Run-Zahl gleich viel ausmacht. Ohne sie
+    kostete ein Teil mit Grundmenge 1 nur 0,85 Stueck - gemessen: Archon im
+    Bau-Scan 1'475 Mio, im Bauplan 1'820 Mio (allein die Neurolink Protection
+    Cell 85 Mio); Nanite Repair Paste 23'195 gegen 27'008 ISK. Ebenso fehlten
+    die Kopier- und Invention-Gebuehren (`_science_gebuehr`)."""
     if memo is None:
         memo = {}
     if visiting is None:
@@ -4162,6 +4524,8 @@ def build_cost(type_id, price_fn, recipes: Recipes, opts: dict,
         return (a, True) if (a and a > 0) else (None, False)
     for mat_id, qty in mats:
         qeff = qty * (1 - me)
+        if qty >= 1:
+            qeff = max(1.0, qeff)      # emm1591: nie unter 1 Stueck je Run
         rc = build_cost(mat_id, price_fn, recipes, opts, memo, visiting, depth + 1,
                         parts_memo)
         buy, from_adj = _buy(mat_id)
@@ -4258,6 +4622,12 @@ def build_cost(type_id, price_fn, recipes: Recipes, opts: dict,
             if dcy:
                 dc_cost += (price_fn(dcy) or 0)
             if prob > 0:
+                # (emm1591) die Gebuehren EINES Versuchs (Kopieren +
+                # Invention) - dieselbe Rechnung wie `_inv_cost`.
+                dc_cost += _science_gebuehr(
+                    bp_id, t1_bp, 1, recipes, opts, _adj,
+                    relic=t1_bp in (getattr(recipes, "relic_quellen", None)
+                                    or set()))
                 cost_per_success = dc_cost / prob
                 items_per_success = max(1, runs * prod_qty)
                 _add = cost_per_success / items_per_success
@@ -4414,6 +4784,67 @@ def alle_items_der_kette(type_id, recipes, max_depth=12):
 
     _geh(type_id, 0)
     return raus
+
+
+def kaufpreis_oder_ersatz(tid, price_fn, opts):
+    """Was ein Material beim KAUFEN kostet: der Marktpreis am Hub, sonst der
+    Ersatzpreis von EVE (`adjusted_prices`) - dieselbe Regel wie `_buy` in
+    `build_tree`. None = es gibt KEINEN von beiden. Rein (emm1502)."""
+    p = price_fn(tid)
+    if p is not None and p > 0:
+        return p
+    ersatz = (opts.get("adjusted_prices") or {}).get(tid)
+    return ersatz if (ersatz and ersatz > 0) else None
+
+
+def baum_hindernis(type_id, price_fn, recipes, opts):
+    """WARUM liefert `build_tree` nichts? (emm1502, Discord 20.12.2026,
+    Spaceballs 2: "Zirnitra cannot be built, or a material cannot be priced
+    (market scan current?)" - die Meldung nannte weder Grund noch Material.)
+
+    -> ("rezept", set()): fuer das Item selbst gibt es kein Rezept.
+    -> ("preise", {type_ids}): die Materialien, an denen der Baum scheitert -
+       sie haben weder einen Marktpreis noch einen Ersatzpreis UND lassen
+       sich nicht bauen. Gemeldet wird der ROHSTOFF am Ende eines solchen
+       Astes (das, was am Hub fehlt); sind Reaktionen abgeschaltet, das
+       Reaktionsprodukt selbst. Leere Menge = kein solcher Grund gefunden.
+
+    GEMESSEN an der Zirnitra (67 Rohstoffe): mit Jita-Preisen steht der
+    Baum; am Markt einer Spielerstruktur scheitert er an fuenf Triglavian-
+    Rohstoffen, die auch EVE ohne Ersatzpreis fuehrt. Bekommen genau die
+    gemeldeten Materialien einen Preis, steht der Baum (aa1502).
+    Rechnet nichts um - nur Auskunft. Rein."""
+    bp = recipes.product_to_bp.get(type_id)
+    mats = recipes.bp_materials.get((bp[0], bp[1])) if bp else None
+    if not mats:
+        return "rezept", set()
+    excluded = opts.get("excluded") or set()
+    tief = opts.get("max_depth", 12)
+    memo, gesehen, aus = {}, set(), set()
+
+    def _lauf(tid, tiefe):
+        if tid in gesehen or tiefe > tief:
+            return
+        gesehen.add(tid)
+        _bp = recipes.product_to_bp.get(tid)
+        _m = recipes.bp_materials.get((_bp[0], _bp[1])) if _bp else None
+        if not _m:
+            aus.add(tid)                # Rohstoff ohne Preis
+            return
+        for m, _q in _m:
+            if m in excluded and tid != BUENDEL_ID:
+                continue                # Blacklist: gestellt, nie gekauft
+            if kaufpreis_oder_ersatz(m, price_fn, opts) is not None:
+                continue
+            rc = build_cost(m, price_fn, recipes, opts, memo, set(), 0)
+            if rc is None:
+                _lauf(m, tiefe + 1)
+            elif (m in recipes.reaction_products
+                  and not opts.get("build_reactions", True)
+                  and not opts.get("reaction_min")):
+                aus.add(m)              # Reaktionen sind abgeschaltet
+    _lauf(type_id, 0)
+    return "preise", aus
 
 
 def build_tree(type_id, price_fn, recipes: Recipes, opts: dict,
@@ -4613,7 +5044,6 @@ def material_menge(base_qty, runs, me):
     runs:     Anzahl Runs dieses Items
     me:       ME-FAKTOR (0.978 = 2,2 % Abzug), NICHT die Prozentzahl
     """
-    import math
     r = int(runs or 0)
     if r < 1:
         return 0
@@ -4641,7 +5071,6 @@ def material_menge_job(base_qty, runs, me, jobs_max):
     NIE MEHR ALS HEUTE: das Ergebnis ist auf `material_menge` gedeckelt -
     die Rundung je Run reicht fuer JEDE Aufteilung (Regel 3), mehr braucht
     es nie. `jobs_max` < 1 oder unbekannt -> die alte Regel."""
-    import math
     alt = material_menge(base_qty, runs, me)
     r = int(runs or 0)
     try:
@@ -4661,7 +5090,6 @@ def je_job_jobs(regel, tid, activity, runs):
     Runs je Kopie}}. Ein Item in ganzen Kopien laeuft in genau
     ceil(Runs / Runs-je-Kopie) Jobs; sonst begrenzen die Slots. Ohne
     Angabe -> None (alte Regel)."""
-    import math
     if not isinstance(regel, dict):
         return None
 
@@ -4681,9 +5109,14 @@ def je_job_jobs(regel, tid, activity, runs):
         return None
     try:
         m = int(_hol(regel.get("runs_cap"), tid) or 0)
-        if m > 0:
-            return max(1, int(math.ceil(int(runs or 0) / float(m))))
         n = int(_hol(regel.get("jobs"), activity) or 0)
+        if m > 0:
+            _j = max(1, int(math.ceil(int(runs or 0) / float(m))))
+            # (emm1618) Kopien, die der Plan zum Erfinden braucht, begrenzen
+            # den Bau nicht - dann koennen es so viele Jobs werden wie Slots.
+            if int(tid) in {int(x) for x in (regel.get("auch_slots") or ())}:
+                _j = max(_j, n)
+            return _j
     except (TypeError, ValueError):
         return None
     return n if n > 0 else None
@@ -4712,7 +5145,39 @@ def baum_menge(regel, eltern_tid, tid, runs, alt):
     return float(min(q, alt))
 
 
+# (emm1842) Mengen, die in DIESEM Neurechnen schon ausgerechnet sind:
+# {(Regel, Item, Material, Runs): Menge} oder None = kein Neurechnen laeuft.
+_mengen_merk1842 = None
+
+
+def mengen_merken(an):
+    """Den Merker auf- oder zumachen (emm1842). GEMESSEN 29.12.2026 an "Multi
+    Build Plan 2": EIN Neurechnen fragte 83'608-mal nach einer Menge, fast
+    immer nach denselben - das Fenster stand so lange. Er lebt nur in einem
+    Neurechnen (`mw_helpers.mit_bestand_merker`), danach ist er weg."""
+    global _mengen_merk1842
+    _mengen_merk1842 = {} if an else None
+
+
 def menge_fuer_runs(regel, tid, m, runs):
+    """`_menge_fuer_runs`, im Neurechnen jede Frage nur einmal (emm1842).
+    Die Regel steht MIT im Merker: ihre Nummer kann so keiner erben. Nichts
+    Gefundenes (None) wird nicht gemerkt - der Plan traegt es vielleicht
+    gerade erst ein."""
+    merk = _mengen_merk1842
+    if merk is None or not isinstance(regel, dict):
+        return _menge_fuer_runs(regel, tid, m, runs)
+    k = (id(regel), tid, m, runs)
+    e = merk.get(k)
+    if e is None:
+        q = _menge_fuer_runs(regel, tid, m, runs)
+        if q is None:
+            return None
+        e = merk[k] = (q, regel)
+    return e[0]
+
+
+def _menge_fuer_runs(regel, tid, m, runs):
     """WAS BRAUCHEN `runs` RUNS VON `tid` AN MATERIAL `m`? (emm1185) - fuer
     Restbedarf, Reservierung und Deckung, sobald der Plan je Job rechnet.
 
@@ -4742,6 +5207,112 @@ def menge_fuer_runs(regel, tid, m, runs):
     act = _hol(regel.get("akt"), tid)
     return material_menge_job(base, runs, me,
                               je_job_jobs(regel.get("je_job"), tid, act, runs))
+
+
+def me_fehlmenge(regel, tid, runs, me_pct):
+    """WAS FEHLT, WENN DIE BLAUPAUSE SCHLECHTER IST ALS IM PLAN? (emm1649) -
+    {Material: Stueck mehr} fuer `runs` Runs von `tid`, gerechnet mit der
+    Mengenregel des Plans. `me_pct` = wirksame ME in % (Blaupause, Rig und
+    Struktur zusammen). Rechnet der Plan schon mit dieser ME oder einer
+    schlechteren, oder kennt er das Item nicht: {}. Rein."""
+    if not isinstance(regel, dict) or int(runs or 0) < 1:
+        return {}
+    roh = regel.get("roh") or {}
+    zutaten = roh.get(tid) or roh.get(str(tid)) or {}
+    akt = regel.get("akt") or {}
+    faktor = 1.0 - float(me_pct or 0) / 100.0
+    aus = {}
+    for m, e in zutaten.items():
+        try:
+            base, alt = float(e[0]), float(e[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if faktor <= alt + 1e-6:
+            continue
+        jobs = je_job_jobs(regel.get("je_job"), tid,
+                           akt.get(tid, akt.get(str(tid))), runs)
+        mehr = (material_menge_job(base, runs, faktor, jobs)
+                - material_menge_job(base, runs, alt, jobs))
+        if mehr > 0:
+            aus[int(m)] = int(mehr)
+    return aus
+
+
+def nachlauf_kosten(tid, mit_bau, mit_kauf, preise, vols, jobkosten, zutaten,
+                    fracht_fn, vol_sonst=0.0, bezahlt=False):
+    """FEHLT NACH DEN GEPLANTEN RUNS NOCH ETWAS: kaufen oder nachbauen?
+    (emm1653, Nutzer 25.12.2026: "ja aber nur bauen wenn kaufen nicht lohnt
+    mit Fracht" / "oder umgekehrt") -> (Kaufkosten, Baukosten) in ISK, je
+    None = geht so nicht (kein Preis).
+
+    `mit_bau` / `mit_kauf` = ({tid: Zusatz-Runs}, {tid: zu kaufen}) fuer beide
+    Wege; `zutaten` {tid: [(material, Stueck je Run)]}; `jobkosten` {tid: ISK
+    je Run}; `fracht_fn(m3)` = Fracht einer Lieferung. Zaehlt nur den
+    ZUSCHLAG zur Lieferung, die ohnehin faehrt (`vol_sonst` + die uebrigen
+    Einkaeufe) - die Mindestpauschale faellt so nicht doppelt an.
+    `bezahlt` = Bestand gilt als bezahlt (Schalter des Plans): dann zaehlen
+    nur die Zutaten, die noch gekauft werden muessen; sonst alle zum
+    Marktpreis, wie in `production_plan`. Rein."""
+    (runs_b, kauf_b), (runs_k, kauf_k) = mit_bau, mit_kauf
+    ohne = {int(m): int(q) for m, q in kauf_k.items() if int(m) != int(tid)}
+    luecke = int(kauf_k.get(tid, 0) or 0)
+    dazu = {int(m): int(q) - ohne.get(int(m), 0) for m, q in kauf_b.items()
+            if int(q) > ohne.get(int(m), 0)}
+
+    def _vol(posten):
+        return sum(float(vols.get(m) or 0) * q for m, q in posten.items())
+    basis = float(vol_sonst or 0) + _vol(ohne)
+
+    def _fracht(posten):
+        return fracht_fn(basis + _vol(posten)) - fracht_fn(basis)
+    kauf = bau = None
+    if preise.get(tid) and luecke > 0:
+        kauf = luecke * float(preise[tid]) + _fracht({tid: luecke})
+    if all(preise.get(m) for m in dazu):
+        bau = _fracht(dazu)
+        for t, n in runs_b.items():
+            bau += (max(0, n - int(runs_k.get(t, 0) or 0))
+                    * float(jobkosten.get(t) or 0))
+        if bezahlt:
+            bau += sum(q * float(preise[m]) for m, q in dazu.items())
+        else:
+            # (emm1895) nur die Runs, die der Kauf wirklich spart
+            bau += max(0, int(runs_b.get(tid, 0) or 0)
+                       - int(runs_k.get(tid, 0) or 0)) * sum(
+                float(q) * float(preise.get(m) or 0)
+                for m, q in (zutaten.get(tid) or ()))
+    return kauf, bau
+
+
+def nachlauf_weg(kauf, bau, bisher=None, spiel=0.10) -> str:
+    """"kauf" oder "bau" - der guenstigere Weg; ohne Preis fuer beides
+    "bau" (wie bisher). Ein schon genannter Weg (`bisher`) wechselt erst,
+    wenn der andere mindestens `spiel` guenstiger ist - die Zeile soll nicht
+    hin und her springen (emm1653). Rein."""
+    if kauf is None:
+        return "bau"
+    if bau is None:
+        return "kauf"
+    if bisher == "kauf":
+        return "bau" if bau < kauf * (1 - spiel) else "kauf"
+    if bisher == "bau":
+        return "kauf" if kauf < bau * (1 - spiel) else "bau"
+    return "bau" if bau <= kauf else "kauf"
+
+
+def nach_ueberschuss(mehr, bestand, bedarf):
+    """{Material: Stueck} aus `mehr`, das nicht durch Bestand MINUS Bedarf
+    gedeckt ist (emm1652). Fehlt schon fuer den Bedarf etwas, zaehlt der
+    Ueberschuss als 0 - nie negativ, das Fehlende steht auf der
+    Einkaufsliste. Rein."""
+    bestand = {int(k): int(v or 0) for k, v in (bestand or {}).items()}
+    bedarf = {int(k): int(v or 0) for k, v in (bedarf or {}).items()}
+    aus = {}
+    for m, q in (mehr or {}).items():
+        frei = max(0, bestand.get(int(m), 0) - bedarf.get(int(m), 0))
+        if int(q) > frei:
+            aus[int(m)] = int(q) - frei
+    return aus
 
 
 def plan_mats_pro_run(plan, tid):
@@ -4881,8 +5452,69 @@ def science_job_fee(eiv_run, runs, cost_index, structure_bonus=0.0,
     return idx_part + base * (float(facility_tax or 0.0) + 0.04)
 
 
+def _science_gebuehr(bp_id, _t1, attempts, recipes, opts, adj, relic=False,
+                     tax_out=None):
+    """Jobgebuehren (Kopieren + Invention) fuer `attempts` Versuche in ISK -
+    EINE Stelle (emm1591) fuer den Bauplan (`_inv_cost`) und die Pro-Stueck-
+    Rechnung (`build_cost`, Bau-Scan). Unveraendert aus `_inv_cost`
+    herausgezogen; ohne Science-Indizes in den opts 0."""
+    _relic = bool(relic)
+    fee = 0.0
+    _idx_inv = opts.get("sci_index_invention")
+    _idx_cp = opts.get("sci_index_copying")
+    if attempts > 0 and (_idx_inv is not None or _idx_cp is not None):
+        def _eiv_run(_bpid):
+            _m = recipes.bp_materials.get((_bpid, MANUFACTURING)) or []
+            return sum(_q * (adj.get(_t, 0) or 0) for _t, _q in _m)
+        _sb = float(opts.get("sci_structure_bonus", 0.0) or 0.0)
+        # STRUKTUR-STEUER DER SCIENCE-JOBS (emm1234, Nutzer 03.12.2026: "ja
+        # aber natuerlich sonst ist ja die ganze Rechnung falsch"). Bis dahin
+        # setzte NIEMAND `sci_facility_tax` - Kopieren und Invention
+        # rechneten mit 0 % Besitzer-Steuer. Jetzt liefert der Aufrufer den
+        # Satz der zugewiesenen Invention-Struktur und, getrennt, den der
+        # Kopier-Struktur (emm1112: Kopieren hat einen eigenen Topf; ohne
+        # eigenen Satz gilt der der Invention).
+        _sx = float(opts.get("sci_facility_tax", 0.0) or 0.0)
+        _sxc = opts.get("sci_facility_tax_copy")
+        _sxc = _sx if _sxc is None else float(_sxc or 0.0)
+        # ROLLENBONUS DER SCIENCE-STRUKTUR (emm1235): Kopieren laeuft in
+        # einer eigenen Struktur und bekommt deren Bonus (negativer Anteil,
+        # Azbel -0.04); ohne eigenen Wert gilt der der Invention.
+        _sbc = opts.get("sci_structure_bonus_copy")
+        _sbc = _sb if _sbc is None else float(_sbc or 0.0)
+
+        def _steuer(_art, _eiv, _idx, _satz):
+            # Der Steuer-Anteil EINER Gebuehr, fuer die Details-Zeilen je
+            # Struktur: dieselbe Formel mit und ohne Satz (Regel 8a).
+            if tax_out is not None and _satz:
+                tax_out[_art] = tax_out.get(_art, 0.0) + (
+                    science_job_fee(_eiv, attempts, _idx, _sb, _satz)
+                    - science_job_fee(_eiv, attempts, _idx, _sb, 0.0))
+        if _idx_inv is not None:
+            fee += science_job_fee(_eiv_run(bp_id), attempts,
+                                   _idx_inv, _sb, _sx)
+            _steuer("inv", _eiv_run(bp_id), _idx_inv, _sx)
+        # (emm1453/emm1459) EIGENE T1-KOPIEN STATT ORIGINAL: besitzt der
+        # Nutzer kein Original, aber T1-Kopien (`opts["inv_t1_kopien"]` =
+        # {T2-Blaupause: Runs seiner T1-Kopien}, vom Fenster aus dem
+        # Blaupausen-Besitz oder dem Haken "Own T1 BPC" gefuellt), wird NICHT
+        # kopiert - also auch keine Kopier-Gebuehr. Das gilt auch, wenn die
+        # Runs nicht reichen: aus einer Kopie laesst sich nicht kopieren, die
+        # fehlenden Runs muss er kaufen (das Fenster nennt ihre Zahl).
+        _t1k1453 = (opts.get("inv_t1_kopien") or {}).get(bp_id)
+        _kopie_da1453 = bool(_t1k1453)
+        if _idx_cp is not None and not _relic and not _kopie_da1453:
+            # Bei T3 wird NICHT kopiert - das Relic wird direkt erfunden.
+            # (Die Gebuehr waere ueber die leere Fertigungs-EIV des Relics
+            # ohnehin 0, aber die Rechnung soll das WISSEN, nicht erraten.)
+            fee += science_job_fee(_eiv_run(_t1), attempts,
+                                   _idx_cp, _sbc, _sxc)
+            _steuer("copy", _eiv_run(_t1), _idx_cp, _sxc)
+    return fee
+
+
 def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None,
-              tax_out=None):
+              tax_out=None, kosten_out=None):
     """Invention-Kosten (Datacores + Decryptor) für `runs` Fertigungs-Runs -
     auf Basis der ≥75%-Sicherheits-Versuchszahl (wie im Invention-Tab
     angezeigt), NICHT mehr des reinen Wahrscheinlichkeits-Erwartungswerts
@@ -4963,6 +5595,14 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None,
             # Das Relic gehoert auf die Einkaufsliste (eins je Versuch) -
             # bepreist ist es oben in `dc`, hier nur die Menge (s. ACHTUNG).
             mats_out[_t1] = mats_out.get(_t1, 0) + _n
+    # (emm1603) WAS JEDES MATERIAL ZUR RECHNUNG BEITRAEGT - dieselben
+    # Summanden wie in `dc`, damit "Stock counts as already paid" genau das
+    # wieder herausnehmen kann, was hier hineinging.
+    if kosten_out is not None and attempts > 0:
+        for _d, _q in (list(datacores) + ([(dcy, 1)] if dcy else [])
+                       + ([(_t1, 1)] if _relic else [])):
+            kosten_out[_d] = (kosten_out.get(_d, 0.0)
+                              + float(attempts) * _p(_d) * _q)
     # JOBGEBUEHREN Kopieren + Invention (Sitzung 9, Formel oben in
     # science_job_fee verifiziert). Beide Aktivitaeten skalieren mit der
     # Versuchszahl: 1 Invention-Versuch verbraucht 1 T1-Kopie-Run, also
@@ -4975,57 +5615,8 @@ def _inv_cost(bp_id, runs, recipes, price_fn, opts, mats_out=None,
     # (emm1235) und das KOSTEN-RIG (emm1236, im Struktur-Bonus enthalten)
     # kommen aus der zugewiesenen Invention- bzw. Kopier-Struktur. Fehlen
     # die Indizes (aeltere Aufrufer), bleibt alles beim alten Verhalten.
-    fee = 0.0
-    _idx_inv = opts.get("sci_index_invention")
-    _idx_cp = opts.get("sci_index_copying")
-    if attempts > 0 and (_idx_inv is not None or _idx_cp is not None):
-        def _eiv_run(_bpid):
-            _m = recipes.bp_materials.get((_bpid, MANUFACTURING)) or []
-            return sum(_q * (adj.get(_t, 0) or 0) for _t, _q in _m)
-        _sb = float(opts.get("sci_structure_bonus", 0.0) or 0.0)
-        # STRUKTUR-STEUER DER SCIENCE-JOBS (emm1234, Nutzer 03.12.2026: "ja
-        # aber natuerlich sonst ist ja die ganze Rechnung falsch"). Bis dahin
-        # setzte NIEMAND `sci_facility_tax` - Kopieren und Invention
-        # rechneten mit 0 % Besitzer-Steuer. Jetzt liefert der Aufrufer den
-        # Satz der zugewiesenen Invention-Struktur und, getrennt, den der
-        # Kopier-Struktur (emm1112: Kopieren hat einen eigenen Topf; ohne
-        # eigenen Satz gilt der der Invention).
-        _sx = float(opts.get("sci_facility_tax", 0.0) or 0.0)
-        _sxc = opts.get("sci_facility_tax_copy")
-        _sxc = _sx if _sxc is None else float(_sxc or 0.0)
-        # ROLLENBONUS DER SCIENCE-STRUKTUR (emm1235): Kopieren laeuft in
-        # einer eigenen Struktur und bekommt deren Bonus (negativer Anteil,
-        # Azbel -0.04); ohne eigenen Wert gilt der der Invention.
-        _sbc = opts.get("sci_structure_bonus_copy")
-        _sbc = _sb if _sbc is None else float(_sbc or 0.0)
-
-        def _steuer(_art, _eiv, _idx, _satz):
-            # Der Steuer-Anteil EINER Gebuehr, fuer die Details-Zeilen je
-            # Struktur: dieselbe Formel mit und ohne Satz (Regel 8a).
-            if tax_out is not None and _satz:
-                tax_out[_art] = tax_out.get(_art, 0.0) + (
-                    science_job_fee(_eiv, attempts, _idx, _sb, _satz)
-                    - science_job_fee(_eiv, attempts, _idx, _sb, 0.0))
-        if _idx_inv is not None:
-            fee += science_job_fee(_eiv_run(bp_id), attempts,
-                                   _idx_inv, _sb, _sx)
-            _steuer("inv", _eiv_run(bp_id), _idx_inv, _sx)
-        # (emm1453/emm1459) EIGENE T1-KOPIEN STATT ORIGINAL: besitzt der
-        # Nutzer kein Original, aber T1-Kopien (`opts["inv_t1_kopien"]` =
-        # {T2-Blaupause: Runs seiner T1-Kopien}, vom Fenster aus dem
-        # Blaupausen-Besitz oder dem Haken "Own T1 BPC" gefuellt), wird NICHT
-        # kopiert - also auch keine Kopier-Gebuehr. Das gilt auch, wenn die
-        # Runs nicht reichen: aus einer Kopie laesst sich nicht kopieren, die
-        # fehlenden Runs muss er kaufen (das Fenster nennt ihre Zahl).
-        _t1k1453 = (opts.get("inv_t1_kopien") or {}).get(bp_id)
-        _kopie_da1453 = bool(_t1k1453)
-        if _idx_cp is not None and not _relic and not _kopie_da1453:
-            # Bei T3 wird NICHT kopiert - das Relic wird direkt erfunden.
-            # (Die Gebuehr waere ueber die leere Fertigungs-EIV des Relics
-            # ohnehin 0, aber die Rechnung soll das WISSEN, nicht erraten.)
-            fee += science_job_fee(_eiv_run(_t1), attempts,
-                                   _idx_cp, _sbc, _sxc)
-            _steuer("copy", _eiv_run(_t1), _idx_cp, _sxc)
+    fee = _science_gebuehr(bp_id, _t1, attempts, recipes, opts, adj,
+                           relic=_relic, tax_out=tax_out)
     return attempts * dc + fee
 
 
@@ -5290,6 +5881,7 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     jc_total = 0.0; inv_total = 0.0
     jc_parts = {}          # Index/Tax/SCC, von _job_cost aufaddiert (parts_out)
     inv_mats = {}          # Datacores/Decryptoren, von _inv_cost gemeldet
+    inv_isk = {}           # emm1603: {Item: {Material: ISK darin}}
     # JE ITEM (Multi-Bauplan, Kosten je Endprodukt): dieselben Zahlen, die
     # unten in jc_total/inv_total/mat_cost/stock_cost einfliessen - nur
     # nicht zusammengeworfen. Invariante: Summe der Werte == Gesamtwert.
@@ -5572,7 +6164,8 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
             if activity == MANUFACTURING:
                 _st1234 = {}
                 _iv1 = _inv_cost(bp_id, runs, recipes, price_fn, opts,
-                                 mats_out=inv_mats, tax_out=_st1234)
+                                 mats_out=inv_mats, tax_out=_st1234,
+                                 kosten_out=inv_isk.setdefault(tid, {}))
                 inv_total += _iv1
                 inv_items[tid] = inv_items.get(tid, 0.0) + _iv1
                 if _st1234.get("inv"):
@@ -5603,6 +6196,23 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
         _rest = int(_q) - _use
         if _rest > 0:
             inv_buy[_t] = _rest
+    # "STOCK COUNTS AS ALREADY PAID" GILT AUCH HIER (emm1603, Nutzer
+    # 24.12.2026: "Nur wenn man den hacken setzt dass bestand als schon
+    # bezahl werden soll. Wenn die datacores und Decrypotren da schon
+    # liegen"). Der Haken wirkte nur auf `stock_used`; Datacores,
+    # Decryptoren und Relics aus dem Lager standen weiter voll in den
+    # Invention-Kosten. Jedes Material faellt mit dem Anteil heraus, den das
+    # Lager deckt. Jobgebuehren bleiben. Ohne Haken aendert sich nichts.
+    inv_bezahlt_items = {}
+    if not opts.get("stock_at_market", True):
+        for _tid1603, _isk1603 in inv_isk.items():
+            _weg1603 = sum(
+                _k * inv_stock_used.get(_m, 0) / inv_mats[_m]
+                for _m, _k in _isk1603.items() if inv_mats.get(_m))
+            if _weg1603 > 0:
+                inv_bezahlt_items[_tid1603] = _weg1603
+                inv_items[_tid1603] -= _weg1603
+                inv_total -= _weg1603
 
     mat_cost = 0.0
     # Wieviel der EINGEKAUFTEN Materialkosten haengt nur am Adjusted-Price
@@ -5670,6 +6280,8 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
     # (emm1441) Ebenso: nur ein Plan MIT Teil-Kauf traegt den Schluessel.
     if teil_kauf_aus:
         _kauf_extra["teil_kauf"] = dict(teil_kauf_aus)
+    if inv_bezahlt_items:                       # emm1603, nur mit dem Haken
+        _kauf_extra["inv_bezahlt_items"] = inv_bezahlt_items
     return {**_kauf_extra,
             "inv_buy": inv_buy, "inv_stock_used": inv_stock_used,
             "total_cost": total, "mat_cost": mat_cost, "stock_cost": stock_cost,
@@ -5719,7 +6331,10 @@ def production_plan(type_id, units, price_fn, recipes: Recipes, opts: dict):
                 "je_job": dict(_je_job, runs_cap={
                     _t: _m for _t, _m in
                     (_je_job.get("runs_cap") or {}).items()
-                    if _t in build_runs}),
+                    if _t in build_runs},
+                    **({"auch_slots": [
+                        _t for _t in _je_job["auch_slots"] if _t in build_runs]}
+                       if _je_job.get("auch_slots") else {})),
                 "roh": _roh_regel, "akt": _akt_regel}} if _je_job else {})}
 
 
@@ -5757,7 +6372,7 @@ def refine_plan_with_ladder(plan, orderbooks, price_fn=None):
     {type_id, qty, flat_unit, flat_line_cost, ladder_unit, ladder_cost, bought,
     short, has_orderbook}]} sortiert nach absoluter Kostenabweichung (die
     auff\u00e4lligsten Materialien zuerst)."""
-    buy = plan.get("buy") or {}
+    buy = kauf_zu_bezahlen(plan)                                # emm1603
     flat_cost = float(plan.get("total_cost", 0.0))
     rows = []
     ladder_total = 0.0
@@ -5826,6 +6441,48 @@ def refine_plan_with_ladder(plan, orderbooks, price_fn=None):
            "rows": rows}
 
 
+def kauf_zu_bezahlen(plan):
+    """{type_id: Menge} der Einkaufsliste, die noch GELD KOSTET (emm1603).
+
+    `plan["buy"]` nennt beim Erz auch, was schon im Hangar liegt (die
+    Einkaufsliste zieht es spaeter ab). Mit dem Haken "Stock counts as
+    already paid" steht dieser Teil in `plan["buy_bezahlt"]`: er kostet weder
+    Material noch Fracht. EINE Stelle fuer alle, die aus der Kaufmenge ISK
+    oder m3 machen. Ohne Haken: genau `plan["buy"]`. Rein."""
+    buy = (plan or {}).get("buy") or {}
+    weg = {int(k): v for k, v in
+           ((plan or {}).get("buy_bezahlt") or {}).items()}
+    if not weg:
+        return buy
+    aus = {t: q - weg.get(int(t), 0) for t, q in buy.items()}
+    return {t: q for t, q in aus.items() if q > 0}
+
+
+def erz_liegt_da(plan):
+    """{type_id: Menge} Erz auf `plan["buy"]`, das schon im Hangar liegt
+    (emm1615) - mit oder ohne Haken "Stock counts as already paid". Rein."""
+    aus = {}
+    for feld in ("buy_bezahlt", "buy_liegt_da"):
+        for k, v in ((plan or {}).get(feld) or {}).items():
+            aus[int(k)] = max(aus.get(int(k), 0), v)
+    return aus
+
+
+def kauf_zu_fahren(plan):
+    """{type_id: Menge} der Einkaufsliste, die noch GEFAHREN wird (emm1615):
+    ohne das Erz, das schon im Hangar liegt.
+
+    GEMESSEN (Multi-Plan, 300 ISK/m3, Haken aus, alles Erz im Hangar): die
+    Frachtzeile rechnete 393'673 m3, die Einkaufsliste 228'502. Was das Erz
+    WERT ist, entscheidet weiter `kauf_zu_bezahlen`. Rein."""
+    buy = (plan or {}).get("buy") or {}
+    weg = erz_liegt_da(plan)
+    if not weg:
+        return buy
+    aus = {t: q - weg.get(int(t), 0) for t, q in buy.items()}
+    return {t: q for t, q in aus.items() if q > 0}
+
+
 def plan_mit_markttiefe(plan, orderbooks, price_fn=None, avg_fn=None):
     """DIE MARKTTIEFE IM PLAN SELBST (emm1432).
 
@@ -5855,7 +6512,7 @@ def plan_mit_markttiefe(plan, orderbooks, price_fn=None, avg_fn=None):
     unberuehrt (entscheidet weiter am Flachpreis). Rein."""
     if not plan or plan.get("tiefe") is not None:
         return plan
-    buy = plan.get("buy") or {}
+    buy = kauf_zu_bezahlen(plan)                                # emm1603
     posten = dict(plan.get("buy_cost_items") or {})
     mehr, je = 0.0, {}
     for tid, need in buy.items():
@@ -5952,7 +6609,7 @@ def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None,
     out = []
     for q in all_qtys:
         plan = ref_plan if q == ref_qty else plan_fn(q)
-        buy = plan.get("buy") or {}
+        buy = kauf_zu_bezahlen(plan)                            # emm1603
         mat_cost = 0.0
         shorts = []
         for tid, need in buy.items():
@@ -5991,6 +6648,37 @@ def ladder_cost_curve(qtys, plan_fn, orderbook_fn, price_fn=None,
                     "short_materials": shorts, "buy": dict(buy),
                     "_orderbooks": orderbooks})
     return out
+
+
+def optimiser_nebenkosten(plan, volumen, satz=0.0, cap=0.0, min_vol=0.0,
+                          pauschale=0.0, fahrt=0.0, zusatz=0.0,
+                          menge_fn=None):
+    """WAS DER OPTIMISER NEBEN DEM EINKAUF ZAHLT (emm1621).
+
+    `ladder_cost_curve` kennt Material, Jobs und Invention - der Bauplan
+    rechnet dazu den Lagerwert (`stock_cost`, 0 mit "Stock counts as already
+    paid") und die Fracht. GEMESSEN an 474 Thrasher mit 90 % im Lager: der
+    Optimiser nannte 154'319 ISK je Stueck statt 1'126'791 und empfahl 5'000
+    statt 474; mit 1'000 ISK/m3 zeigte er +155'190 Gewinn je Stueck, der Plan
+    -802'740.
+
+    `volumen` = {type_id: m3}, `menge_fn` = Einkaufspuffer des Plans. Fracht
+    wie im Fenster: Satz je m3 auf das, was gefahren wird (`kauf_zu_fahren`),
+    Mindestpauschale je Fuhre (`fracht_fuhren`), "Own trip" einmal, dazu die
+    Zusatzkosten des Plans. -> {"lager", "fracht", "zusatz", "summe",
+    "volumen"}. Rein."""
+    mf = menge_fn or (lambda q: q)
+    v = sum(float((volumen or {}).get(t) or 0.0) * float(mf(q) or 0)
+            for t, q in kauf_zu_fahren(plan).items())
+    fracht = v * float(satz or 0.0)
+    if v > 0:
+        fracht += float(fahrt or 0.0)
+        if float(satz or 0.0) > 0:
+            fracht += float(fracht_fuhren(v, satz, cap, min_vol,
+                                          pauschale)["zuschlag"])
+    lager = float((plan or {}).get("stock_cost") or 0.0)
+    return {"lager": lager, "fracht": fracht, "zusatz": float(zusatz or 0.0),
+            "summe": lager + fracht + float(zusatz or 0.0), "volumen": v}
 
 
 def teilkauf_menge(orderbook, bedarf, grenze, aufschlag=0.0):
@@ -6336,6 +7024,49 @@ def plan_mit_teilkauf(plan, kette_fn, orderbooks, bau_fn, aufschlag_fn=None,
     return best
 
 
+def teilkauf_buch_ids(plan, preis_fn, bau_fn, sperre=()):
+    """GEBAUTE Teile, fuer die `plan_mit_teilkauf` ein Orderbuch braucht
+    (emm1893). `preis_fn` = guenstigster Kaufpreis je Stueck mit Fracht,
+    `bau_fn` = Baukosten je Stueck; None = unbekannt.
+
+    Zwei Gruende, DIESELBEN wie dort in `_gebaut_wahl`:
+      * der guenstigste Kaufpreis liegt unter den Baukosten (emm1450), oder
+      * der letzte Run wird nur angebrochen gebraucht, und die fehlenden
+        Stueck kosten zum guenstigsten Preis weniger als ein ganzer Run.
+    BEFUND 30.12.2026: der zweite Grund fehlte hier. Der Plan konnte den
+    Rest-Kauf rechnen, bekam die Buecher dafuer aber nie - 10 Ishtar
+    zeigten 107,6 Mio Gewinn, mit zufaellig schon geladenen Buechern
+    120,4 Mio. -> [tid], Reihenfolge des Plans. Rein."""
+    aus = []
+    plan = plan or {}
+    zu = {int(_s) for _s in (sperre or ())}
+    made_von = plan.get("build_made") or {}
+    ueber_von = plan.get("surplus") or {}
+    for tid, runs in (plan.get("build_runs") or {}).items():
+        if int(tid) <= 0 or int(tid) in zu:
+            continue
+        kauf = preis_fn(tid)
+        if kauf is None or kauf <= 0:
+            continue
+        bau = bau_fn(tid)
+        if bau is None or bau <= 0:
+            continue
+        if kauf < bau:
+            aus.append(int(tid))
+            continue
+        runs = int(runs or 0)
+        made = float(made_von.get(tid) or 0)
+        ueber = float(ueber_von.get(tid) or 0)
+        if runs < 1 or made <= 0 or ueber <= 0:
+            continue
+        out = made / runs
+        need = int(round(made - ueber))
+        stueck = int(round(need - math.floor(need / out + 1e-9) * out))
+        if stueck >= 1 and stueck * kauf < out * bau:
+            aus.append(int(tid))
+    return aus
+
+
 def ladder_detail_for_buy(buy, orderbooks, price_fn=None, avg_fn=None):
     """Wie ladder_cost_for_buy, aber MIT den Warnungen statt nur der Summe.
 
@@ -6565,12 +7296,21 @@ def market_absorption(history_entries, days=30):
     "days_used"} oder None, wenn keine Historie da ist."""
     if not history_entries:
         return None
-    entries = sorted(history_entries, key=lambda e: e.get("date", ""))
-    recent = entries[-days:] if len(entries) > days else entries
+    # (emm1625) KALENDERTAGE wie im Scan: ein Tag ohne Handel zaehlt als 0 -
+    # sonst verkauft sich ein Item, das zweimal im Monat gehandelt wird,
+    # scheinbar jeden Tag.
+    from .market import fenster_nach_datum as _fnd1625
+    # (emm1671) erst das Fenster, dann sortieren: `sorted` verliert den Tag
+    # des Abrufs (`store.Historie.bis`).
+    recent = sorted(_fnd1625(history_entries, days),
+                    key=lambda e: e.get("date", "")) if any(
+        e.get("date") for e in history_entries) else list(
+            history_entries)[-days:]
     vols = [float(e.get("volume") or 0) for e in recent]
     if not vols:
         return None
-    avg = sum(vols) / len(vols)
+    _dat1625 = any(e.get("date") for e in recent)
+    avg = sum(vols) / (max(len(vols), days) if _dat1625 else len(vols))
     return {"avg_daily": avg, "per_week": avg * 7, "per_month": avg * 30,
            "days_used": len(vols)}
 
@@ -6717,6 +7457,21 @@ def _norm_skill_keys(skills):
         except (TypeError, ValueError):
             continue
     return out
+
+
+def _skill_stufe(skills, sid):
+    """Stufe EINES Skills, dieselbe Antwort wie `_norm_skill_keys(skills)
+    .get(sid, 0)` - ohne dafuer alle Skills des Charakters umzuschreiben
+    (emm1780: 7'500-mal je Aufbau des Run planners, 0,4 s)."""
+    if not skills:
+        return 0
+    als_text = str(sid)
+    if sid in skills and als_text in skills:     # doppelt: wie bisher
+        return _norm_skill_keys(skills).get(sid, 0)
+    try:
+        return int(skills.get(sid, skills.get(als_text)) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def recommended_bp_copies(total_runs, max_runs_per_job, available_slots):
@@ -6912,6 +7667,7 @@ def beste_relic_quellen(recipes, runs_je_bp, price_fn, opts):
         if runs <= 0:
             continue
         bester, bester_preis = None, None
+        bester_ohne = False
         for eintrag in quellen:
             probe = dict(opts)
             karte = dict(opts.get("inv_relic_map") or {})
@@ -6925,10 +7681,15 @@ def beste_relic_quellen(recipes, runs_je_bp, price_fn, opts):
             # GRATIS aus und wuerde jede echte unterbieten - genau die
             # beruhigende Richtung, vor der Arbeitsregel 3 warnt. Solche
             # Quellen kommen nur zum Zug, wenn es keine bepreiste gibt.
-            if (price_fn(eintrag[0]) or 0) <= 0 and bester is not None:
+            _ohne = (price_fn(eintrag[0]) or 0) <= 0
+            if _ohne and bester is not None:
                 continue
-            if bester_preis is None or kosten < bester_preis:
+            # (emm1593) ... und eine bepreiste schlaegt eine unbepreiste auch
+            # dann, wenn die unbepreiste ZUERST in der Liste stand - vorher
+            # blieb sie mit ihren scheinbar kleinen Kosten stehen.
+            if bester_preis is None or bester_ohne or kosten < bester_preis:
                 bester, bester_preis = eintrag[0], kosten
+                bester_ohne = _ohne
         if bester is not None:
             aus[bp_id] = int(bester)
     return aus
@@ -7008,6 +7769,23 @@ def invention_outcome(base_runs, base_prob, decryptor):
 DEFAULT_INVENTION_CONFIDENCE = 0.75    # User will >=75% Trefferchance, nicht nur Ø
 
 
+def inv_sicherheit_aus(*plaene):
+    """Die "Planned certainty" gespeicherter Plaene als 0.5..0.99 (emm1612).
+
+    EINE Stelle fuer Oeffnen, Plan-Karte, Buendel und Merge. Ein Plan ohne das
+    Feld (vor emm1612 gespeichert) gilt als Vorgabe. Mehrere Plaene -> der
+    HOECHSTE Wert (Regel 3: lieber zu viele Datacores als zu wenige). Rein."""
+    werte = []
+    for p in plaene:
+        try:
+            v = float((p or {}).get("inv_sicherheit") or 0)
+        except (TypeError, ValueError, AttributeError):
+            v = 0.0
+        werte.append(max(0.5, min(0.99, v)) if v > 0
+                     else DEFAULT_INVENTION_CONFIDENCE)
+    return max(werte) if werte else DEFAULT_INVENTION_CONFIDENCE
+
+
 def invention_attempt_plan(runs_needed, outcome, datacore_unit_costs, decryptor_cost,
                            job_cost_per_attempt=0.0, confidence=DEFAULT_INVENTION_CONFIDENCE):
     """Wie viele Invention-Versuche nötig sind, um `runs_needed` Runs zu
@@ -7034,6 +7812,18 @@ def invention_attempt_plan(runs_needed, outcome, datacore_unit_costs, decryptor_
             "total_cost": total_cost, "datacore_cost_per_attempt": dc_cost,
             "confidence": confidence, "confident_attempts": confident_attempts,
             "confident_cost": confident_cost}
+
+
+def kopie_limit(recipes, bp_id):
+    """Wie viele Runs darf EINE KOPIE dieser Blaupause hoechstens tragen?
+    (SDE `maxProductionLimit`, emm1500.) -> Zahl oder None = unbekannt
+    (Rezepte von vor diesem Stand, keine Blaupause). Rein."""
+    try:
+        m = int((getattr(recipes, "bp_kopie_limit", None) or {}).get(
+            int(bp_id), 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    return m if m > 0 else None
 
 
 def kopien_aufteilung(attempts, runs_per_success, slots=None, kopien=None,
@@ -7082,6 +7872,9 @@ def kopien_aufteilung(attempts, runs_per_success, slots=None, kopien=None,
         runs_je = min(runs_je, int(max_runs_je_kopie))
         # Deckelt die Blaupause die Runs, braucht es entsprechend MEHR Kopien.
         n = max(n, -(-attempts // runs_je))
+        # (emm1500) ... und die Runs werden GLEICH verteilt: 41 Versuche bei
+        # hoechstens 30 sind 2 x 21, nicht 2 x 30 (19 Runs umsonst kopiert).
+        runs_je = -(-attempts // n)
     gesamt = n * runs_je
     parallel = min(n, frei)
     out = {"kopien": n, "runs_je_kopie": runs_je, "versuche_gesamt": gesamt,
@@ -7354,14 +8147,13 @@ def science_time_factor(char_skills, needed_science_skills):
     Charakters. Jeder von diesem Item benötigte Science-Skill gibt −1 %
     Fertigungszeit pro trainiertem Level. Multiplikativ, wie im Spiel.
     char_skills: {skill_id: level} · needed_science_skills: iterable skill_ids."""
-    s = _norm_skill_keys(char_skills)
     f = 1.0
     for sid in (needed_science_skills or ()):
         try:
             sid = int(sid)
         except (TypeError, ValueError):
             continue
-        lvl = s.get(sid, 0)
+        lvl = _skill_stufe(char_skills, sid)
         if lvl:
             f *= (1.0 - 0.01 * lvl)
     return f
@@ -7379,9 +8171,246 @@ def job_slots(skills):
     return mfg, rea, sci
 
 
+JOB_MAX_SEKUNDEN = 30 * 86400.0      # laenger laeuft im Spiel kein Job
+
+
+# ===========================================================================
+# DIE ECHTEN KOPIEN STATT "ALLE SO KLEIN WIE DIE KLEINSTE" (emm1648).
+# Discord 25.12.2026 (Spaceballs 2), Nutzer: "Ja, umbauen". NACHGESTELLT:
+# Capital Cargo Bay, 154 Runs, 9 Kopien (5 5 10 10 16 20 35 40 40) - der Run
+# planner nahm fuer JEDE Kopie 5 Runs an: 31 Jobs, "split across 31
+# blueprints", und 42 h, die es im Spiel nicht gibt (eine Kopie mit 5 Runs
+# baut nur einmal 5 Runs; die 40er muessen laenger laufen).
+#
+# WIE ES JETZT GEHT: der Job traegt die Runs seiner Kopien (`bpc_runs`).
+# Sind sie verschieden gross, wird jede benutzte Kopie zu EINEM Posten mit
+# ihren eigenen Runs; die Verteilung darunter bleibt Zeile fuer Zeile, wie
+# sie ist. Sind alle Kopien gleich gross (oder unbekannt, oder liegt ein
+# Original dabei), aendert sich NICHTS.
+#
+# DIE MATERIALMENGE BLEIBT: die Mengenregel (`je_job_jobs`) rechnet mit
+# ceil(Runs / kleinste Kopie) Jobs. Hier werden nie mehr - bei weniger Jobs
+# rundet das Spiel seltener auf, das gekaufte Material reicht also.
+# ===========================================================================
+def kopien_gemischt(jobs, per_item_cap=None, per_item_runs_cap=None):
+    """{tid: [Runs je Kopie, groesste zuerst]} fuer die Items, deren eigene
+    Kopien VERSCHIEDEN gross sind - nur sie laufen ueber `_mit_kopien`.
+
+    WAECHTER: gerechnet wird nur mit der Liste, wenn der Runs-Deckel des
+    Laufs genau ihre kleinste Kopie ist. Kommt er woanders her (erfundene
+    Kopien, "Runs/BPC" von Hand, Zusatzkopien), beschreibt die Liste nicht
+    diese Kopien.
+    ANDERE STUECKZAHL als Kopien (`per_item_cap`): darf der Plan nur einen
+    TEIL benutzen (parallele Plaene), gelten die KLEINSTEN - welche der
+    andere Plan nimmt, weiss niemand. Mehr als bekannt (Rechnung "eine
+    Blaupause mehr") -> die weiteren zaehlen so gross wie die kleinste."""
+    aus = {}
+    for j in (jobs or []):
+        try:
+            tid, R = j["tid"], int(j.get("runs") or 0)
+            ks = sorted(int(x) for x in (j.get("bpc_runs") or ()) if int(x) >= 1)
+            m = int((per_item_runs_cap or {}).get(tid) or 0)
+            c = int((per_item_cap or {}).get(tid) or 0) or len(ks)
+        except (TypeError, ValueError, KeyError):
+            continue
+        if R < 1 or len(ks) < 2 or m != ks[0]:
+            continue
+        hoechstens = -(-R // m)              # so viele Jobs kennt das Material
+        ks = (ks[:c] if c <= len(ks)
+              else ks + [m] * min(c - len(ks), hoechstens))
+        if max(ks) == m:
+            continue                         # alle gleich gross: wie bisher
+        aus[tid] = sorted(ks, reverse=True)
+    return aus
+
+
+def kopien_teilen(kopien, runs, laenge=None):
+    """[[Runs je Job], ...] - je Eintrag EINE Kopie (ihre Jobs laufen
+    nacheinander). `laenge` = so viele Runs soll ein Job hoechstens haben;
+    ohne Angabe die kuerzeste, die reicht. Nie mehr Jobs als
+    ceil(runs / kleinste Kopie).
+
+    REICHEN DIE KOPIEN NICHT, laeuft der Rest in Stuecken der kleinsten
+    hinter ihnen weiter: diese Kopien gibt es noch nicht, und niemand weiss,
+    wie gross sie werden. Rein."""
+    R = int(runs or 0)
+    ks = sorted((int(k) for k in (kopien or ()) if int(k) >= 1), reverse=True)
+    if R < 1 or not ks:
+        return []
+    m = ks[-1]
+    ks = ks[:-(-R // m)]
+    if sum(ks) >= R:
+        lo, hi = 1, ks[0]
+        while lo < hi:
+            _mi = (lo + hi) // 2
+            if sum(min(k, _mi) for k in ks) >= R:
+                hi = _mi
+            else:
+                lo = _mi + 1
+        L = max(lo, int(laenge or 0))
+        aus, rest = [], R
+        for k in ks:
+            if rest < 1:
+                break
+            n = min(k, L, rest)
+            aus.append([n])
+            rest -= n
+        return aus
+    aus = [[k] for k in ks]
+    rest = R - sum(ks)
+    while rest > 0:
+        n = min(m, rest)
+        min(aus, key=sum).append(n)
+        rest -= n
+    return aus
+
+
+def _mit_kopien(jobs, chars, kw, mix):
+    """`schedule_build` mit den echten Kopien der Items in `mix`.
+
+    1. Lauf: jedes Item so schnell, wie seine Kopien es hergeben - daraus
+    folgt, wie lange die Stufe OHNEHIN dauert. 2. Lauf: bis zu dieser Zeit
+    (oder der Zielzeit) duerfen die Jobs laenger werden, dann braucht das
+    Item weniger Kopien. Wird die Stufe dadurch laenger, bleibt es fuer sie
+    beim 1. Lauf."""
+    import math
+    fuel = set(kw.get("fuel_ids") or ())
+    te = kw.get("te_factor", 1.0)
+    posten = {j["tid"]: j for j in jobs if j["tid"] in mix}
+
+    def _je_run(j, wahl):
+        """Sekunden je Run beim schnellsten (min) / langsamsten (max) Char."""
+        rea = j["activity"] == REACTION
+        fs = []
+        for c in chars:
+            ok = (c.get("can_react", True) if rea else
+                  c.get("can_end", c.get("can_mfg", True)) if j.get("is_end")
+                  else c.get("can_mfg", True))
+            if ok:
+                fs.append(c.get("react_time" if rea else "mfg_time", 1.0) * (
+                    1.0 if rea else science_time_factor(
+                        c.get("all_skills") or {}, j.get("sci_skills") or ())))
+        return max(1e-9, j["base_time"] * j.get("te_factor", te)
+                   * wahl(fs or [1.0]))
+
+    def _lauf(teile):
+        neu, echt = [], {}
+        k2 = dict(kw)
+        cap = dict(kw.get("per_item_cap") or {})
+        rcap = dict(kw.get("per_item_runs_cap") or {})
+        wer = dict(kw.get("per_item_chars") or {})
+        nr = 0
+        for j in jobs:
+            if j["tid"] not in posten:
+                neu.append(j)
+                continue
+            for bahn in teile[j["tid"]]:
+                nr -= 1
+                pid = nr - 10 ** 9           # eigene Kennung je Kopie
+                neu.append({**j, "tid": pid, "runs": 1, "bpc_runs": None,
+                            "base_time": j["base_time"] * sum(bahn),
+                            "is_fuel": bool(j.get("is_fuel")
+                                            or j["tid"] in fuel)})
+                echt[pid] = (j["tid"], list(bahn))
+                cap[pid] = rcap[pid] = 1
+                if j["tid"] in wer:
+                    wer[pid] = wer[j["tid"]]
+        k2.update(per_item_cap=cap, per_item_runs_cap=rcap,
+                  per_item_chars=(wer or None), kopien_lauf=echt)
+        return schedule_build(neu, chars, **k2)
+
+    def _auf_slots(t, j):
+        """Hoechstens so viele Kopien wie Slots: 20 kleine Jobs auf 8 Slots
+        sind drei Runden, 8 laengere oft schneller."""
+        rea = j["activity"] == REACTION
+        n = sum(max(0, int(c.get("reaction_slots" if rea else "mfg_slots",
+                                 0) or 0)) for c in chars
+                if (c.get("can_react", True) if rea
+                    else c.get("can_mfg", True)))
+        if n < 1 or len(kurz[t]) <= n or sum(mix[t]) < int(j["runs"]):
+            return kurz[t]
+        lo, hi = 1, max(mix[t])
+        while lo < hi:
+            _mi = (lo + hi) // 2
+            if len(kopien_teilen(mix[t], j["runs"], _mi)) <= n:
+                hi = _mi
+            else:
+                lo = _mi + 1
+        return kopien_teilen(mix[t], j["runs"], lo)
+
+    kurz = {t: kopien_teilen(mix[t], j["runs"]) for t, j in posten.items()}
+    erst = _lauf(kurz)
+    stufe = {a["tid"]: a["stage"] for a in erst["assignments"]}
+    breit = {t: _auf_slots(t, j) for t, j in posten.items()}
+    if breit != kurz:
+        # je Stufe gewinnt, was frueher fertig ist
+        zwei = _lauf(breit)
+        besser = {s for s, z in zwei["stage_times"].items()
+                  if z < erst["stage_times"].get(s, z) - 1.0}
+        if besser:
+            kurz = {t: (breit[t] if stufe.get(t) in besser else kurz[t])
+                    for t in kurz}
+            erst = zwei if kurz == breit else _lauf(kurz)
+    res = erst
+    ziel = kw.get("stage_ziel") or {}
+    zeit = {s: max(z, float(ziel.get(s) or 0.0))
+            for s, z in erst["stage_times"].items()}
+    lang, schlecht = dict(kurz), set()
+    for wahl in (min, max):
+        # erst mit dem schnellsten Charakter gerechnet, dann - fuer Stufen,
+        # die dabei laenger wurden - mit dem langsamsten
+        for t, j in posten.items():
+            if t not in stufe or (wahl is max and stufe[t] not in schlecht):
+                continue
+            z = zeit[stufe[t]] / _je_run(j, wahl)
+            lang[t] = kopien_teilen(mix[t], j["runs"],
+                                    10 ** 9 if math.isinf(z)
+                                    else int(z + 1e-9))
+        if lang == kurz:
+            res = erst
+            break
+        res = _lauf(lang)
+        schlecht = {s for s, z in res["stage_times"].items()
+                    if z > zeit[s] + 1.0}
+        if not schlecht:
+            break
+    else:
+        for t in posten:
+            if stufe.get(t) in schlecht:
+                lang[t] = kurz[t]
+        res = _lauf(lang)
+        if any(z > zeit[s] + 1.0 for s, z in res["stage_times"].items()):
+            res = erst
+    # Die Untergrenze des Reglers ist die des SCHNELLEN Laufs, die Obergrenze
+    # reicht bis zur laengsten Kopie.
+    res["stage_min_times"] = dict(erst["stage_min_times"])
+    _by = dict(erst["stage_min_by"])
+    _echt = {t: (j.get("name") or "", int(j["runs"]), len(kurz[t]))
+             for t, j in posten.items()}
+    for s, w in list(_by.items()):
+        if w.get("tid") in _echt:
+            _n, _r, _k = _echt[w["tid"]]
+            _by[s] = dict(w, name=_n, runs=_r, slots=_k)
+    res["stage_min_by"] = _by
+    _mx = dict(erst["stage_max_times"])
+    for t, j in posten.items():
+        if t in stufe:
+            _l = max(sum(b) for b in kopien_teilen(mix[t], j["runs"], 10 ** 9))
+            _mx[stufe[t]] = max(_mx[stufe[t]],
+                                min(_l * _je_run(j, min), JOB_MAX_SEKUNDEN))
+    res["stage_max_times"] = _mx
+    return res
+
+
+# Die Bau-Stufen des Planers in ihrer Reihenfolge.
+BAU_STUFEN = ("fuel", "unrefined", "reaction_1", "reaction_2", "component",
+              "end")
+
+
 def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None,
                    fuel_ids=None, per_item_chars=None,
-                   per_item_cap=None, per_item_runs_cap=None, stage_ziel=None):
+                   per_item_cap=None, per_item_runs_cap=None, stage_ziel=None,
+                   kopien_lauf=None, ganz_stufen=()):
     """Verteilt die Runs eines Bauplans auf Charaktere/Slots, damit alles möglichst
     gleichzeitig fertig wird – mit Aufteilung großer Items über mehrere Slots/Chars.
       jobs:  [{tid, name, runs, activity, base_time, is_end, te_factor?}]  (base_time
@@ -7414,6 +8443,9 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
         auf genau diese Zeit gestreckt werden - das kostet keine Minute und
         spart Slots und Blaupausen. Eine Zielzeit UNTER der so erreichbaren
         Dauer verkürzt nichts (dann fehlt es an Slots, nicht am Willen).
+      ganz_stufen (emm1872): Stufen (`BAU_STUFEN`), in denen gleiche Jobs
+        zuletzt moeglichst zu EINEM Charakter getauscht werden - s.
+        `_beieinander1648`. Leer = wie frueher (eingefrorene Plaene).
     Modell: drei Stufen nacheinander (Reaktionen → Komponenten → Endprodukt). Je Stufe
     ist jeder Slot eines geeigneten Chars ein „Track“. Ein Item wird über bis zu
     min(bp, #Tracks, runs) Tracks aufgeteilt (längster Job zuerst, auf die am wenigsten
@@ -7422,6 +8454,18 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
     from collections import defaultdict
     if end_bp is None:
         end_bp = mfg_bp
+    # VERSCHIEDEN GROSSE KOPIEN (emm1648) - s. `_mit_kopien`. `kopien_lauf`
+    # {Kennung: (tid, [Runs je Job])} setzt nur dieser Weg selbst.
+    if kopien_lauf is None:
+        _mix1648 = kopien_gemischt(jobs, per_item_cap, per_item_runs_cap)
+        if _mix1648:
+            return _mit_kopien(jobs, chars, {
+                "te_factor": te_factor, "mfg_bp": mfg_bp, "react_bp": react_bp,
+                "end_bp": end_bp, "fuel_ids": fuel_ids,
+                "per_item_chars": per_item_chars, "per_item_cap": per_item_cap,
+                "per_item_runs_cap": per_item_runs_cap,
+                "stage_ziel": stage_ziel,
+                "ganz_stufen": ganz_stufen}, _mix1648)
     # per_item_chars (emm1068): optional {tid: {char_id, ...}} - NUR diese
     # Charaktere haben die Pflicht-Skills fuer das Item. Items ohne Eintrag:
     # jeder angekreuzte Charakter. Wirkt als NACHLAUF je Stufe (s. unten) -
@@ -7667,6 +8711,17 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
         total_slots = len(tracks)
         n_items = len([j for j in jobs_sorted if int(j["runs"]) >= 1])
 
+        def _hoechst_slots(tid, R):
+            """(emm1619) Hoechstens so viele Slots darf EIN Item belegen -
+            dieselbe Grenze in ALLEN Verteilwegen: Kopien-Items und
+            Reaktionen alle, Bauteile 2 x der groesste Charakter. Mit dieser
+            Zahl rechnet die Mengenregel (`je_job_regel`); der Weg "mehr
+            Sorten als Slots" kannte sie nicht - gemessen 6 bis 26 Stueck
+            Material zu wenig."""
+            if tid in _unit or is_reaction:
+                return R
+            return max(1, 2 * max((s for _c, _n, s in machines), default=1))
+
         # ----- 1-WELLE-MODUS (Priorität des Nutzers): alle Slots als EIN Pool -----
         # Wenn mind. so viele Slots wie Items da sind, passt (mit Aufteilung großer
         # Items) alles in EINE Welle. Dann verteilen wir die Jobs global über ALLE
@@ -7777,12 +8832,26 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                            * sci_factor.get((_c, j["tid"]), 1.0)
                            for _c, _n, _s in machines), default=1.0)
                 return _tb * _fb
+
+            def _einheiten(tid, U, s):
+                """Laengster Slot in EINHEITEN. (emm1808) Bei ganzen Kopien
+                ist die letzte nur angebrochen: 3 Runs auf einer 10er-Kopie
+                galten als 10 Runs - die Mindestdauer der Stufe war zu lang,
+                und die uebrigen Items wurden auf diese falsche Zeit
+                gestreckt (weniger Slots, Stufe unnoetig laenger)."""
+                n = math.ceil(U / s)
+                _m, _R0 = _unit.get(tid) or (1, 0)
+                if _R0 % _m and (U - 1) % s == 0:
+                    # nur EIN Slot hat n Einheiten, und seine letzte ist
+                    # die angebrochene
+                    return max(n - 1 if s > 1 else 0, n - 1 + (_R0 % _m) / _m)
+                return n
             _dauer_st = 0.0
             _wer_st = None
             for j in jobs_sorted:
                 _s0 = budget.get(j["tid"]) or 0
                 if _s0 >= 1 and work_of.get(j["tid"]):
-                    _d_j = (math.ceil(int(j["runs"]) / _s0)
+                    _d_j = (_einheiten(j["tid"], int(j["runs"]), _s0)
                             * _sek_je_run(j))
                     if _d_j > _dauer_st:
                         # WER BREMST? (Nutzer 24.09.2026: "es ist mir nicht
@@ -8054,7 +9123,8 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
         # Jobs – wir splitten nie auf mehr Slots, als du Blaupausen hast.
         for j in split_jobs:
             R = int(j["runs"]); tbase = j["base_time"] * j.get("te_factor", te_factor)
-            P = max(1, min(_cap_for(j["tid"]), len(tracks), R))
+            P = max(1, min(_cap_for(j["tid"]), len(tracks), R,
+                           _hoechst_slots(j["tid"], R)))
             # Tracks nach Char gruppieren, innerhalb jedes Chars nach Last sortiert.
             by_char = {}
             for i in range(len(tracks)):
@@ -8080,6 +9150,115 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 if not progressed:
                     break
             _place_on_tracks(picks, j["tid"], j["name"], R, tbase)
+
+        # ===== MEHR SORTEN ALS SLOTS (emm1619) =====
+        # Der Weg oben bindet jedes Item an EINEN Charakter und gibt ihm
+        # EINEN Slot, sobald der Charakter so viele Items wie Slots hat - ein
+        # langes Bauteil bleibt dann allein auf seinem Slot, egal wie viele
+        # Blaupausen es gibt. GEMESSEN: 53 Sorten auf 51 Slots 29,6 Tage,
+        # moeglich 8,1 (mit 54 Slots waren es schon immer rund 8). Deshalb
+        # wird eine zweite Verteilung gerechnet: kuerzeste Dauer T, bei der
+        # jedes Item in so WENIGEN Jobs laeuft, wie T erlaubt (nie mehr als
+        # Blaupausen da sind), laengste Jobs zuerst auf den Slot, der sie am
+        # fruehesten fertig hat. Genommen wird sie nur, wenn die Stufe
+        # dadurch wirklich kuerzer wird.
+        def _dicht_packen(T_max):
+            import heapq
+            _pic = per_item_chars or {}
+            _cids = [cid for cid, _nm, _s in machines]
+            _posten = []
+            for j in jobs_sorted:
+                R = int(j["runs"])
+                if R < 1:
+                    continue
+                _tb = j["base_time"] * j.get("te_factor", te_factor)
+                _erl = _pic.get(j["tid"])
+                _cs = [c for c in _cids if _erl is None or c in _erl] or _cids
+                _tv = {c: _tb * factor.get(c, 1.0)
+                       * sci_factor.get((c, j["tid"]), 1.0) for c in _cs}
+                _posten.append((j, R, _tv, max(_tv.values()),
+                                max(1, min(int(_cap_for(j["tid"])), R,
+                                           _hoechst_slots(j["tid"], R),
+                                           sum(cid_slots[c] for c in _cs)))))
+
+            def _versuch(T):
+                _teile = []
+                for j, R, _tv, _lang, _cap in _posten:
+                    _je = int(math.floor(T / _lang + 1e-9)) if _lang > 0 else R
+                    if _je < 1:
+                        return None
+                    _n = max(1, -(-R // _je))
+                    if _n > _cap:
+                        return None
+                    _b, _x = divmod(R, _n)
+                    _teile.append(((_b + (1 if _x else 0)) * _lang, j, _tv,
+                                   [_b + 1] * _x + [_b] * (_n - _x)))
+                _teile.sort(key=lambda z: -z[0])
+                _frei = {c: [(0.0, i) for i in char_tracks[c]] for c in _cids}
+                _leg, _ende = [], 0.0
+                for _d, j, _tv, _runs in _teile:
+                    _weg = []
+                    for _r in _runs:
+                        # je Job ein eigener Slot (eine Blaupause faehrt nur
+                        # einen Job zur Zeit) - belegte kommen danach zurueck
+                        _c = min((c for c in _tv if _frei[c]),
+                                 key=lambda c: _frei[c][0][0] + _r * _tv[c],
+                                 default=None)
+                        if _c is None:
+                            return None
+                        _l, _i = heapq.heappop(_frei[_c])
+                        _l += _r * _tv[_c]
+                        if _l > T * 1.0001:
+                            return None
+                        _ende = max(_ende, _l)
+                        _weg.append((_c, (_l, _i)))
+                        _leg.append((_i, j, _r, _tv[_c]))
+                    for _c, _e in _weg:
+                        heapq.heappush(_frei[_c], _e)
+                return _ende, _leg
+            _lo, _hi, _gut = 0.0, float(T_max), None
+            for _ in range(14):
+                _mitte = (_lo + _hi) / 2
+                _v = _versuch(_mitte)
+                if _v is None:
+                    _lo = _mitte
+                else:
+                    _gut, _hi = _v, _mitte
+            return _gut
+
+        if not _single_wave and tr_chunks:
+            _alt1619 = max(load) if load else 0.0
+            _neu1619 = _dicht_packen(_alt1619 * 0.98) if _alt1619 > 0 else None
+            if _neu1619 is not None:
+                load[:] = [0.0] * len(tracks)
+                for _d1619 in (tr_runs, tr_chunks, tv_by_track, item_dur):
+                    _d1619.clear()
+                for _i, j, _r, _tvx in _neu1619[1]:
+                    _k = (_i, j["tid"], j["name"])
+                    _um = _unit.get(j["tid"])
+                    if _um:
+                        # Einheiten sind ganze Kopien; der Rest kommt unten
+                        _m, _R0 = _um
+                        _ch, _tvr = [_m] * _r, _tvx / _m
+                    else:
+                        _ch, _tvr = [_r], _tvx
+                    tr_chunks.setdefault(_k, []).extend(_ch)
+                    tr_runs[_k] = tr_runs.get(_k, 0.0) + sum(_ch)
+                    tv_by_track[_k] = _tvr
+                    load[_i] += sum(_ch) * _tvr
+                # die letzte Kopie eines Items ist kleiner (Rest-Runs)
+                for _tid, (_m, _R0) in _unit.items():
+                    _rest = _R0 % _m
+                    _ks = [k for k in tr_chunks if k[1] == _tid]
+                    if _rest and _ks:
+                        _k = max(_ks, key=lambda k: (load[k[0]], -k[0]))
+                        tr_chunks[_k][-1] = _rest
+                        tr_runs[_k] -= (_m - _rest)
+                        load[_k[0]] -= (_m - _rest) * tv_by_track[_k]
+                for _k, _r in tr_runs.items():
+                    _kd = (tracks[_k[0]], _k[1], _k[2])
+                    item_dur[_kd] = max(item_dur.get(_kd, 0.0),
+                                        _r * tv_by_track[_k])
 
         # ===== WAVE-2-BUENDELUNG (emm786, Nutzer 31.10.2026: "Wave 2 im
         # runplaner koennte man alles auch auf 1 Charakter nehmen" /
@@ -8710,6 +9889,205 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
         # Stand, der oben gewonnen hat. Laenger wird die Stufe dadurch nie.
         _mehr_slots_zuerst1301()
         stage_times[stage] = max(load) if load else 0.0
+        def _beieinander1648():
+            """EIN ITEM BLEIBT MOEGLICHST BEI EINEM CHARAKTER (Discord
+            25.12.2026, Spaceballs 2: "spread on multiple character"). Jede
+            Kopie wurde einzeln gelegt - ohne diesen Schritt landen die
+            kleinen beim naechsten Charakter. Getauscht wird der Inhalt
+            zweier Slots, nur wenn die Stufe nicht laenger wird, niemand
+            eine Runde mehr startet und der neue Charakter darf."""
+            if len(cid_slots) < 2 or not tr_chunks:
+                return
+            _t0 = (max(load) if load else 0.0) + 1.0
+            _pic = per_item_chars or {}
+            _vor = _stand1107()
+
+            def _it(tid):
+                return (kopien_lauf or {}).get(tid, (tid,))[0]
+
+            inh = {i: [] for i in range(len(tracks))}
+            auf = [set() for _ in tracks]        # Items je Slot
+            je, starts = {}, {c: 0 for c in cid_slots}
+            for k, chl in tr_chunks.items():
+                inh[k[0]].append(k)
+                auf[k[0]].add(_it(k[1]))
+                _d = je.setdefault(_it(k[1]), {})
+                _d[tracks[k[0]]] = _d.get(tracks[k[0]], 0) + len(chl)
+                starts[tracks[k[0]]] += len(chl)
+            ges = {t: sum(d.values()) for t, d in je.items()}
+            _paare = sum(len(d) for d in je.values())
+
+            def _runden(n, c):
+                return -(-n // max(1, len(char_tracks.get(c) or ())))
+
+            def _f(tid, c):
+                return factor.get(c, 1.0) * sci_factor.get((c, tid), 1.0)
+
+            def _sek(ti, c):
+                """Dauer des Slot-Inhalts beim Charakter `c`; None = darf
+                nicht."""
+                z = 0.0
+                for k in inh[ti]:
+                    if k[1] in _pic and _pic[k[1]] is not None \
+                            and c not in _pic[k[1]]:
+                        return None
+                    _alt = _f(k[1], tracks[ti])
+                    z += tr_runs[k] * tv_by_track[k] * (
+                        _f(k[1], c) / _alt if _alt > 0 else 1.0)
+                return z
+
+            def _tausch(q, z):
+                """Gewinn an Zusammenhalt (Summe n^2 je Item), None = nein."""
+                a, b = tracks[q], tracks[z]
+                nq = sum(len(tr_chunks[k]) for k in inh[q])
+                nz = sum(len(tr_chunks[k]) for k in inh[z])
+                if max(_runden(starts[a] - nq + nz, a),
+                       _runden(starts[b] - nz + nq, b)) > max(
+                           _runden(starts[a], a), _runden(starts[b], b)):
+                    return None
+                dl = {}
+                for ti, x in ((q, 1), (z, -1)):
+                    for k in inh[ti]:
+                        t = _it(k[1])
+                        dl[t] = dl.get(t, 0) + x * len(tr_chunks[k])
+                g = 0.0
+                for t, d in dl.items():
+                    na, nb = je[t].get(a, 0), je[t].get(b, 0)
+                    g += ((na - d) ** 2 + (nb + d) ** 2
+                          - na ** 2 - nb ** 2) / ges[t]
+                if g <= 1e-9:
+                    return None
+                sq, sz = _sek(q, b), _sek(z, a)
+                if sq is None or sz is None or max(sq, sz) > _t0:
+                    return None
+                return g
+
+            for _n48 in range(400):
+                best = None
+                for t, d in je.items():
+                    if len(d) < 2:
+                        continue
+                    for ti in range(len(tracks)):
+                        if t not in auf[ti]:
+                            continue
+                        for c in d:
+                            if c == tracks[ti] or d[c] < d[tracks[ti]]:
+                                continue
+                            for z in char_tracks.get(c) or ():
+                                if t in auf[z]:
+                                    continue
+                                g = _tausch(ti, z)
+                                if g is not None and (best is None
+                                                      or g > best[0] + 1e-9):
+                                    best = (g, ti, z)
+                if best is None:
+                    break
+                _g, q, z = best
+                neu = []
+                for von, nach in ((q, z), (z, q)):
+                    a, b = tracks[von], tracks[nach]
+                    for k in inh[von]:
+                        chl, r = tr_chunks.pop(k), tr_runs.pop(k)
+                        tv = tv_by_track.pop(k)
+                        _alt = _f(k[1], a)
+                        if _alt > 0:
+                            tv *= _f(k[1], b) / _alt
+                        neu.append(((nach, k[1], k[2]), chl, r, tv))
+                        d = je[_it(k[1])]
+                        d[a] -= len(chl)
+                        if not d[a]:
+                            d.pop(a)
+                        d[b] = d.get(b, 0) + len(chl)
+                        starts[a] -= len(chl)
+                        starts[b] += len(chl)
+                inh[q], inh[z] = [], []
+                auf[q], auf[z] = auf[z], auf[q]
+                load[q] = load[z] = 0.0
+                for k, chl, r, tv in neu:
+                    tr_chunks[k], tr_runs[k], tv_by_track[k] = chl, r, tv
+                    inh[k[0]].append(k)
+                    load[k[0]] += r * tv
+            if sum(len(d) for d in je.values()) >= _paare:
+                _setzen1107(_vor)            # nichts gewonnen: wie vorher
+                return
+            item_dur.clear()
+            for k, r in tr_runs.items():
+                _kd = (tracks[k[0]], k[1], k[2])
+                item_dur[_kd] = max(item_dur.get(_kd, 0.0), r * tv_by_track[k])
+
+        def _lage1872():
+            """(Runden aller Charaktere, laengster Charakter in Runden
+            gerechnet, Charaktere, Jobs ueber 30 Tage)."""
+            je, ueber = {}, 0
+            for k, chl in tr_chunks.items():
+                _ds = [x * tv_by_track[k] for x in chl]
+                je.setdefault(tracks[k[0]], []).extend(_ds)
+                ueber += sum(1 for x in _ds if x > JOB_MAX_SEKUNDEN)
+            rd, lang = 0, 0.0
+            for c, ds in je.items():
+                n = max(1, len(char_tracks.get(c) or ()))
+                ds.sort(reverse=True)
+                rd += -(-len(ds) // n)
+                lang = max(lang, sum(ds[i] for i in range(0, len(ds), n)))
+            return rd, lang, len(je), ueber
+
+        if stage in (ganz_stufen or ()) and tr_chunks:
+            # (emm1872) GLEICHE JOBS BEIM SELBEN CHARAKTER, in JEDER Stufe.
+            # Nutzer 30.12.2026 (ein Stork-Job lag bei einem zweiten
+            # Charakter, er sah ihn nicht und startete zu viel): "darum will
+            # ich das gleiche Jobs moeglichst auf den selben charakter
+            # gelegt werden" - "bei components endprodukte und reactions
+            # verhaelt es sich auch so ?". Bis hierher lief der Tausch nur
+            # fuer verschieden grosse Kopien; ein Item mit 20 Jobs begann auf
+            # dem letzten freien Slot des vorigen Charakters und lag bei
+            # dreien statt zweien. Getauscht werden ganze Slot-Inhalte: Zahl
+            # und Runs der Jobs bleiben. Wird irgendetwas schlechter (Dauer,
+            # Runden, Charaktere, Jobs ueber 30 Tage), bleibt alles.
+            _v1872, _st1872 = _lage1872(), _stand1107()
+            _beieinander1648()
+            _n1872 = _lage1872()
+            if (_n1872[0] > _v1872[0] or _n1872[1] > _v1872[1] + 1.0
+                    or _n1872[2] > _v1872[2] or _n1872[3] > _v1872[3]):
+                _setzen1107(_st1872)
+            stage_times[stage] = max(load) if load else 0.0
+        elif kopien_lauf:
+            _beieinander1648()
+            stage_times[stage] = max(load) if load else 0.0
+        # (emm1648) DIE POSTEN DER EINZELNEN KOPIEN WIEDER ZUM ITEM MACHEN:
+        # ab hier stehen echte Runs je Job unter der echten type_id.
+        if kopien_lauf:
+            _sek1648 = defaultdict(float)
+            for _k48 in [k for k in tr_chunks if k[1] in kopien_lauf]:
+                _t48, _b48 = kopien_lauf[_k48[1]]
+                _k2 = (_k48[0], _t48, _k48[2])
+                _d48 = tr_runs.pop(_k48) * tv_by_track[_k48]
+                tr_chunks.pop(_k48)
+                item_dur.pop((tracks[_k48[0]], _k48[1], _k48[2]), None)
+                tr_chunks.setdefault(_k2, []).extend(_b48)
+                tr_runs[_k2] += sum(_b48)
+                tv_by_track[_k2] = tv_by_track.pop(_k48) / sum(_b48)
+                _sek1648[_k2] += _d48
+            for _k2, _d48 in _sek1648.items():
+                _kd = (tracks[_k2[0]], _k2[1], _k2[2])
+                item_dur[_kd] = max(item_dur.get(_kd, 0.0), _d48)
+            if stage in stage_min_by and stage_min_by[stage]["tid"] in kopien_lauf:
+                stage_min_by[stage]["tid"] = kopien_lauf[
+                    stage_min_by[stage]["tid"]][0]
+        # LAENGER ALS 30 TAGE LAEUFT IM SPIEL KEIN JOB (emm1619): ein solcher
+        # Job wird in mehrere nacheinander auf demselben Slot geteilt - die
+        # Dauer bleibt, aber die Zeile nennt jetzt Runs, die EVE annimmt.
+        for _k30, _ch30 in tr_chunks.items():
+            _tv30 = tv_by_track.get(_k30, 0.0)
+            if _tv30 <= 0:
+                continue
+            _max30 = max(1, int(JOB_MAX_SEKUNDEN / _tv30 + 1e-9))
+            if any(c > _max30 for c in _ch30):
+                _neu30 = []
+                for c in _ch30:
+                    _n30 = -(-int(c) // _max30)
+                    _b30, _x30 = divmod(int(c), max(1, _n30))
+                    _neu30 += [_b30 + 1] * _x30 + [_b30] * (_n30 - _x30)
+                tr_chunks[_k30] = _neu30
         agg = defaultdict(lambda: [0.0, 0])          # (cid, tid, name) → [runs, #jobs]
         agg_parts = {}                               # (cid, tid, name) → Runs je Job (nur mit Deckel)
         # Einzelne Job-Dauern je Track sammeln (für die Wellen-Berechnung: jeder
@@ -8743,6 +10121,11 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 # Runs je Job, groesste zuerst (10 + 7 statt 9 + 8): so, wie
                 # die Slots sie wirklich fahren - die Anzeige uebernimmt das.
                 _asg["parts"] = sorted(agg_parts.get((cid, tid, nm), []), reverse=True)
+                # (emm1648) gemischte Kopien: der Deckel ist die groesste
+                # Kopie dieser Zeile, nicht die kleinste, die es gibt.
+                if (kopien_lauf and _asg["parts"]
+                        and any(t == tid for t, _b in kopien_lauf.values())):
+                    _asg["max_runs"] = _asg["parts"][0]
                 # Sekunden je Run (laengster Slot) - fuer die Wellen-Zeilen
                 # im Runplaner (Zeit einer Welle = groesste Kopie x tv).
                 _asg["tv"] = max((tv_by_track.get((ti, tid, nm), 0.0)
@@ -8778,6 +10161,12 @@ def schedule_build(jobs, chars, te_factor=1.0, mfg_bp=1, react_bp=1, end_bp=None
                 waves.append(max(batch))    # Runde dauert wie ihr längster Job
         waves_by_char_stage[f"{cid}|{stage}"] = waves
 
+    if kopien_lauf and _skill_ohne:
+        _ein1648 = {}
+        for o in _skill_ohne:
+            _t48 = kopien_lauf.get(o["tid"], (o["tid"],))[0]
+            _ein1648.setdefault((_t48, o["stage"]), dict(o, tid=_t48))
+        _skill_ohne = list(_ein1648.values())
     total = (stage_times["fuel"] + stage_times["unrefined"] + stage_times["reaction_1"]
             + stage_times["reaction_2"]
             + stage_times["component"] + stage_times["end"])

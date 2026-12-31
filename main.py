@@ -64,6 +64,12 @@ if __name__ == "__main__":
         _lz.ui_start("start of Eve MoMa")
     _p = _install_error_log()
     print(f"Fehlerprotokoll: {_p}")
+    # DAS STARTBILD ZUERST (emm1825) - vor allem, was dauert
+    try:
+        from eve_trader.ui import start_bild
+        start_bild.zeigen()
+    except Exception:
+        pass
     from eve_trader.__main__ import main
     if os.environ.get("EMM_LADEZEIT") == "1":
         _lz.ui_zwischenzeit("modules loaded")

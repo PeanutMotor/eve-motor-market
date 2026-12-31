@@ -276,6 +276,18 @@ def kauf_herkunft(txs, orders, abdeckung_ab=None):
             key = (int(o["character_id"]), int(o["type_id"]))
         except (KeyError, TypeError, ValueError):
             continue
+        # (emm1545) EIN SOFORTKAUF IST KEINE EIGENE BUY-ORDER. Er steht in
+        # der Order-Historie mit `duration` 0 (gemessen an seinen Daten:
+        # 1'849 von 1'995 "Kauf-Orders" in zwei Monaten) und zahlt keine
+        # Broker Fee. Vorher galt er als "ueber eigene Buy-Order gekauft":
+        # die Kachel zeigte 6'345 Daytrades und 5'471 Swingtrades, mit nur
+        # echten Orders sind es 1'075 und 10'741. Ohne Angabe (None) bleibt
+        # die Order eine echte - das ist der Stand aelterer Zeilen.
+        try:
+            if o.get("duration") is not None and int(o["duration"]) <= 0:
+                continue
+        except (TypeError, ValueError):
+            pass
         ab = _zeit(o.get("issued"))
         if ab is None:
             continue
@@ -319,6 +331,10 @@ def trades_einteilen(events):
         eigen = float(e.get("kauf_eigen") or 0)
         markt = float(e.get("kauf_markt") or 0)
         unbek = float(e.get("kauf_unbekannt") or 0)
+        # (emm1670) ganz zum eigenen Preis verkauft: der Gewinn zaehlt wie in
+        # Profits, aber ohne Kauf ist es weder Day- noch Swingtrade.
+        if e.get("eigen_qty") and eigen + markt + unbek <= 0:
+            continue
         if eigen > markt and eigen >= unbek:
             day += 1
         elif markt >= eigen and markt >= unbek and markt > 0:
@@ -335,7 +351,8 @@ def trades_einteilen(events):
 
 def trades_auswerten(txs, orders, abdeckung, tax=0.0, broker=0.0, paar=None,
                      fracht_satz=0.0, volumen=None, ohne=(),
-                     hub_fuer_alle=None):
+                     hub_fuer_alle=None, gebuehr_fn=None, aenderungen=None,
+                     eigen_preise=None, bau=None, haendler=(), rollen=None):
     """EIN Weg von den gespeicherten Daten zur Trades-Kachel - dieselbe
     FIFO-Rechnung wie der Profits-Tab (`market.realized_trades`), nur mit
     der Kauf-Herkunft dazu. Rueckgabe wie `trades_einteilen` plus `seit`
@@ -349,10 +366,28 @@ def trades_auswerten(txs, orders, abdeckung, tax=0.0, broker=0.0, paar=None,
     events = market.realized_trades(txs, tax, broker, paar=paar,
                                     fracht_satz=fracht_satz, volumen=volumen,
                                     ohne=ohne, herkunft=herk,
-                                    hub_fuer_alle=hub_fuer_alle)
+                                    hub_fuer_alle=hub_fuer_alle,
+                                    # (emm1544) dieselben Saetze wie Profits
+                                    gebuehr_fn=gebuehr_fn,
+                                    # (emm1670) dieselben Kosten wie Profits
+                                    eigen_preise=eigen_preise, klar=True,
+                                    # (emm1748) nur die Handels-Charaktere
+                                    haendler=haendler, rollen=rollen,
+                                    nur_char=set(haendler) or None,
+                                    bau=bau)
+    # (emm1670) `bau` (Lose MIT Plan-Kennung): gebaute Stueck gehoeren zum
+    # Bau-Gewinn. Ohne sie naehmen sie hier den eigenen Preis oder einen
+    # fremden Kauf - uebrig bleibt der HANDELS-Teil, wie Profits "Trading".
+    # (emm1599) die gezahlten Aenderungsgebuehren - wie der Profits-Tab,
+    # (emm1675) bei teils gebauten Items also nur der Anteil des Handels.
+    _alle, _aend = events, market.aenderung_je_item(aenderungen, events)
+    if bau:
+        events = market.gewinn_auswahl(events, tax + broker, True, ())
+        _aend = market.aenderung_anteil(_aend, _alle, events)
     if not events:
         return None
     out = trades_einteilen(events)
+    out["netto"] -= sum(_aend.values())
     out["seit"] = min(str(e.get("date") or "") for e in events) or None
     return out
 

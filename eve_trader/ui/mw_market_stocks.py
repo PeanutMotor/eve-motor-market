@@ -48,7 +48,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
 from .. import config, doctrinen, esi, hubs, marktdeckung, store
 from ..sprache import t
 from ..workers import Worker
-from . import icons, theme
+from . import icons, theme, zahlenspiel
+from .cockpit import HoloKarte
+from .seiten_aufbau import felder
 from .mw_basis import isk_kurz, kontext_menue, kopier_menue, tab_icon
 
 
@@ -76,6 +78,16 @@ def ms_balken_breite(gesamt, pct):
     if p <= 0 or g <= 0:
         return 0
     return max(min(2, g), int(round(g * p / 100.0)))
+
+
+def nach_wert(zeilen, wert, absteigend):
+    """Zeilen nach `wert(zeile)` sortiert; `None` = steht als Strich in der
+    Zelle und kommt IMMER ans Ende, egal in welche Richtung (emm1778). Bei
+    gleichem Wert bleibt die Reihenfolge, in der sie kommen."""
+    mit = [(wert(z), z) for z in zeilen]
+    da = sorted((x for x in mit if x[0] is not None), key=lambda x: x[0],
+                reverse=bool(absteigend))
+    return [z for _w, z in da] + [z for w, z in mit if w is None]
 
 
 class BestandsBalkenDelegate(QStyledItemDelegate):
@@ -171,35 +183,26 @@ class MarketStocks:
     def _build_market_stocks_tab(self):
         w = QWidget()
         root = QVBoxLayout(w)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(14, 8, 14, 8)
+        root.setSpacing(7)
         st = self._ms_state()
 
-        # --- Handelsplatz-Karte -----------------------------------------
-        hub_inner = QWidget()
-        hv = QVBoxLayout(hub_inner)
-        hv.setContentsMargins(6, 4, 6, 6)
-        hv.setSpacing(4)
+        # --- Laden, Hub und "?" rechts oben wie auf jeder Seite (emm1770)
         self.ms_hub = QComboBox()
         self.ms_hub.setToolTip(t(
             "Where your doctrines are SOLD and stock is measured. Usually "
             "a player structure (e.g. a Keepstar) - NPC hubs work too. "
             "Kept separate from the global trading place on purpose."))
         self.ms_hub.currentIndexChanged.connect(self._ms_hub_gewaehlt)
-        hv.addWidget(self.ms_hub)
-        zeile = QHBoxLayout()
-        zeile.setSpacing(6)
         self.ms_fetch_btn = QPushButton(" " + t("Fetch market"))
         self.ms_fetch_btn.setIcon(icons.icon("refresh"))
-        self.ms_fetch_btn.setCursor(Qt.PointingHandCursor)
         self.ms_fetch_btn.clicked.connect(self._ms_fetch)
-        zeile.addWidget(self.ms_fetch_btn, 0)
+        # (emm1364) "?" - Rundgang durch diese Seite.
+        self.ms_hilfe_btn = self._hilfe_knopf("doctrines")
         # VOR DEM ABRUF SAGT DIESE ZEILE, WAS ZU TUN IST (emm919) - statt
         # "no data yet" auf jeder Karte.
         self.ms_alter_lbl = QLabel(t("no data yet - press „Fetch market“"))
         self.ms_alter_lbl.setStyleSheet(f"color:{theme.MUTED};")
-        zeile.addWidget(self.ms_alter_lbl, 1)
-        hv.addLayout(zeile)
         # DAS ALTER LEBT (emm854): die Zeile "data N min old" stand nur
         # beim Render fest und alterte unsichtbar weiter. Jede Minute
         # nachziehen, ab 60 min orange - alte Deckungszahlen sehen sonst
@@ -208,14 +211,10 @@ class MarketStocks:
         self._ms_alter_timer.setInterval(60_000)
         self._ms_alter_timer.timeout.connect(self._ms_alter_zeigen)
         self._ms_alter_timer.start()
-        hub_card = self._collapsible(t("TRADE HUB"), hub_inner)
-        self._ms_hub_card = hub_card                  # emm1364: Hilfe-Tour
 
         # --- Regeln-Karte ------------------------------------------------
-        regel_inner = QWidget()
-        rv = QVBoxLayout(regel_inner)
-        rv.setContentsMargins(6, 4, 6, 6)
-        rv.setSpacing(4)
+        self._ms_regel_card = HoloKarte(t("RULES"))   # emm1364: Hilfe-Tour
+        rv = self._ms_regel_card.inhalt
         r1 = QHBoxLayout()
         r1.setSpacing(6)
         _l1 = QLabel(t("Buyable up to"))
@@ -223,7 +222,7 @@ class MarketStocks:
         self.ms_aufschlag = QSpinBox()
         self.ms_aufschlag.setRange(0, 500)
         self.ms_aufschlag.setSuffix(" %")
-        self.ms_aufschlag.setValue(int(st.get("aufschlag_pct") or 30))
+        self.ms_aufschlag.setValue(int(self._ms_aufschlag(st)))
         self.ms_aufschlag.setToolTip(t(
             "Sell orders count as buyable only up to Jita price plus this "
             "margin. Without a cap a single order at 50x price would make "
@@ -254,26 +253,19 @@ class MarketStocks:
         r2.addWidget(_l4, 0)
         r2.addStretch(1)
         rv.addLayout(r2)
-        regel_card = self._collapsible(t("RULES"), regel_inner)
-        self._ms_regel_card = regel_card              # emm1364: Hilfe-Tour
-
-        # FLACHE KOPFZEILE wie die Trading-Tabs nach der Kur (emm813/815):
-        # Karten nebeneinander, oben buendig, die Listen kriegen den Platz.
-        kopf = QHBoxLayout()
-        kopf.setSpacing(8)
-        kopf.addWidget(hub_card, 2, Qt.AlignTop)
-        kopf.addWidget(regel_card, 2, Qt.AlignTop)
-        # (emm1364) "?" - Rundgang durch diese Seite.
-        self.ms_hilfe_btn = self._hilfe_knopf("doctrines")
-        kopf.addWidget(self.ms_hilfe_btn, 0, Qt.AlignTop)
-        root.addLayout(kopf)
-
         # Kurze Statuszeile, volle Diagnose im Tooltip (Muster emm812).
         self.ms_status = QLabel("")
         self.ms_status.setStyleSheet(f"color:{theme.MUTED};")
-        root.addWidget(self.ms_status)
-
         # --- Doctrine-Karten links, Doctrine-Uebersicht rechts ----------
+        # ZWEI HAELFTEN - UND DAS BLEIBT SO (emm1518, 21.12.2026). Am selben
+        # Tag hatte emm1504 daraus EINE aufklappbare Liste gemacht (Vorbild:
+        # das Allianz-Werkzeug). Nach dem Ausprobieren, Nutzer woertlich:
+        # "Doctrines: vorher hat es mir tatsaechlich besser gefallen Rechts
+        # die Doctrinen und links die dazu gehoerigen Schiffe" - und auf
+        # meine Empfehlung (zurueckbauen): "alles genau so machen". Rechts
+        # bleibt die Uebersicht IMMER sichtbar, waehrend links in einer
+        # Doctrine gearbeitet wird; in der einen Liste rutschte sie weg.
+        # NICHT WIEDER VORSCHLAGEN: eine Liste, Suchfeld, "Missing stock only".
         # DIE GESAMT-ITEMLISTE IST WEG (emm853, Nutzer 06.11.2026: "unten
         # was ist das fuer eine zusaetzliche Item Liste? ich brauche nur
         # das oben 1doctrine Retribution und darunter alles was darin an
@@ -306,7 +298,22 @@ class MarketStocks:
         rechts = QWidget()
         rv2 = QVBoxLayout(rechts)
         rv2.setContentsMargins(0, 0, 0, 0)
-        rv2.setSpacing(4)
+        rv2.setSpacing(7)
+        _oben1770 = QHBoxLayout()
+        _oben1770.setContentsMargins(0, 0, 0, 0)
+        _oben1770.addStretch(1)
+        _oben1770.addWidget(self.ms_hilfe_btn)
+        # hier gibt es keinen Klapp-Knopf - das "?" bleibt trotzdem genau
+        # dort, wo es auf den anderen Seiten steht
+        _oben1770.addSpacing(34 + 8)
+        rv2.addLayout(_oben1770)
+        for _lb1770 in (self.ms_status, self.ms_alter_lbl):
+            _lb1770.setWordWrap(True)
+        _k1770 = self._lade_karte(None, t("DOCTRINES"), self.ms_fetch_btn,
+                                  self.ms_status, self.ms_alter_lbl,
+                                  symbol="refresh")
+        felder(_k1770.inhalt, (t("Trade hub"), self.ms_hub))
+        rv2.addWidget(_k1770)
         # KEINE UEBERSCHRIFT MEHR (emm939, Nutzer-Screenshot 14.11.2026:
         # "Karten sind nicht auf selber Hoehe"): das Label schob die rechte
         # Seite um eine Zeile nach unten; der Knopf und der Tabellenkopf
@@ -332,6 +339,13 @@ class MarketStocks:
             lambda _c=False: self._ms_doctrine_neu())
         rv2.addWidget(self.ms_neu_btn)
         self.ms_docs = QTableWidget(0, 5)
+        # QT SORTIERT DIESE LISTE NICHT SELBST (emm1508, bleibt nach dem
+        # Rueckbau emm1518): `_sortierung_wiederherstellen` sortierte sie beim
+        # Start ueber Qt, die eigene Sortierung (`_ms_docs_sortieren`) kannte
+        # das nicht, und beim ersten Neuzeichnen war die Reihenfolge wieder
+        # eine andere. Die Liste merkt ihre Sortierung selbst
+        # (`_ms_sort_laden`, Zustand "sort").
+        self.ms_docs.setProperty("emm_keine_sortierung", True)
         self.ms_docs.setHorizontalHeaderLabels([
             t("Doctrine"), t("stock %"), t("build cost (1 set)"),
             t("profit (1 set)"), t("note")])
@@ -386,6 +400,7 @@ class MarketStocks:
             "fees and the build cost. Items without a price there use "
             "the Jita sell price instead - the note column says so."))
         rv2.addWidget(self.ms_docs, 1)
+        rv2.addWidget(self._ms_regel_card)
         # UNTER DER UEBERSICHT STEHT NICHTS MEHR (emm1009, Nutzer 23.11.2026:
         # "die knoepfe industry jobs, my buildplans und stock locations
         # structures sind nicht noetig, bitte komplett entfernen. Selected
@@ -441,7 +456,7 @@ class MarketStocks:
         # Positions-Tabellen aller Karten und die Doctrine-Uebersicht,
         # Blink-Timer des Fetch-Knopfs, Rezept-Nachlade-Cache.
         self._ms_pos_sort = None
-        self._ms_docs_sort = None
+        self._ms_docs_sort = self._ms_sort_laden()
         self._ms_blink_timer = None
         self._ms_rec854 = None
         self._ms_reload_hubs()
@@ -462,7 +477,7 @@ class MarketStocks:
             self.ms_hub.addItem(label, {"region_id": rid, "station_id": sid,
                                         "name": label})
         try:
-            structs = [f for f in store.list_favorites()
+            structs = [f for f in store.hub_favorites()      # emm1498
                        if f.get("kind") == "structure"]
         except Exception:
             structs = []
@@ -505,7 +520,7 @@ class MarketStocks:
     def _ms_regel_gesetzt(self):
         st = self._ms_state()
         neu = (int(self.ms_aufschlag.value()), int(self.ms_ziel.value()))
-        alt = (int(st.get("aufschlag_pct") or 30),
+        alt = (int(self._ms_aufschlag(st)),
                int(st.get("ziel_standard") or 250))
         if neu == alt:
             return
@@ -583,6 +598,8 @@ class MarketStocks:
         v.addWidget(kn)
         if vorhanden:
             name_feld.setText(vorhanden.get("name") or "")
+            # (emm1769) ohne den Fit liess sich nicht einmal der Name aendern
+            text_feld.setPlainText(doctrinen.fit_text(vorhanden))
             ziel_feld.setValue(int(vorhanden.get("ziel")
                                    or st.get("ziel_standard") or 250))
 
@@ -628,6 +645,8 @@ class MarketStocks:
         # die Migration alter Staende).
         doc["ordner"] = (ordner_feld.currentText().strip()
                          or doc["name"] or "?")
+        if vorhanden and not txt.strip():
+            doc["fits"] = vorhanden.get("fits") or []     # alte Fassung
         if not doc["fits"]:
             self._flash_tip(t("No fit header found - the first line "
                               "must look like [Rifter, My Fit]."))
@@ -651,6 +670,14 @@ class MarketStocks:
         self._ms_est.pop(int(doc["id"] or 0), None)
         self._ms_speichern()
         self._ms_render()
+        # (emm1769) NEUE ITEMS KENNT DER LETZTE ABRUF NICHT: ohne Jita-Preis
+        # griff die Grenze nicht, und Mondpreise galten als kaufbar.
+        _m1769 = getattr(self, "_ms_markt", None) or {}
+        if _m1769.get("ts") and (set(doctrinen.alle_items([doc]))
+                                 - set(_m1769.get("jita") or {})) \
+                and self.ms_fetch_btn.isEnabled() \
+                and isinstance(self.ms_hub.currentData(), dict):
+            self._ms_fetch()
 
     def _ms_doctrine_loeschen(self, doc_id):
         st = self._ms_state()
@@ -796,6 +823,10 @@ class MarketStocks:
         # oben, kein Jita-Rueckfall (Nutzer-Entscheid 14.11.2026). Quelle
         # und Name im GUI-Thread lesen, gerechnet wird im Hintergrund.
         _bq930 = self._ms_bau_quelle()
+        # (emm1596) an DIESEM Ort wird verkauft - seine Broker Fee zaehlt.
+        _q1596 = (store.struct_source(int(hub["structure_id"]))
+                  if hub.get("structure_id") else store.hub_source(int(
+                      hubs.hub_id_fuer(region, hub.get("station_id")))))
         _bn930 = self.g_hub.currentText() if hasattr(self, "g_hub") else ""
 
         def job(progress=None, should_cancel=None):
@@ -816,6 +847,7 @@ class MarketStocks:
             # Regions-Historie je Item, acht gleichzeitig (ESI-schonend,
             # dieselbe Groessenordnung wie der Struktur-Abruf selbst).
             from .mw_helpers import tagesvolumen as _tv
+            from ..scanner import history_cached as _hc1672
 
             def _eins(tid):
                 if should_cancel and should_cancel():
@@ -829,9 +861,15 @@ class MarketStocks:
                     _j = None
                 _v = None
                 try:
-                    _v = _tv(esi.fetch_market_history(tid, region))
-                except Exception:
-                    _v = None
+                    # (emm1672) ueber `history_cached`: der blosse ESI-Abruf
+                    # speicherte nichts - "Trades/day" und "Units/day" unten
+                    # lasen dann aeltere Daten oder blieben ein Strich.
+                    _v = _tv(_hc1672(tid, region))
+                except Exception:            # Rate-Limit: was gespeichert ist
+                    try:
+                        _v = _tv(store.get_history(tid, region))
+                    except Exception:
+                        _v = None
                 return tid, _j, _v
             with cf.ThreadPoolExecutor(max_workers=8) as ex:
                 for i, (tid, _j, _v) in enumerate(
@@ -843,7 +881,7 @@ class MarketStocks:
                     if progress:
                         progress(i + 1, len(tids))
             # HANDEL + BAUKOSTEN JE ITEM (emm930): die Historie hat der
-            # Abruf eben selbst geschrieben (fetch_market_history).
+            # Abruf eben selbst geschrieben (`history_cached`, emm1672).
             try:
                 handel = store.item_handel(region, tids, self.MSTATS_TAGE)
             except Exception:
@@ -855,7 +893,7 @@ class MarketStocks:
             return {"buch": buch, "jita": jita, "vol": vol,
                     "ts": time.time(), "hub_name": hub.get("name") or "",
                     "handel": handel, "baukosten": baukosten,
-                    "bau_hub": _bn930}
+                    "bau_hub": _bn930, "quelle": _q1596}
 
         self.ms_fetch_btn.setEnabled(False)
         self.ms_alter_lbl.setText(t("fetching…"))
@@ -895,7 +933,7 @@ class MarketStocks:
         markt = getattr(self, "_ms_markt", None) or {}
         buch = markt.get("buch") or {}
         jita = markt.get("jita") or {}
-        auf = float(st.get("aufschlag_pct") or 30)
+        auf = self._ms_aufschlag(st)
         # Alte Karten weg
         while self.ms_doc_box.count():
             it = self.ms_doc_box.takeAt(0)
@@ -938,9 +976,19 @@ class MarketStocks:
         # _table_icon merkt Fehlendes nur vor; wer hier nicht holt,
         # zeigt fuer immer leere Zellen.
         try:
-            self._icon_prefetch_pending(self._ms_render)
+            self._icon_prefetch_pending(self._ms_bilder_nach)
         except Exception:
             pass
+
+    def _ms_bilder_nach(self):
+        """Die Bilder sind da: neu zeichnen - oder, solange niemand auf die
+        Seite schaut, erst beim Oeffnen (emm1830: 0,4 s mitten im Start)."""
+        _seite = self.tabs.currentWidget()
+        if (_seite is not None and hasattr(self, "ms_docs")
+                and not _seite.isAncestorOf(self.ms_docs)):
+            self._ms_bilder_offen = True
+            return
+        self._ms_render()
 
     def _ms_ordner_deckung(self, docs, markt, auf):
         """Deckung einer Doctrine = ihr SCHWAECHSTES Schiff (emm933 -
@@ -954,7 +1002,7 @@ class MarketStocks:
 
     def _ms_verlauf_merken(self, st, markt):
         """Je Doctrine einen Messpunkt in den Verlauf (emm933)."""
-        auf = float(st.get("aufschlag_pct") or 30)
+        auf = self._ms_aufschlag(st)
         _hub = str((markt or {}).get("hub_name") or "")
         _ts = float((markt or {}).get("ts") or time.time())
         eintraege = []
@@ -1009,8 +1057,7 @@ class MarketStocks:
         if not markt:
             return []
         fehlt = {}
-        for doc in st["doctrinen"]:
-            _erg, paare = self._ms_fehl_paare(doc, st, markt)
+        for _doc, _erg, paare in self._ms_fehl_alle(st["doctrinen"], st, markt):
             for tid, q in paare:
                 if q > 0:
                     fehlt[int(tid)] = fehlt.get(int(tid), 0) + int(q)
@@ -1096,16 +1143,12 @@ class MarketStocks:
         Summen (ships/gap ueber alle Schiffe) und "Add ship"; darunter
         je Schiff der bisherige Abschnitt mit EIGENEM Ziel, eigener
         Deckung und eigenem gap (DPS 250, Logi 20 ...)."""
-        card = QFrame()
-        card.setObjectName("Card")
-        v = QVBoxLayout(card)
-        v.setContentsMargins(10, 8, 10, 8)
-        v.setSpacing(6)
-        kopf = QHBoxLayout()
-        kopf.setSpacing(8)
+        from .plan_karte import ZeilenKarte, knopf_haut, titel_stil
+        card = ZeilenKarte(theme.AMBER)                      # emm1759
+        card.rand(8)
+        v, kopf = card.inhalt, card.kopfzeile
         titel = QLabel(str(ordner))
-        titel.setStyleSheet(f"color:{theme.AMBER}; font-weight:800; "
-                            f"font-size:15px;")
+        titel_stil(titel, QColor(theme.AMBER))
         kopf.addWidget(titel, 1)
         summe = QLabel("")
         summe.setStyleSheet(f"color:{theme.MUTED};")
@@ -1116,6 +1159,8 @@ class MarketStocks:
         deck = QProgressBar()
         deck.setRange(0, 100)
         deck.setFixedWidth(200)
+        # (emm1894) ohne Angabe steht der Text oben links im Balken
+        deck.setAlignment(Qt.AlignCenter)
         deck.hide()
         kopf.addWidget(deck, 0)
         # DECKUNGS-VERLAUF (emm933) - neben den Summen, am aktuellen Hub.
@@ -1141,7 +1186,7 @@ class MarketStocks:
         _ren936.setIcon(icons.icon("wrench"))
         _ren936.setToolTip(t("Rename doctrine…"))
         _ren936.setCursor(Qt.PointingHandCursor)
-        _ren936.setFixedSize(28, 28)
+        _ren936.setFixedSize(26, 24)
         _ren936.clicked.connect(
             lambda _c=False, o=str(ordner):
             self._ms_ordner_umbenennen_dialog(o))
@@ -1150,12 +1195,11 @@ class MarketStocks:
         _del936.setIcon(icons.icon("trash"))
         _del936.setToolTip(t("Delete doctrine"))
         _del936.setCursor(Qt.PointingHandCursor)
-        _del936.setFixedSize(28, 28)
+        _del936.setFixedSize(26, 24)
         _del936.clicked.connect(
             lambda _c=False, o=str(ordner): self._ms_ordner_loeschen(o))
         kopf.addWidget(_del936, 0)
         card._ren_kn, card._del_kn = _ren936, _del936   # b-Suite
-        v.addLayout(kopf)
         # KNOEPFE FUER DIE GANZE DOCTRINE (emm965, Nutzer 21.11.2026: "was
         # mir fehlt sind diese knoepfe Doctrine uebergreifend fuer ALLE
         # schiffe in der Doctrine ... somit kann ich alles was fehlt oder
@@ -1187,7 +1231,8 @@ class MarketStocks:
                 "several ships is added up. Paste straight into EVE's "
                 "multibuy."))
             _ab965.clicked.connect(
-                lambda _c=False, _d=list(docs): self._ms_multibuy(_d))
+                lambda _c=False, _d=list(docs):
+                self._ms_multibuy(_d) and zahlenspiel.kopiert(_ab965))
             _aw966 = QPushButton(" " + t("Missing \u2192 shopping list (all ships)"))
             _aw966.setIcon(icons.icon("cart"))
             _aw966.setCursor(Qt.PointingHandCursor)
@@ -1212,17 +1257,57 @@ class MarketStocks:
             _abb968.setCursor(Qt.PointingHandCursor)
             _abb968.clicked.connect(
                 lambda _c=False, _d=list(docs): self._ms_auswahl_docs("bau", _d))
-            card._alle_auswahl_kn = (_aj968, _abb968)     # b-Suite
+            _ag1779 = QPushButton(" " + t("Tick only what earns money (all ships)"))
+            _ag1779.setIcon(icons.icon("coins"))
+            _ag1779.setCursor(Qt.PointingHandCursor)
+            _ag1779.setToolTip(t(
+                "For filling up the hub: ticks only what you can buy at Jita, haul "
+                "here and sell with a profit after freight, sales tax and broker "
+                "fee, and what sells at least one unit a day here. Selling price: the "
+                "cheapest offer here, never above your \u201eBuyable up to\u201c "
+                "limit. For complete ships (contracts) use \u201eBuild complete "
+                "ships\u201c, it ignores the ticks."))
+            _ag1779.clicked.connect(
+                lambda _c=False, _d=list(docs): self._ms_auswahl_docs("geld", _d))
+            _aa1779 = QPushButton(" " + t("Tick all (all ships)"))
+            _aa1779.setIcon(icons.icon("check"))
+            _aa1779.setCursor(Qt.PointingHandCursor)
+            _aa1779.clicked.connect(
+                lambda _c=False, _d=list(docs): self._ms_alles_anhaken(_d))
+            card._alle_an_kn = _aa1779                    # b-Suite
+            card._alle_auswahl_kn = (_aj968, _abb968, _ag1779)   # b-Suite
             # ZWEI AUFKLAPP-KNOEPFE STATT FUENF (emm1008, Nutzer 23.11.2026:
             # "die ganzen knoepfe in Doctrine tab sind mir zu unsortiert zu
             # unuebersichtlich zu viel"). Die fuenf Knoepfe leben weiter
             # (Handler, Tooltips, b-Suite) - nur unsichtbar hinter dem Menue.
             card._alle_menue_kn = (
-                self._ms_menue_knopf(t("Select"), "check", [_aj968, _abb968]),
+                self._ms_menue_knopf(t("Select"), "check",
+                                     [_aa1779, _ag1779, _aj968, _abb968]),
                 self._ms_menue_knopf(t("Buildplan/Shopping"), "cart",
                                      [_am965, _ab965, _aw966]))
             for _mk1008 in card._alle_menue_kn:
                 _alle965.addWidget(_mk1008, 0)
+            # GANZE SCHIFFE BAUEN (emm1548, Nutzer 23.12.2026: "in Doctrines
+            # gibts aktuell keine Moeglichkeit einfach nur die gewaehlten
+            # Schiffe mit Fitting zu bauen ... Ich moechte dafuer einen
+            # Knopf an sinnvollen Ort -> Build complete Ships"). SICHTBAR
+            # neben den zwei Menues, nicht darin versteckt.
+            _bc1548 = QPushButton(" " + t("Build complete ships"))
+            _bc1548.setIcon(icons.icon("hammer"))
+            _bc1548.setCursor(Qt.PointingHandCursor)
+            _bc1548.setToolTip(t(
+                "For finished ships, for example to sell them as contracts: "
+                "choose the ships and open ONE build plan for them \u2013 each "
+                "ship with its whole fit (hull, modules, ammunition, cargo) "
+                "times the number of ships. Ticks and the market stock are "
+                "ignored here. What is cheaper to buy, the build plan buys."))
+            _bc1548.clicked.connect(
+                lambda _c=False, _o=str(ordner), _d=list(docs):
+                self._ms_schiffe_bauen(_o, _d))
+            _alle965.addWidget(_bc1548, 0)
+            card._alle_bauen_kn = _bc1548                 # b-Suite
+            for _k in (*card._alle_menue_kn, _bc1548):
+                knopf_haut(_k, "AMBER" if _k is _bc1548 else "CYAN")
             _alle965.addStretch(1)
             v.addLayout(_alle965)
             card._alle_multi_kn, card._alle_buy_kn = _am965, _ab965   # b-Suite
@@ -1299,15 +1384,16 @@ class MarketStocks:
         st = self._ms_state()
         erg = marktdeckung.doctrine_deckung(doc, buch, jita, auf) \
             if mit_markt else None
-        card = QFrame()
+        from .plan_karte import PlanKarte, UmbruchZeile, knopf_haut
+        card = PlanKarte(kopf=38)
+        card.rand(8)
         card.setObjectName("MsDocCard")
-        card.setStyleSheet(
-            f"QFrame#MsDocCard{{border:1px solid {theme.BORDER}; "
-            f"border-radius:{theme.RAD_GROSS}; background:{theme.schleier(0.03)};}}")
-        v = QVBoxLayout(card)
-        v.setContentsMargins(8, 6, 8, 6)
-        v.setSpacing(4)
+        v = card.inhalt
+        v.setSpacing(8)
         kopf = QHBoxLayout()
+        # (emm1894) ohne eigene Raender rutschte die Titelzeile auf die
+        # Kopflinie der Karte (`kopf=38`) - der Strich lief durch den Namen.
+        kopf.setContentsMargins(0, 0, 0, 0)
         kopf.setSpacing(8)
         pfeil = QPushButton(doc.get("name") or "?")
         pfeil.setCheckable(True)
@@ -1333,6 +1419,7 @@ class MarketStocks:
         balken = QProgressBar()
         balken.setRange(0, 100)
         balken.setFixedWidth(260)
+        balken.setAlignment(Qt.AlignCenter)              # emm1894
         if erg is not None:
             balken.setValue(int(round(erg["pct"])))
             _f = self._ms_balken_farbe(erg["pct"])
@@ -1442,8 +1529,6 @@ class MarketStocks:
             wl.setStyleSheet(f"color:{theme.AMBER};")
             wl.setWordWrap(True)
             kv.addWidget(wl)
-        kn_zeile = QHBoxLayout()
-        kn_zeile.setSpacing(6)
         # ALLE ANHAKEN (emm862, Nutzer: "Ebenso gibts keine button
         # 'tick all'"): das Gegenstueck zu "Untick fully covered" -
         # vorher kam man nur Zeile fuer Zeile zurueck.
@@ -1484,7 +1569,8 @@ class MarketStocks:
             "Copies every ticked position that is missing as "
             "Name<TAB>quantity - paste straight into EVE's multibuy."))
         buy_kn.clicked.connect(
-            lambda _c=False, d=doc: self._ms_multibuy([d]))
+            lambda _c=False, d=doc:
+            self._ms_multibuy([d]) and zahlenspiel.kopiert(buy_kn))
         self._ms_buy_knopf_letzter = buy_kn       # b-Suite
         # DAS GANZE SCHIFF INS SPIEL (emm946, Nutzer 15.11.2026: "keinen
         # button um das ganze schiff ingame zu oeffnen im fitting Fenster,
@@ -1506,7 +1592,6 @@ class MarketStocks:
                 "edit dialog and paste the fit once more."))
         fit_kn.clicked.connect(
             lambda _c=False, d=doc: self._ms_fit_kopieren(d))
-        kn_zeile.addWidget(fit_kn, 0)
         self._ms_fit_knopf_letzter = fit_kn       # b-Suite
         # FACTION: KAUFEN ODER BAUEN - HIER, NICHT IM EINFUEGE-DIALOG
         # (emm947). Vorher stand hier nur ein grauer Satz, der Schalter
@@ -1521,10 +1606,7 @@ class MarketStocks:
             "the buy side."))
         fac_cb.toggled.connect(
             lambda an, d=doc: self._ms_faction_setzen(d, an))
-        kn_zeile.addWidget(fac_cb, 0)
         self._ms_fac_haken_letzter = fac_cb       # b-Suite
-        kn_zeile.addStretch(1)
-        kv.addLayout(kn_zeile)
         # ZWEITE ZEILE (emm966, Nutzer 21.11.2026): zwei Auswahl-Helfer und
         # der Weg in den Einkaufswagen. Eigene Zeile - die erste ist voll.
         nur_jita = QPushButton(" " + t("Tick only what is cheaper at Jita"))
@@ -1533,8 +1615,9 @@ class MarketStocks:
         nur_jita.setToolTip(t(
             "Ticks only the positions that are cheaper to buy at Jita than "
             "at this trade hub (the column \u201echeaper at\u201c, freight "
-            "included when you set a rate) and unticks the rest. What stays "
-            "ticked is what you haul in for a profit."))
+            "included when you set a rate) and unticks the rest. Sales tax "
+            "and broker fee are not in this comparison \u2013 for a profit use "
+            "\u201eTick only what earns money\u201c."))
         nur_bau = QPushButton(" " + t("Tick only what is worth building"))
         nur_bau.setIcon(icons.icon("hammer"))      # b55: Symbolpflicht
         nur_bau.setCursor(Qt.PointingHandCursor)
@@ -1552,16 +1635,36 @@ class MarketStocks:
         wagen_kn.clicked.connect(
             lambda _c=False, d=doc: self._ms_in_den_wagen([d]))
         self._ms_auswahl_knoepfe_letzte = (nur_jita, nur_bau, wagen_kn)   # b-Suite
+        # NUR WAS GELD BRINGT (emm1779, Nutzer 28.12.2026: "wie wuerdest du
+        # dann sinnvoll fehlende Doctrinenteile" auf einen Hub bringen; "das
+        # Doctrine Fenster soll auch dazu da sein die Doctrine komplett zu
+        # bauen damit man fertige Doctrine Contracts erstellen kann.. also es
+        # muss wie beides koennen"). Fuer ganze Schiffe gibt es "Build
+        # complete ships" - das zaehlt keine Haken.
+        nur_geld = QPushButton(" " + t("Tick only what earns money"))
+        nur_geld.setIcon(icons.icon("coins"))
+        nur_geld.setCursor(Qt.PointingHandCursor)
+        nur_geld.setToolTip(t(
+            "For filling up the hub: ticks only what you can buy at Jita, haul "
+            "here and sell with a profit after freight, sales tax and broker "
+            "fee, and what sells at least one unit a day here. Selling price: the "
+            "cheapest offer here, never above your \u201eBuyable up to\u201c "
+            "limit. For complete ships (contracts) use \u201eBuild complete "
+            "ships\u201c, it ignores the ticks."))
+        self._ms_geld_kn = nur_geld                                 # b-Suite
         # ZWEI AUFKLAPP-KNOEPFE STATT SIEBEN (emm1008): "Select" (was ist
         # angehakt) und "Missing" (wohin mit dem Fehlenden). Daneben bleiben
         # nur "Copy fit" und der Faction-Haken; die zweite Knopfzeile ist weg.
         _sel1008 = self._ms_menue_knopf(
-            t("Select"), "check", [alle_an, voll_weg, nur_jita, nur_bau])
+            t("Select"), "check",
+            [alle_an, voll_weg, nur_geld, nur_jita, nur_bau])
         _mis1008 = self._ms_menue_knopf(
             t("Buildplan/Shopping"), "cart", [multi_kn, buy_kn, wagen_kn])
-        kn_zeile.insertWidget(0, _sel1008, 0)
-        kn_zeile.insertWidget(1, _mis1008, 0)
         self._ms_menue_knoepfe_letzte = (_sel1008, _mis1008)            # b-Suite
+        for _k in (_sel1008, _mis1008, fit_kn):
+            knopf_haut(_k, "CYAN")
+        card._kn_zeile = UmbruchZeile([_sel1008, _mis1008, fit_kn], fac_cb)
+        kv.addWidget(card._kn_zeile)
 
         # SECHS SPALTEN STATT ZWOELF (emm874, Nutzer 08.11.2026 zum
         # Screenshot: "meiner meinung nach viel zu viel Zahlen"). Er hat
@@ -1645,11 +1748,12 @@ class MarketStocks:
         _sort = getattr(self, "_ms_pos_sort", None)
         if _sort is not None:
             _nm_sort = namen
-            positionen = sorted(
-                positionen,
-                key=lambda p: self._ms_pos_wert(
+            positionen = nach_wert(
+                sorted(positionen, key=lambda p: (
+                    _nm_sort.get(int(p["tid"])) or f"#{p['tid']}").lower()),
+                lambda p: self._ms_pos_wert(
                     p, _sort[0], _nm_sort, abgew, vol, jita, _m3map),
-                reverse=bool(_sort[1]))
+                _sort[1])
             _hh.setSortIndicatorShown(True)
             _hh.setSortIndicator(_sort[0], Qt.DescendingOrder
                                  if _sort[1] else Qt.AscendingOrder)
@@ -1897,14 +2001,10 @@ class MarketStocks:
             self._ms_render()
         voll_weg.clicked.connect(_voll_weg)
 
-        def _alle_an():
-            # emm862: Abwahl-Liste der Karte leeren = alles angehakt.
-            # Braucht keinen Marktabruf - Haken gibt es auch davor.
-            st2 = self._ms_state()
-            (st2.get("abgewaehlt") or {}).pop(str(doc.get("id")), None)
-            self._ms_speichern()
-            self._ms_render()
-        alle_an.clicked.connect(_alle_an)
+        alle_an.clicked.connect(
+            lambda _c=False, d=doc: self._ms_alles_anhaken([d]))
+        nur_geld.clicked.connect(
+            lambda _c=False, d=doc: self._ms_auswahl_docs("geld", [d]))
 
         # EIN Weg fuer das einzelne Schiff und die ganze Doctrine (emm968,
         # Regel 9): `_ms_auswahl_docs`.
@@ -2078,12 +2178,8 @@ class MarketStocks:
             if self._ms_blink_n > 8:
                 self._ms_blink_stopp()
                 return
-            if self._ms_blink_n % 2:
-                self.ms_fetch_btn.setStyleSheet(
-                    f"QPushButton{{background:{theme.AMBER}; "
-                    f"color:#111111; font-weight:800;}}")
-            else:
-                self.ms_fetch_btn.setStyleSheet("")
+            # (emm1770) derselbe dunkle Takt wie "Load deals"
+            self._ms_fetch_stil(bool(self._ms_blink_n % 2))
         tm = QTimer(self)
         tm.setInterval(420)
         tm.timeout.connect(_tick)
@@ -2120,13 +2216,18 @@ class MarketStocks:
         self._ms_fetch()
         return True
 
+    def _ms_fetch_stil(self, dunkel=False):
+        self.ms_fetch_btn.setStyleSheet(self._handel_knopf_stil(dunkel))
+        self.ms_fetch_btn.setIcon(icons.icon(
+            "refresh", None if dunkel else theme.BG))
+
     def _ms_blink_stopp(self):
         tm = getattr(self, "_ms_blink_timer", None)
         if tm is not None:
             tm.stop()
             tm.deleteLater()
         self._ms_blink_timer = None
-        self.ms_fetch_btn.setStyleSheet("")
+        self._ms_fetch_stil()
 
     def _ms_doc_zeigen(self, row, _col=0):
         """Doppelklick (oder Menue) in der Uebersicht -> zur Karte
@@ -2240,6 +2341,31 @@ class MarketStocks:
         elif akt is a_karte:
             self._ms_doc_zeigen_id(int(docs[0].get("id") or 0))
 
+    def _ms_sort_laden(self):
+        """Die gemerkte Sortierung der Doctrine-Liste (emm1508) -> (Spalte,
+        absteigend?) oder None. Steht im Zustand der Seite ("sort"). Fehlt
+        sie, wird EINMAL der alte Stand der allgemeinen Tabellen-
+        Sortierung uebernommen (`ui_sort["ms_docs"]`, Richtung 1 =
+        absteigend) - so bleibt die Reihenfolge, die er gewohnt ist."""
+        st = self._ms_state()
+        s = st.get("sort")
+        if not (isinstance(s, (list, tuple)) and len(s) == 2):
+            alt = (self.settings.get("ui_sort") or {}).get("ms_docs")
+            if not (isinstance(alt, (list, tuple)) and len(alt) == 2):
+                return None
+            try:
+                s = [int(alt[0]), int(alt[1]) == 1]
+            except (TypeError, ValueError):
+                return None
+            st["sort"] = list(s)
+        try:
+            col = int(s[0])
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= col <= 4:
+            return None
+        return (col, bool(s[1]))
+
     def _ms_docs_sortieren(self, col):
         """Kopfklick in der Uebersicht (emm854: "alle columns muessen
         sortierbar sein") - manuell, weil die Kosten-Zellen Texte sind;
@@ -2249,6 +2375,10 @@ class MarketStocks:
             self._ms_docs_sort = (col, not alt[1])
         else:
             self._ms_docs_sort = (col, False)
+        # (emm1508) am Zustand der Seite merken - geht mit den Einstellungen
+        # auf die Platte, die allgemeine Tabellen-Sortierung bleibt aussen vor.
+        self._ms_state()["sort"] = [int(self._ms_docs_sort[0]),
+                                    bool(self._ms_docs_sort[1])]
         self._ms_docs_fuellen(self._ms_state(),
                               getattr(self, "_ms_markt", None) or {})
 
@@ -2283,13 +2413,17 @@ class MarketStocks:
 
     def _ms_pos_wert(self, p, col, namen, abgew, vol, jita, m3map=None):
         """Sortierwert einer Karten-Zeile - dieselben Werte, die auch
-        in den Zellen stehen (keine zweite Rechnung); Unmessbares
-        sortiert ans Ende (-1). Seit emm874 sechs Spalten:
-        Haken | Item | fehlt | kostet | guenstiger bei | im Buch."""
+        in den Zellen stehen (keine zweite Rechnung); None = Strich, ans
+        Ende (`nach_wert`). NUTZER 28.12.2026 (emm1778): "klicke ich
+        beispiel auf Item colum sortieren sortiert es nach name und nicht
+        nach % ... klicke ichauf Cheaper At sortiert es auch nicht sauber" -
+        sortiert wird jetzt die Prozentzahl, die in der Zelle steht."""
         tid = int(p["tid"])
         if col == 0:
             return 0 if tid in abgew else 1
-        if col == 1:
+        if col == 1:                    # ohne Marktabruf gibt es keine %
+            if p.get("pct") is not None:
+                return float(p["pct"])
             return (namen.get(tid) or f"#{tid}").lower()
         if col == 2:
             return p.get("fehlt_stk") or 0
@@ -2301,24 +2435,23 @@ class MarketStocks:
                 return _lkfh
             _jp = (jita or {}).get(tid)
             return ((p.get("fehlt_stk", 0) or 0) * float(_jp)
-                    if _jp else -1.0)
+                    if _jp else None)
         if col == 4:
-            # Nach Ersparnis sortieren: "hier guenstiger" positiv,
-            # "Jita guenstiger" negativ - so stehen die beiden Lager
-            # getrennt, das groesste Sparpotenzial aussen.
+            # "hier guenstiger" positiv, "Jita guenstiger" negativ - so
+            # stehen die beiden Lager getrennt, das groesste Sparpotenzial
+            # aussen. Nur eine Seite bekannt (graue Zelle) = kein Vergleich.
             _fr, _vg, _lkfh = self._ms_fracht_zeile(p, jita, m3map)
-            if _vg["diff_stk"] is None:
-                return 0.0
-            return (_vg["diff_stk"] if _vg["guenstiger"] == "here"
-                    else -_vg["diff_stk"])
+            if _vg["diff_pct"] is None:
+                return None
+            return (_vg["diff_pct"] if _vg["guenstiger"] == "here"
+                    else -_vg["diff_pct"])
         if col == 5:
             return p.get("im_buch") or 0
         if col == 9:
             return int(p.get("je_fit") or 0)      # emm931: pro Schiff
         if col in (6, 7, 8):
             # DIESELBEN Werte wie in den Zellen (emm930).
-            _w = self._ms_handel_zeile(tid)[col - 6][1]
-            return _w if _w is not None else -1e18
+            return self._ms_handel_zeile(tid)[col - 6][1]
         return 0
 
     def _ms_handel_zeile(self, tid):
@@ -2346,7 +2479,7 @@ class MarketStocks:
         except (TypeError, ValueError, IndexError):
             _vk = 0.0
         if _bk and _vk > 0:
-            _netto = _vk * (1 - self._ms_gebuehren())
+            _netto = _vk * (1 - self._ms_gebuehren(markt.get("quelle")))
             _gw = _netto - float(_bk)
             _gz = (("+" if _gw >= 0 else "") + isk_kurz(_gw), _gw,
                    theme.GREEN if _gw >= 0 else theme.RED,
@@ -2360,6 +2493,35 @@ class MarketStocks:
             _gz = _strich
         return _hz + [_gz]
 
+    @staticmethod
+    def _ms_aufschlag(st):
+        """Der erlaubte Aufschlag auf Jita. 0 IST EINE EINGABE (emm1769) -
+        `or 30` machte daraus ueberall 30."""
+        w = (st or {}).get("aufschlag_pct")
+        return float(marktdeckung.AUFSCHLAG_STANDARD if w is None else w)
+
+    def _ms_fehl_alle(self, docs, st, markt):
+        """[(doc, deckung, paare)] - wie `_ms_fehl_paare`, aber der Markt
+        zaehlt fuer alle Schiffe ZUSAMMEN nur einmal (emm1769). GEMESSEN: zwei
+        Schiffe mit je 250 Bedarf, 250 im Markt - jedes bekam die 250
+        gutgeschrieben, es fehlte angeblich nichts."""
+        weg, aus = {}, []
+        for doc in docs:
+            erg, paare = self._ms_fehl_paare(doc, st, markt)
+            pos = {int(p["tid"]): p for p in (erg or {}).get("positionen") or []}
+            neu = []
+            for tid, q in paare:
+                p = pos.get(int(tid))
+                if p is not None:
+                    voll = int(p.get("voll_stk") or 0)
+                    da = max(0, int(p.get("kaufbar_stk") or 0)
+                             - weg.get(int(tid), 0))
+                    weg[int(tid)] = weg.get(int(tid), 0) + min(da, voll)
+                    q = max(int(q), voll - da)
+                neu.append((tid, q))
+            aus.append((doc, erg, neu))
+        return aus
+
     def _ms_fehl_paare(self, doc, st, markt):
         """(deckung, [(tid, fehlende Stueckzahl)]) einer Doctrine nach
         Haken - die EINE Quelle fuer Multibauplan UND Multibuy
@@ -2367,7 +2529,7 @@ class MarketStocks:
         Zielmenge (doctrine_deckung mit leerem Buch)."""
         erg = marktdeckung.doctrine_deckung(
             doc, markt.get("buch") or {}, markt.get("jita") or {},
-            float(st.get("aufschlag_pct") or 30))
+            self._ms_aufschlag(st))
         abgew = set((st.get("abgewaehlt") or {}).get(
             str(doc.get("id")), []) or [])
         paare = [(int(p["tid"]), int(p.get("fehlt_stk") or 0))
@@ -2388,7 +2550,7 @@ class MarketStocks:
         # OHNE FRACHTSATZ vergleicht die Spalte "cheaper at" gar nicht
         # (marktdeckung.fracht_vergleich: dann steht ueberall "here",
         # grau). Der Helfer wuerde ALLES abhaken - lieber sagen, was fehlt.
-        if art == "jita" and self._fracht_satz() <= 0:
+        if art in ("jita", "geld") and self._fracht_satz() <= 0:
             self._flash_tip(t(
                 "Set a freight rate first (sell list or Regional Trading) "
                 "\u2013 without it Jita and this hub cannot be compared."))
@@ -2396,10 +2558,11 @@ class MarketStocks:
         st = self._ms_state()
         jita = markt.get("jita") or {}
         _an_n = _alle_n = 0
+        _gw1779 = {}
         for doc in (docs or []):
             erg = marktdeckung.doctrine_deckung(
                 doc, markt.get("buch") or {}, jita,
-                float(st.get("aufschlag_pct") or 30))
+                self._ms_aufschlag(st))
             pos = erg["positionen"]
             try:
                 m3map = self._fracht_volumen([int(p["tid"]) for p in pos])
@@ -2411,11 +2574,43 @@ class MarketStocks:
                 int(p["tid"]) for p in pos if int(p["tid"]) not in _an)
             _an_n += len(_an)
             _alle_n += len(pos)
+            if art == "geld":
+                _gw1779.update({
+                    int(p["tid"]): self._ms_auffuell_gewinn(p, jita, m3map)
+                    for p in pos if int(p["tid"]) in _an})
         self._ms_speichern()
         self._ms_render()
-        self._flash_tip(t("{n} of {m} position(s) ticked.").format(
-            n=_an_n, m=_alle_n))
+        _text = t("{n} of {m} position(s) ticked.").format(
+            n=_an_n, m=_alle_n)
+        if _gw1779:
+            # was dabei herauskommt, wenn alles Fehlende verkauft ist
+            _text += "\n" + t("If everything missing sells: +{isk} ISK.").format(
+                isk=isk_kurz(sum(
+                    q * _gw1779[tid]
+                    for _d, _e, paare in self._ms_fehl_alle(docs, st, markt)
+                    for tid, q in paare if tid in _gw1779)))
+        self._flash_tip(_text, ms=getattr(self, "FLASH_LESEN_MS", 2000))
         return _an_n, _alle_n
+
+    def _ms_auffuell_gewinn(self, p, jita, m3map):
+        """Gewinn je Stueck fuer "in Jita kaufen, herbringen, hier
+        verkaufen" (emm1779) - Fracht wie in "cheaper at", Steuer und Broker
+        des Trade-Hubs wie in "Build profit/unit"."""
+        _fr, _vg, _lk = self._ms_fracht_zeile(p, jita, m3map)
+        return marktdeckung.auffuell_gewinn(
+            (jita or {}).get(int(p["tid"])), p.get("bester_sell"), _fr,
+            self._ms_aufschlag(self._ms_state()),
+            self._ms_gebuehren((getattr(self, "_ms_markt", None)
+                                or {}).get("quelle")))
+
+    def _ms_alles_anhaken(self, docs):
+        """Alle Haken dieser Schiffe wieder an (emm862, fuer die ganze
+        Doctrine emm1779). Braucht keinen Marktabruf."""
+        st = self._ms_state()
+        for doc in docs:
+            (st.get("abgewaehlt") or {}).pop(str(doc.get("id")), None)
+        self._ms_speichern()
+        self._ms_render()
 
     def _ms_auswahl_regel(self, art, positionen, jita, m3map, baukosten):
         """Welche Positionen bleiben ANGEHAKT? (emm966) -> Menge der type_ids.
@@ -2429,13 +2624,21 @@ class MarketStocks:
         art "bau": was sich zu BAUEN lohnt - Baukosten unter dem
             Jita-Preis (frei Haus, wenn ein Frachtsatz gesetzt ist). Ohne
             Rezept/Baukosten oder ohne Jita-Preis: nicht angehakt (kein
-            Vergleich moeglich - nichts wird erfunden)."""
+            Vergleich moeglich - nichts wird erfunden).
+        art "geld": was beim AUFFUELLEN Gewinn bringt (emm1779, s.
+            `_ms_auffuell_gewinn`) UND hier verkauft wird - mindestens eins
+            am Tag, dieselbe gerundete Zahl wie in "Units/day"."""
         an = set()
         for p in (positionen or []):
             tid = int(p["tid"])
             _fr, _vg, _lk = self._ms_fracht_zeile(p, jita, m3map)
             if art == "jita":
                 if (_vg or {}).get("guenstiger") == "jita":
+                    an.add(tid)
+            elif art == "geld":
+                _gw = self._ms_auffuell_gewinn(p, jita, m3map)
+                _stk = self._ms_handel_zeile(tid)[1][1]
+                if _gw is not None and _gw > 0 and round(_stk or 0.0) >= 1:
                     an.add(tid)
             elif art == "bau":
                 _bk = (baukosten or {}).get(tid)
@@ -2485,8 +2688,7 @@ class MarketStocks:
         st = self._ms_state()
         markt = getattr(self, "_ms_markt", None) or {}
         bedarf966 = {}
-        for doc in docs:
-            _erg, paare = self._ms_fehl_paare(doc, st, markt)
+        for _doc, _erg, paare in self._ms_fehl_alle(docs, st, markt):
             for tid, q in paare:
                 if q > 0:
                     bedarf966[tid] = bedarf966.get(tid, 0) + q
@@ -2533,8 +2735,7 @@ class MarketStocks:
         st = self._ms_state()
         markt = getattr(self, "_ms_markt", None) or {}
         sammel = {}
-        for doc in docs:
-            _erg, paare = self._ms_fehl_paare(doc, st, markt)
+        for _doc, _erg, paare in self._ms_fehl_alle(docs, st, markt):
             for tid, q in paare:
                 if q > 0:
                     sammel[tid] = sammel.get(tid, 0) + q
@@ -2564,6 +2765,7 @@ class MarketStocks:
                 .format(n=ohne_name)
         self._flash_tip(t("{n} item(s) copied for EVE multibuy.")
                         .format(n=len(posten)) + _zusatz)
+        return True                                             # emm1823
 
     def _ms_faction_setzen(self, doc, an):
         """Faction-Items dieses Schiffs bauen (an) oder kaufen - EINE
@@ -2638,6 +2840,182 @@ class MarketStocks:
             items.append({"tid": tid, "name": nm, "qty": int(menge)})
         return items, raus, kauf
 
+    # ---------------------------------------- GANZE SCHIFFE BAUEN (emm1548)
+    def _ms_schiffe_dialog_bauen(self, titel, docs):
+        """Das Auswahlfenster "Build complete ships": je Schiff der Doctrine
+        eine Zeile mit Haken und Stueckzahl (Vorgabe = sein Ziel). ->
+        (dlg, lesen); `lesen()` gibt [(doc, stueck)] der angehakten Schiffe.
+        Getrennt vom Anzeigen, damit die Pruefung es bedienen kann."""
+        from PySide6.QtWidgets import (QDialogButtonBox, QHeaderView,
+                                       QSpinBox, QTableWidget,
+                                       QTableWidgetItem)
+        from .mw_basis import ohne_mausrad
+        dlg = QDialog(self)
+        dlg.setWindowTitle(t("Build complete ships"))
+        v = QVBoxLayout(dlg)
+        kopf = QLabel(t("{name}: which ships do you want in the build "
+                        "plan?").format(name=titel))
+        kopf.setStyleSheet(f"color:{theme.AMBER}; font-weight:800;")
+        v.addWidget(kopf)
+        info = QLabel(t(
+            "Each ship comes with its whole fit \u2013 hull, modules, "
+            "ammunition and cargo, times the number of ships. What is "
+            "cheaper to buy, the build plan buys."))
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color:{theme.MUTED};")
+        v.addWidget(info)
+        tbl = QTableWidget(len(docs), 3)
+        tbl.setHorizontalHeaderLabels(["", t("Ship"), t("Ships")])
+        tbl.verticalHeader().hide()
+        tbl.setSelectionMode(QTableWidget.NoSelection)
+        tbl.setFocusPolicy(Qt.NoFocus)
+        felder = []
+        for i, doc in enumerate(docs):
+            # der Haken als ankreuzbare ZELLE (kein eingesetztes Widget)
+            hk = QTableWidgetItem("")
+            hk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            hk.setCheckState(Qt.Checked)
+            tbl.setItem(i, 0, hk)
+            nm = QTableWidgetItem(str(doc.get("name") or "?"))
+            nm.setFlags(Qt.ItemIsEnabled)
+            tbl.setItem(i, 1, nm)
+            sp = QSpinBox()
+            sp.setRange(1, 100000)
+            try:
+                sp.setValue(max(1, int(doc.get("ziel")
+                                       or doctrinen.ZIEL_STANDARD)))
+            except (TypeError, ValueError):
+                sp.setValue(1)
+            ohne_mausrad(sp)
+            tbl.setCellWidget(i, 2, sp)
+            felder.append((hk, sp))
+        tbl.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch)
+        tbl.resizeColumnToContents(0)
+        tbl.setColumnWidth(2, 110)
+        tbl.setMinimumWidth(460)
+        tbl.setMinimumHeight(min(420, 60 + 34 * max(1, len(docs))))
+        v.addWidget(tbl, 1)
+        kn = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        kn.button(QDialogButtonBox.Ok).setText(t("Open build plan"))
+        kn.button(QDialogButtonBox.Ok).setIcon(icons.icon("hammer"))
+        kn.button(QDialogButtonBox.Cancel).setText(t("Cancel"))
+        kn.button(QDialogButtonBox.Cancel).setIcon(icons.icon("close"))
+        kn.accepted.connect(dlg.accept)
+        kn.rejected.connect(dlg.reject)
+        v.addWidget(kn)
+
+        def lesen():
+            return [(docs[i], int(sp.value()))
+                    for i, (hk, sp) in enumerate(felder)
+                    if hk.checkState() == Qt.Checked]
+        return dlg, lesen
+
+    def _ms_schiffe_dialog(self, titel, docs):
+        """Fenster zeigen -> [(doc, stueck)] oder None (Abbrechen)."""
+        dlg, lesen = self._ms_schiffe_dialog_bauen(titel, docs)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return lesen()
+
+    def _ms_schiffe_posten(self, wahl, rec=None):
+        """[(doc, stueck)] -> (posten, raus): das GANZE Fit jedes Schiffs
+        mal seiner Stueckzahl - jede Position, egal ob angehakt, egal was am
+        Markt liegt (Nutzer: "sammt fitting korrekter anzahl module munition
+        und alles was im cargo ist, halt eben das ganze Fitting"). Gleiche
+        Items ueber mehrere Schiffe werden addiert. Bauen oder kaufen
+        entscheidet DIESELBE Stelle wie beim Multibauplan
+        (`_ms_bau_items`): ohne Rezept oder Faction-auf-Kaufen kommt der
+        Posten als Kauf-Ende mit."""
+        _je1548, namen_akk, kauf_tids, raus = {}, {}, set(), []
+        for doc, stueck in (wahl or []):
+            try:
+                stueck = int(stueck)
+            except (TypeError, ValueError):
+                continue
+            if stueck <= 0:
+                continue
+            bedarf = {}
+            for f in (doc.get("fits") or []):
+                for tid, q in doctrinen.fit_bedarf(f).items():
+                    bedarf[tid] = bedarf.get(tid, 0) + q * stueck
+            namen = store.cached_names(list(bedarf))
+            items9, _raus, _kauf = self._ms_bau_items(
+                doc, sorted(bedarf.items()), namen, rec=rec)
+            raus.extend(x for x in _raus if x not in raus)
+            for x in items9 + _kauf:
+                _je1548[x["tid"]] = (_je1548.get(x["tid"], 0)
+                                     + x["qty"])
+                namen_akk[x["tid"]] = x["name"]
+                if x.get("kauf"):
+                    kauf_tids.add(x["tid"])
+        return ([{"tid": tid, "name": namen_akk[tid], "qty": q,
+                  "kauf": tid in kauf_tids}
+                 for tid, q in sorted(_je1548.items())], raus)
+
+    def _ms_schiffe_bauen(self, titel, docs, wahl=None):
+        """Knopf "Build complete ships" (emm1548): Schiffe der Doctrine
+        waehlen -> EIN Bauplan mit ihren ganzen Fits. Was sich nicht lohnt,
+        kauft der Plan ("Buy end products that are cheaper" ist an - die
+        Vorgabe des Nutzers fuer jeden Plan aus dem Doctrines-Reiter).
+        `wahl` = [(doc, stueck)] ueberspringt das Fenster (nach dem Laden
+        der Rezepte, und in der Pruefung). -> der Plan-Eintrag oder None."""
+        docs = [d for d in (docs or []) if d.get("fits")]
+        if not docs:
+            self._flash_tip(t("This doctrine has no ships with a fit yet."))
+            return None
+        if wahl is None:
+            wahl = self._ms_schiffe_dialog(titel, docs)
+            if wahl is None:
+                return None
+        if not wahl:
+            self._flash_tip(t("Tick at least one ship."))
+            return None
+        rec = (getattr(self, "_bd_recipes", None)
+               or getattr(self, "_ms_rec854", None))
+        if rec is None:
+            # Rezepte selbst nachladen - derselbe Weg wie beim
+            # Multibauplan (emm854); die Auswahl geht mit.
+            from .. import industry
+            if not industry.sde_ready():
+                self._flash_tip(t("EVE data (SDE) is missing - press "
+                                  "\u201eLoad SDE\u201c (top right) first."))
+                return None
+            self._flash_tip(t("Loading build recipes\u2026"))
+
+            def _job1548():
+                return industry.recipes_cached()
+
+            def _done1548(r):
+                self._ms_rec854 = r
+                self._ms_schiffe_bauen(titel, docs, wahl)
+
+            w = Worker(_job1548)
+            w.done.connect(_done1548)
+            w.failed.connect(lambda m: self._flash_tip(
+                t("fetch failed: {err}").format(err=str(m)[:80])))
+            self._ms_rec_worker854 = w
+            w.start()
+            return None
+        posten, _raus = self._ms_schiffe_posten(wahl, rec)
+        if not posten:
+            self._flash_tip(t("This doctrine has no ships with a fit yet."))
+            return None
+        if len(posten) == 1:
+            # (emm1583) mit der GEWAEHLTEN Menge - vorher ging er mit 1 auf
+            self._bd_qty_pending = max(1, int(posten[0]["qty"] or 1))
+            self.open_build_detail(posten[0]["tid"], posten[0]["name"],
+                                   fresh=True)
+            return None
+        _teile = [f"{int(n)}\u00d7 {d.get('name') or '?'}" for d, n in wahl]
+        _name = f"{titel}: " + ", ".join(_teile[:3]) + (
+            ", \u2026" if len(_teile) > 3 else "")
+        return self._multi_neu_aus_posten(
+            posten, label=_name, plan_felder={
+                "enden_kauf_billig": True,
+                "enden_kauf_faction": any(not d.get("faction_bauen")
+                                          for d, _n in wahl)})
+
     def _ms_multiplan(self, doc):
         """Karte/Rechtsklick auf die Doctrine -> "nur angewaehltes zu
         Multibauplan machen" (Nutzer 04.11.2026)."""
@@ -2678,8 +3056,10 @@ class MarketStocks:
         if rec is None:
             from .. import industry
             if not industry.sde_ready():
+                # (emm1512) der Knopf heisst "Load SDE" - "EVE data" prueft
+                # nur, ob es ein Update gab, und laedt nichts.
                 self._flash_tip(t("EVE data (SDE) is missing - press "
-                                  "„EVE data“ (top right) first."))
+                                  "„Load SDE“ (top right) first."))
                 return
             self._flash_tip(t("Loading build recipes…"))
 
@@ -2704,8 +3084,7 @@ class MarketStocks:
             Markt ("was fehlt"), einmal gegen ein leeres Buch ("ganze
             Schiffe", emm951): dieselbe Rechnung, nur andere Eingabe."""
             sammel, namen_akk, kauf_tids = {}, {}, set()
-            for doc in docs:
-                erg, paare = self._ms_fehl_paare(doc, st, markt_x)
+            for doc, erg, paare in self._ms_fehl_alle(docs, st, markt_x):
                 namen = store.cached_names(
                     [p["tid"] for p in erg["positionen"]])
                 items9, _raus, _kauf = self._ms_bau_items(doc, paare, namen,
@@ -2754,6 +3133,7 @@ class MarketStocks:
                 self._flash_tip(hinweis,
                                 ms=getattr(self, "FLASH_LESEN_MS", 2000))
             if len(items) == 1:
+                self._bd_qty_pending = max(1, int(items[0]["qty"] or 1))
                 self.open_build_detail(items[0]["tid"], items[0]["name"],
                                        fresh=True)
             else:
@@ -2774,7 +3154,7 @@ class MarketStocks:
             return
         buch = (markt or {}).get("buch") or {}
         jita = (markt or {}).get("jita") or {}
-        auf = float(st.get("aufschlag_pct") or 30)
+        auf = self._ms_aufschlag(st)
         tbl = self.ms_docs
 
         def _zeile(doc):
@@ -2786,23 +3166,6 @@ class MarketStocks:
         # hinter den Zellen; seit emm868 INNERHALB jedes Ordners.
         _sort = getattr(self, "_ms_docs_sort", None)
 
-        def _wert854(z):
-            _doc, _erg, _e = z
-            _col, _desc = _sort
-            if _col == 0:
-                return str(_doc.get("name") or "").lower()
-            if _col == 1:
-                return _erg["pct"] if _erg is not None else -1.0
-            _est = (_e or {}).get("est")
-            if _col == 2:
-                return _est["cost"] if _est else -1.0
-            if _col == 3:
-                return (float(_est.get("profit") or 0.0)
-                        if _est else float("-inf"))
-            if _col == 4:
-                return (int((_e or {}).get("raus") or 0)
-                        + int((_e or {}).get("jita_n") or 0))
-            return 0
         if _sort is not None:
             _hh = tbl.horizontalHeader()
             _hh.setSortIndicatorShown(True)
@@ -2819,17 +3182,26 @@ class MarketStocks:
             gruppen.append((_o868, [_zeile(d) for d in _docs868]))
 
         def _gwert932(g):
+            """Die Zahl, die in der Zelle steht - None = Strich."""
             _o, _z = g
             if _sort[0] == 0:
                 return str(_o).lower()
-            _w = [_wert854(z) for z in _z]
-            if not _w:                        # leere Doctrine (emm936)
-                return -1.0
             if _sort[0] == 1:
-                return min(_w)
-            return sum(_w)
+                return (min(e["pct"] for _d, e, _x in _z)
+                        if _z and all(e is not None for _d, e, _x in _z)
+                        else None)
+            _s = self._ms_est_summe([int(d.get("id") or 0)
+                                     for d, _e, _x in _z])
+            if _s is None:
+                return None
+            if _sort[0] == 4:
+                return sum(int(_s.get(k) or 0)
+                           for k in ("raus", "unpriced", "jita_n"))
+            _est = _s.get("est")
+            return (float(_est.get("cost" if _sort[0] == 2 else "profit")
+                          or 0.0) if _est else None)
         if _sort is not None and gruppen:
-            gruppen.sort(key=_gwert932, reverse=bool(_sort[1]))
+            gruppen = nach_wert(gruppen, _gwert932, _sort[1])
         tbl.clearSpans()
         tbl.setRowCount(len(gruppen))
         _offen932 = self._ms_offener_ordner(st)
@@ -2937,6 +3309,37 @@ class MarketStocks:
             return None
         return None
 
+    def _ms_est_wenn_ruhig(self):
+        """`_ms_est_nachholen`, sobald MoMa mit Laden, Rechnen und Zeichnen
+        fertig ist (emm1822). GEMESSEN an seinem Start: die Rechnung ueber
+        ~40 Doctrines lief genau neben dem Portfolio und machte jeden Teil
+        davon zwei- bis dreimal so langsam. Wer die Seite oeffnet, bekommt
+        sie sofort (`_on_tab_changed`)."""
+        if not self.__dict__.get("_ms_est_offen", False):
+            return
+        _d = self.__dict__
+        _takt = _d.get("_lade_takt")
+        if (_d.get("_sanft1720") is None and not _d.get("_pf_sanft1822")
+                and not (_takt is not None and _takt.isActive())
+                and _d.get("_ms_ruhe1822", 0) >= 2):
+            self._ms_est_nachholen()
+            return
+        _ruhig = (_d.get("_sanft1720") is None and not _d.get("_pf_sanft1822")
+                  and not (_takt is not None and _takt.isActive()))
+        self._ms_ruhe1822 = _d.get("_ms_ruhe1822", 0) + 1 if _ruhig else 0
+        if not _d.get("_ms_warte1822"):
+            self._ms_warte1822 = True
+
+            def _noch_mal():
+                self._ms_warte1822 = False
+                self._ms_est_wenn_ruhig()
+            QTimer.singleShot(1000, self, _noch_mal)
+
+    def _ms_est_nachholen(self):
+        """Die beim Start zurueckgestellte Schaetzung rechnen (emm1722)."""
+        if self.__dict__.get("_ms_est_offen", False):
+            self._ms_docs_schaetzen()
+
     def _ms_docs_schaetzen(self):
         """Baukosten/Profit je Doctrine im Hintergrund rechnen (emm853).
 
@@ -2950,13 +3353,20 @@ class MarketStocks:
         06.11.2026): Verkaufsseite = Scan des globalen Handelsplatzes;
         fehlt dort ein Preis, springt der im Marktabruf geholte
         Jita-Preis ein und die note-Spalte sagt es."""
+        if self.__dict__.get("_ms_est_bau", False):
+            # NICHT WAEHREND DAS FENSTER ENTSTEHT (emm1722): die Rechnung
+            # ueber alle Schiffe nahm dem Start jedes Mal rund anderthalb
+            # Sekunden weg. `_ms_est_nachholen` holt sie nach.
+            self._ms_est_offen = True
+            return
+        self._ms_est_offen = False
         st = self._ms_state()
         docs = [dict(d) for d in st["doctrinen"]]
         if not docs or not hasattr(self, "ms_docs"):
             return
         from .. import industry
         if not industry.sde_ready():
-            self._ms_docs_zellen_text(t("Load recipes needed"))
+            self._ms_docs_zellen_text(t("Load SDE needed"))
             return
         try:
             snapshot = store.get_snapshot()
@@ -2986,9 +3396,10 @@ class MarketStocks:
                 adj = dict(pm)
             recipes = industry.recipes_cached()
             out = {}
+            _mm1657 = {}
             for doc in docs:
                 out[int(doc.get("id") or 0)] = self._ms_doc_est(
-                    doc, recipes, pm, adj, jita_ms, namen)
+                    doc, recipes, pm, adj, jita_ms, namen, mod_merk=_mm1657)
             return out
 
         def done(res):
@@ -2997,7 +3408,7 @@ class MarketStocks:
             if gen != getattr(self, "_ms_est_gen", -1):
                 return
             self._ms_est = res or {}
-            self._ms_docs_zellen()
+            self._ms_est_fertig()
 
         def failed(msg):
             if gen != getattr(self, "_ms_est_gen", -1):
@@ -3011,7 +3422,19 @@ class MarketStocks:
         self._ms_est_worker = w
         w.start()
 
-    def _ms_doc_est(self, doc, recipes, pm, adj, jita_ms, namen):
+    def _ms_est_fertig(self):
+        """Die Schaetzungen sind da. Ist nach Kosten, Gewinn oder Notiz
+        sortiert, muss die Liste NEU geordnet werden (emm1778) - sortiert
+        wurde vorher, als dort noch keine Zahl stand."""
+        s = getattr(self, "_ms_docs_sort", None)
+        if s and s[0] >= 2 and self._ms_est:
+            self._ms_docs_fuellen(self._ms_state(),
+                                  getattr(self, "_ms_markt", None) or {})
+        else:
+            self._ms_docs_zellen()
+
+    def _ms_doc_est(self, doc, recipes, pm, adj, jita_ms, namen,
+                    mod_merk=None):
         """Schaetzung fuer EINEN Satz einer Doctrine: Buendel-Plan aus
         den baubaren Posten, Preise vom globalen Handelsplatz mit
         Jita-Rueckfall je Item (gezaehlt, nicht verschwiegen)."""
@@ -3048,7 +3471,8 @@ class MarketStocks:
             p = {"type_id": industry.BUENDEL_ID, "qty": 1,
                  "enden": [[int(x["tid"]), int(x["qty"])]
                            for x in items]}
-        est = self._bau_saved_plan_quick_estimate(p, recipes, pm2, adj)
+        est = self._bau_saved_plan_quick_estimate(p, recipes, pm2, adj,
+                                                  mod_merk=mod_merk)
         return {"est": est, "raus": len(raus), "jita_n": jita_n,
                 "unpriced": unpriced}
 
@@ -3109,7 +3533,10 @@ class MarketStocks:
         _b = 0
         for r in range(tbl.rowCount()):
             _w = tbl.cellWidget(r, 0)
-            if _w is not None:
+            # (emm1508) nur KNOEPFE messen: steht hier doch einmal eine Karte,
+            # ist das ein Fehler der Zeilenfolge - aber keiner, an dem der
+            # Nachtrag der Schaetzung abstuerzen darf.
+            if isinstance(_w, QPushButton):
                 _f = QFont(_w.font())
                 _f.setBold(True)
                 _b = max(_b, _w.sizeHint().width(),

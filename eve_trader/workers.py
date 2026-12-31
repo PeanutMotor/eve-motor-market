@@ -1,5 +1,6 @@
 """Run a blocking function on a background thread and emit the result."""
 import threading
+import time
 
 from PySide6.QtCore import QThread, Signal
 
@@ -27,6 +28,29 @@ def laufende():
         return len(_LEBEND)
 
 
+def alle_beenden(warten_ms=4000):
+    """Beim Schliessen: alle Jobs um Halt bitten und kurz warten (emm1734).
+    -> True, wenn wirklich keiner mehr laeuft.
+
+    GEFUNDEN in den Speicherabbildern von Windows (27.12.2026): 8 von 9
+    Abbruechen lagen beim Beenden - PySide raeumt dann alle Qt-Objekte ab,
+    auch einen Worker, der noch laeuft ("QThread: Destroyed while thread is
+    still running")."""
+    with _LEBEND_SPERRE:
+        offen = list(_LEBEND)
+    bis = time.monotonic() + warten_ms / 1000.0
+    for w in offen:
+        w._discarded = True
+        w.cancel()
+    alle = True
+    for w in offen:
+        try:
+            alle &= bool(w.wait(max(1, int((bis - time.monotonic()) * 1000))))
+        except RuntimeError:
+            pass                     # C++-Objekt schon weg
+    return alle
+
+
 class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
@@ -43,12 +67,26 @@ class Worker(QThread):
         self._args = args
         self._cancelled = False
         if with_progress:
-            kwargs["progress"] = self.progress.emit
+            kwargs["progress"] = self._melden
         if with_cancel:
             kwargs["should_cancel"] = self.is_cancelled
         if with_status:
             kwargs["status"] = self.status.emit
         self._kwargs = kwargs
+
+    def _melden(self, stand, gesamt):
+        """Fortschritt hoechstens 20-mal je Sekunde weitergeben (emm1722).
+        Load deals meldete JEDES seiner 11'479 Items einzeln, und das Fenster
+        schrieb jedes Mal alle Texte neu - Nutzer 27.12.2026: "der holoscan
+        ruckelt teilweise noch etwas". Anfang, Ende und Phasen ohne Zahl
+        kommen immer an."""
+        jetzt = time.monotonic()
+        zuletzt, summe = getattr(self, "_gemeldet", (0.0, None))
+        if (0 < stand < gesamt and gesamt == summe
+                and jetzt - zuletzt < 0.05):
+            return
+        self._gemeldet = (jetzt, gesamt)
+        self.progress.emit(stand, gesamt)
 
     def start(self, *args, **kwargs):
         """Wie QThread.start - haelt den Worker dabei selbst am Leben."""

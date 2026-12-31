@@ -1,6 +1,6 @@
 """Zeigt, WELCHE Blaupausen Eve MoMa von dir sieht - und welche der
 Blueprints-Reiter deshalb rot als "completely missing" meldet
-(Fassung 6, 28.10.2026).
+(Fassung 7, 22.12.2026).
 
 WOZU: Nutzer-Befund 11.10.2026 - der Blueprints-Reiter zeigte zehn
 Reaktionsformeln rot als "completely missing", dazu "mir fehlen keine
@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from eve_trader import config, corp, esi, industry, store   # noqa: E402
 
-FASSUNG = 6
+FASSUNG = 7
 WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BERICHT = os.path.join(WURZEL, "berichte", "blaupausen_bericht.txt")
 
@@ -136,6 +136,7 @@ def main():
 
     # ---- 1. je Charakter ------------------------------------------------
     frei_alle, im_job = [], {}
+    _corp_plan7 = {}            # Fassung 7: Corp -> Charakter (fuer 3d)
     fehler = []
     z.append("")
     z.append("1. BLAUPAUSEN JE CHARAKTER (wie der Bauplan sie holt)")
@@ -154,6 +155,7 @@ def main():
             continue
         for b in rows:                       # WER hat sie (Fassung 3)
             b["char"] = name
+            b["char_id"] = c["character_id"]     # Fassung 7 (3d)
         _f = [b for b in rows if not b.get("in_job")]
         _j = [b for b in rows if b.get("in_job")]
         for b in _j:
@@ -192,6 +194,7 @@ def main():
                              f"abrufbar: {e}")
             plan, ohne_rolle = corp.abrufplan(chars, corp_von, rollen_von,
                                               corp.ROLLE_BLUEPRINTS)
+            _corp_plan7 = dict(plan or {})
             for corp_id in (ohne_rolle or {}):
                 nm = esi.fetch_corporation_name(corp_id)
                 z.append(f"  {nm}: KEIN Charakter mit Director-Rolle - "
@@ -482,6 +485,126 @@ def main():
                      "dieser Bericht sagt dann nichts ueber deinen Hangar.")
     except Exception as e:
         z.append(f"  nicht lesbar: {e}")
+
+    # ---- 3d. WO LIEGT SIE, WO LAEUFT IHR JOB ------------------------------
+    # WOZU (Fassung 7, 22.12.2026): Nutzer-Bild Blueprints-Reiter - "Helium
+    # Fuel Block Blueprint: 4 elsewhere - not at a linked build structure",
+    # waehrend die vier Blaupausen laut Industry Jobs in fertigen
+    # Fertigungs-Jobs an der verknuepften Working Couch stecken. Abschnitt 3b
+    # zeigt nur die rohe `location_id`. Hier steht je Eintrag, was der Reiter
+    # daraus macht - mit den ECHTEN Funktionen (Regel 8a): `bp_wurzel_ort`
+    # (Behaelter-Kette), `esi.job_ort`, `bp_zaehlt_fuer_me` (zaehlt / zaehlt
+    # nicht) und `_bau_alle_bauorte` (die verknuepften Baustrukturen).
+    z.append("")
+    z.append("3d. ORT UND JOB JEDER BLAUPAUSE AUS 3b (wie der Reiter urteilt)")
+    z.append("-" * 72)
+    try:
+        import types as _ty
+        from eve_trader.ui.mw_helpers import (bp_wurzel_ort as _bwo7,
+                                              bp_zaehlt_fuer_me as _bzm7)
+        from eve_trader.ui.main_window import MainWindow as _MW7
+        _bauorte7 = _MW7._bau_alle_bauorte(_ty.SimpleNamespace(settings=settings))
+        _sn7 = {}
+        for _s7 in (settings.get("bau_structures") or []):
+            try:
+                _sn7[int(_s7.get("link_structure_id"))] = str(_s7.get("name"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+
+        def _on7(o):
+            if o is None:
+                return "UNBEKANNT"
+            try:
+                return f"{int(o)} ({_sn7.get(int(o)) or 'NICHT verknuepft'})"
+            except (TypeError, ValueError):
+                return str(o)
+        z.append("Verknuepfte Baustrukturen: " + (", ".join(
+            f"{_sn7.get(_o) or '?'} = {_o}" for _o in sorted(_bauorte7))
+            or "KEINE (dann zaehlt jede Blaupause)"))
+        _eltern7 = {}
+
+        def _kette7(cid):
+            if cid not in _eltern7:
+                try:
+                    _eltern7[cid] = {
+                        int(a["item_id"]): a.get("location_id")
+                        for a in esi.fetch_assets_raw(client_id, cid)
+                        if a.get("item_id") is not None}
+                except Exception as _e7:
+                    _eltern7[cid] = None
+                    z.append(f"  (Asset-Abruf {cid} gescheitert: {_e7})")
+            return _eltern7[cid]
+        _tr7 = [int(_t) for _t in (locals().get("treffer") or [])]
+        _nm7 = locals().get("nm_bp") or {}
+        _gelistet7 = {b.get("item_id") for b in frei_alle
+                      if b.get("item_id") is not None}
+        for _l7 in (im_job or {}).values():
+            _gelistet7 |= {b.get("item_id") for b in _l7
+                           if b.get("item_id") is not None and not b.get("geist")}
+        if not _tr7:
+            z.append("  (kein Treffer aus Abschnitt 3b)")
+        for _bp7 in _tr7:
+            z.append("")
+            z.append(f"  {_nm7.get(_bp7) or '#' + str(_bp7)}  (Blaupausen-Typ {_bp7})")
+            for b in [b for b in frei_alle if int(b.get("type_id") or 0) == _bp7]:
+                _el7 = _kette7(b.get("char_id"))
+                _b7 = dict(b)
+                if _el7 is not None:
+                    _b7["ort"] = _bwo7(b.get("location_id"), _el7)
+                z.append(f"      FREI   {str(b.get('char') or '?')[:20]:20s} "
+                         f"{'BPO' if b.get('is_bpo') else 'BPC'}  Runs {str(b.get('runs')):>5s}  "
+                         f"item {b.get('item_id')}  location_id {b.get('location_id')} "
+                         f"flag {b.get('location_flag')}  -> Ort {_on7(_b7.get('ort'))}  "
+                         f"=> {'ZAEHLT' if _bzm7(_b7, _bauorte7) else 'ANDERSWO'}")
+            for b in list((im_job or {}).get(_bp7) or []):
+                _ij7 = b.get("in_job") or {}
+                _pb7 = dict(b, geist=False) if b.get("geist") else b
+                z.append(f"      IMJOB  {str(b.get('char') or '?')[:20]:20s} "
+                         f"{'Ersatz-Eintrag (ESI listet sie nicht)' if b.get('geist') else 'gelistet'}  "
+                         f"item {b.get('item_id')}  Job {_ij7.get('job_id')} "
+                         f"Aktivitaet {_ij7.get('activity_id')} Ende {_ij7.get('end_date')}  "
+                         f"-> Job-Ort {_on7(_ij7.get('ort'))}  "
+                         f"=> {'ZAEHLT' if _bzm7(_pb7, _bauorte7) else 'ANDERSWO'}")
+        z.append("")
+        z.append("  NICHT ABGELIEFERTE JOBS MIT DIESEN BLAUPAUSEN (Charakter-Jobs, roh):")
+        _trs7 = set(_tr7)
+        _nj7 = [0]
+
+        def _jobs_zeigen7(wer, jobs):
+            for j in jobs or []:
+                try:
+                    _bt7 = int(j.get("blueprint_type_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if _bt7 not in _trs7 or j.get("status") == "delivered":
+                    continue
+                _nj7[0] += 1
+                z.append(f"      {wer[:20]:20s} Job {j.get('job_id')} "
+                         f"Akt {j.get('activity_id')} Status {j.get('status')} "
+                         f"Ende {j.get('end_date')}  Blaupause {_nm7.get(_bt7) or _bt7} "
+                         f"item {j.get('blueprint_id')} "
+                         f"({'in /blueprints/ gelistet' if j.get('blueprint_id') in _gelistet7 else 'NICHT gelistet'})  "
+                         f"station_id {j.get('station_id')} location_id {j.get('location_id')} "
+                         f"facility_id {j.get('facility_id')}  -> Job-Ort {_on7(esi.job_ort(j))}")
+        for c in chars:
+            _cn7 = str(c.get("character_name") or c.get("character_id"))
+            try:
+                _jobs_zeigen7(_cn7, esi.fetch_active_jobs(
+                    client_id, c["character_id"], include_delivered=True))
+            except Exception as _e7:
+                z.append(f"      {_cn7[:20]:20s} Job-Abruf gescheitert: {_e7}")
+        # CORP = CHARAKTER (aa523): auch die Corp-Jobs, EIN Abruf je
+        # Corporation ueber den Charakter aus Abschnitt 2 (`corp.abrufplan`).
+        for _co7, _ch7 in _corp_plan7.items():
+            try:
+                _jobs_zeigen7(f"Corp {_co7}", esi.fetch_corporation_jobs(
+                    client_id, _ch7, _co7))
+            except Exception as _e7:
+                z.append(f"      Corp {_co7}: Job-Abruf gescheitert: {_e7}")
+        if not _nj7[0]:
+            z.append("      (keiner)")
+    except Exception as e:
+        z.append(f"  Abschnitt nicht rechenbar: {type(e).__name__}: {e}")
 
     z.append("")
     z.append("LESEHILFE")

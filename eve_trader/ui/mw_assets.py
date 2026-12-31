@@ -23,7 +23,8 @@ settings["assets_chars_aus"].
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -31,6 +32,7 @@ from .. import char_assets, config, esi, store
 from ..sprache import t
 from ..workers import Worker
 from . import icons, theme
+from .seiten_aufbau import seite_aufbauen, voll_breit
 
 
 class AssetsTab:
@@ -38,46 +40,40 @@ class AssetsTab:
         from .mw_bauplan_tabs import KartenRaster
         page = QWidget()
         v = QVBoxLayout(page)
-        v.setContentsMargins(14, 10, 14, 10)
-        v.setSpacing(8)
-        kopf = QHBoxLayout(); kopf.setSpacing(10)
-        titel = QLabel(t("ASSETS"))
-        titel.setStyleSheet(f"font-size:13px; letter-spacing:2px; "
-                            f"font-weight:800; color:{theme.GREEN};")
-        kopf.addWidget(titel)
-        kopf.addStretch()
-        self._as_stand_lbl = QLabel("")
-        self._as_stand_lbl.setObjectName("Muted")
-        kopf.addWidget(self._as_stand_lbl)
+        v.setContentsMargins(14, 8, 14, 8)
+        v.setSpacing(7)
         self._as_refresh_btn = QPushButton(t("Refresh"))
         self._as_refresh_btn.setIcon(icons.icon("refresh"))
-        self._as_refresh_btn.setStyleSheet(theme.amber_rahmen_knopf())
         self._as_refresh_btn.clicked.connect(lambda: self._assets_laden())
-        kopf.addWidget(self._as_refresh_btn)
-        v.addLayout(kopf)
-        hinweis = QLabel(t("Everything your linked characters own, grouped "
-                           "by station/structure. Start typing to filter: "
-                           "only characters and locations holding a "
-                           "matching item stay visible."))
-        hinweis.setObjectName("Muted"); hinweis.setWordWrap(True)
-        v.addWidget(hinweis)
+        # (emm1683) "?" wie auf jeder anderen Industry-Seite.
+        self._as_hilfe_btn = self._hilfe_knopf("assets")
         # DAS SUCHFELD IST DER KERN DES REITERS ("Ein ersichtliches
-        # such-Eingabefenster"): eigene Zeile, volle Breite, Lupe.
+        # such-Eingabefenster") - seit emm1683 oben rechts, am selben Ort
+        # wie auf jeder Seite.
         self.as_search = QLineEdit()
         self.as_search.setPlaceholderText(
-            t("Search items … e.g. „Retribution“"))
+            t("Item name, e.g. Retribution"))
         self.as_search.addAction(icons.icon("search"),
                                  QLineEdit.LeadingPosition)
         self.as_search.setClearButtonEnabled(True)
-        self.as_search.setMinimumHeight(32)
-        v.addWidget(self.as_search)
+        links, spalte, self._as_split = seite_aufbauen(
+            self, v, "ind_assets", None, self.as_search, self._as_hilfe_btn)
+        self._as_stand_lbl = QLabel("")
+        self._as_stand_lbl.setObjectName("Muted")
+        self._as_stand_lbl.setWordWrap(True)
         # NUR WENN KEIN NAME MIT DEM SUCHTEXT BEGINNT (emm1252): dann zeigt
         # die Liste Namen, die ihn bloss ENTHALTEN - und sagt es hier.
         self._as_such_hinweis = QLabel("")
         self._as_such_hinweis.setObjectName("Muted")
         self._as_such_hinweis.setWordWrap(True)
         self._as_such_hinweis.hide()
-        v.addWidget(self._as_such_hinweis)
+        self._lade_karte(
+            spalte, t("ASSETS"), self._as_refresh_btn, self._as_such_hinweis,
+            self._as_stand_lbl, symbol="refresh", tipp=t(
+                "Everything your linked characters own, grouped "
+                "by station/structure. Start typing to filter: "
+                "only characters and locations holding a "
+                "matching item stay visible."))
         # Tipp-Debounce (Muster emm855): erst wenn die Finger kurz ruhen
         # wird neu gezeichnet - sonst baut jeder Buchstabe alle Karten.
         self._as_such_timer = QTimer(page)
@@ -86,23 +82,15 @@ class AssetsTab:
         self._as_such_timer.timeout.connect(lambda: self._assets_zeichnen())
         self.as_search.textChanged.connect(
             lambda _txt: self._as_such_timer.start())
-        body = QHBoxLayout(); body.setSpacing(12)
         self._as_raster = KartenRaster(breite=380)
         _sc = QScrollArea(); _sc.setWidgetResizable(True)
         _sc.setFrameShape(QScrollArea.NoFrame)
         _sc.setWidget(self._as_raster)
-        body.addWidget(_sc, 1)
+        links.addWidget(_sc, 1)
         # CHARAKTERE AN/AUS - "genau gleich wie in industry Tab":
         # gleiches Panel, gleicher Schalter-Stil (_jobs_schalter_stil,
         # EINE Stelle), eigener Merker assets_chars_aus.
-        panel = QFrame(); panel.setObjectName("Card")
-        panel.setFixedWidth(230)
-        pv = QVBoxLayout(panel)
-        pv.setContentsMargins(10, 10, 10, 10); pv.setSpacing(6)
-        _pt = QLabel(t("CHARACTERS"))
-        _pt.setStyleSheet(f"font-size:13px; letter-spacing:2px; "
-                          f"font-weight:800; color:{theme.AMBER};")
-        pv.addWidget(_pt)
+        self._as_panel, pv = spalte.karte(t("CHARACTERS"))
         self._as_schalter_box = QVBoxLayout()
         self._as_schalter_box.setSpacing(4)
         pv.addLayout(self._as_schalter_box)
@@ -110,9 +98,7 @@ class AssetsTab:
         self._as_alle_btn.setIcon(icons.icon("check"))   # b55: Symbolpflicht
         self._as_alle_btn.clicked.connect(lambda: self._assets_alle_an())
         pv.addWidget(self._as_alle_btn)
-        pv.addStretch()
-        body.addWidget(panel)
-        v.addLayout(body, 1)
+        voll_breit(self._as_alle_btn)
         self._as_daten = None
         self._as_laeuft = False
         self._as_stand_ts = 0.0
@@ -159,6 +145,32 @@ class AssetsTab:
             self._jobs_schalter_stil(_b, True)
         self._assets_zeichnen()
 
+    def _assets_nur_char(self, cid):
+        """NUR DIESER CHARAKTER (emm1580, Nutzer 24.12.2026: "rechtsklick
+        auf charakter name und nur diese einen auswaehlen koennen") - alle
+        anderen aus. "All on" holt sie zurueck."""
+        aus = sorted(str(c) for c in (self._as_schalter or {})
+                     if int(c) != int(cid))
+        self.settings["assets_chars_aus"] = aus
+        config.save_settings_async(self.settings)
+        for c, _b in (self._as_schalter or {}).items():
+            _an = int(c) == int(cid)
+            _b.blockSignals(True)
+            _b.setChecked(_an)
+            _b.blockSignals(False)
+            self._jobs_schalter_stil(_b, _an)
+        self._assets_zeichnen()
+
+    def _assets_char_menu(self, cid, name):
+        """Das Rechtsklick-Menue eines Namens in der Charakter-Liste."""
+        m = QMenu(self)
+        m.addAction(icons.icon("check"), t("Only {name}").format(
+            name=name)).triggered.connect(
+                lambda _c=False: self._assets_nur_char(cid))
+        m.addAction(icons.icon("refresh"), t("All on")).triggered.connect(
+            lambda _c=False: self._assets_alle_an())
+        return m
+
     def _assets_schalter_bauen(self, chars):
         from .mw_bauplan_tabs import KurzLabel
         box = self._as_schalter_box
@@ -179,6 +191,10 @@ class AssetsTab:
                              str(kv[1].get("name") or "").lower()):
             row = QHBoxLayout(); row.setSpacing(6)
             nl = KurzLabel(str(e.get("name") or cid))
+            nl.setContextMenuPolicy(Qt.CustomContextMenu)      # emm1580
+            nl.customContextMenuRequested.connect(
+                lambda _p, _w=nl, _c=cid, _n=str(e.get("name") or cid):
+                self._assets_char_menu(_c, _n).exec(_w.mapToGlobal(_p)))
             row.addWidget(nl, 1)
             btn = QPushButton()
             btn.setCheckable(True)
@@ -229,9 +245,20 @@ class AssetsTab:
                     return {"fehler": t("No assets scope granted – "
                                         "re-link this character."),
                             "orte": {}}
-                return {"fehler": None,
-                        "orte": char_assets.orte_mengen(
-                            esi.fetch_assets_raw(client_id, cid))}
+                roh = esi.fetch_assets_raw(client_id, cid)
+                # (emm1890) WORIN es liegt. Der eigene Name eines Containers
+                # oder Schiffs kommt extra von EVE; ohne Antwort bleibt der
+                # Typ-Name ("Enormous Freight Container") stehen.
+                plaetze, beh = char_assets.orte_plaetze(roh), {}
+                ids = sorted(char_assets.behaelter_ids(plaetze))
+                if ids:
+                    try:
+                        beh = esi.fetch_asset_names(client_id, cid, ids) or {}
+                    except Exception:
+                        beh = {}
+                return {"fehler": None, "plaetze": plaetze,
+                        "behaelter": {int(k): v for k, v in beh.items() if v},
+                        "orte": char_assets.orte_mengen(roh)}
             # NEBENEINANDER STATT NACHEINANDER (emm866, Nutzer: "das
             # laden ... dauert lange"; Assets je Charakter sind mehrere
             # ESI-Seiten): dieselbe Schiene wie das Portfolio.
@@ -241,6 +268,8 @@ class AssetsTab:
                 e = {"name": _namen_je.get(int(cid), str(cid)),
                      "fehler": (_r or {}).get("fehler") if _f is None
                      else str(_f)[:120],
+                     "plaetze": (_r or {}).get("plaetze") or {},
+                     "behaelter": (_r or {}).get("behaelter") or {},
                      "orte": (_r or {}).get("orte") or {}}
                 for mengen in e["orte"].values():
                     tids.update(mengen)
@@ -373,25 +402,22 @@ class AssetsTab:
         self._as_raster.setze(karten)
 
     def _assets_karte(self, cid, e, orte, namen, ortsnamen, sucht):
-        card = QFrame(); card.setObjectName("Card")
+        from .plan_karte import ZeilenKarte, titel_stil      # emm1759
+        card = ZeilenKarte(theme.AMBER)
         card.setMinimumWidth(360)
-        v = QVBoxLayout(card)
-        v.setContentsMargins(12, 10, 12, 10); v.setSpacing(5)
-        kopf = QHBoxLayout(); kopf.setSpacing(8)
+        v, kopf = card.inhalt, card.kopfzeile
         name = QLabel(str(e.get("name") or cid))
         # AMBER statt Cyan (emm865, Nutzer: "Ich wuensche Alle
         # uebertitel auch Columnnamen in Amber farbe nicht in diesen
         # Cyan blau") - gilt fuer DIESEN Reiter; die anderen Reiter
         # behalten ihre Farben, bis er es dort auch sagt.
-        name.setStyleSheet(f"color:{theme.AMBER}; font-weight:800; "
-                           f"font-size:{theme.FS_H2};")
+        titel_stil(name, QColor(theme.AMBER))
         kopf.addWidget(name)
         kopf.addStretch()
         _n_st = sum(len(m) for m in orte.values())
         zahl = QLabel(t("{n} item type(s)").format(n=_n_st))
         zahl.setObjectName("Muted")
         kopf.addWidget(zahl)
-        v.addLayout(kopf)
         if e.get("fehler"):
             fz = QLabel(t("ESI error: {e}").format(e=e["fehler"]))
             fz.setWordWrap(True)
@@ -426,6 +452,10 @@ class AssetsTab:
             tbl.verticalHeader().setVisible(False)
             tbl.setEditTriggers(QTableWidget.NoEditTriggers)
             tbl.setVisible(auf)
+            # (emm1890) Plaetze dieses Ortes haengen an der Tabelle: das
+            # Aufklappen (`_assets_ort_klappen`) braucht sie auch.
+            tbl._plaetze1890 = ((e.get("plaetze") or {}).get(ort) or {},
+                                e.get("behaelter") or {})
             if auf:
                 self._assets_ort_fuellen(tbl, mengen, namen)
             v.addWidget(tbl)
@@ -448,6 +478,26 @@ class AssetsTab:
         tbl.setVisible(not auf)
         icons.klapp_setzen(kn, not auf, f"{onm} · {len(mengen)}")
 
+    @staticmethod
+    def _assets_platz_text(kette, namen, behaelter):
+        """"Fuel (Enormous Freight Container) in Kohle (Rhea), Fleet hangar" -
+        von innen nach aussen; "" = lose im Hangar (emm1890)."""
+        art = {"fitted": t("Fitted"), "cargo": t("Cargo hold"),
+               "fleet": t("Fleet hangar"), "ships": t("Ship hangar"),
+               "drones": t("Drone bay"), "fighters": t("Fighter bay"),
+               "fuel": t("Fuel bay"), "hold": t("Special hold"),
+               "safety": t("Asset safety"), "deliveries": t("Deliveries")}
+        teile = []
+        for iid, tid, bucht in kette:
+            typ = str((namen or {}).get(tid) or f"#{tid}") if iid else ""
+            eigen = str((behaelter or {}).get(iid) or "").strip()
+            nm = f"{eigen} ({typ})" if eigen and eigen != typ else typ
+            teile.append(", ".join(x for x in (nm, art.get(bucht, "")) if x))
+        text = teile[0] if teile else ""
+        for aussen in teile[1:]:
+            text = t("{inner} in {outer}").format(inner=text, outer=aussen)
+        return text
+
     def _assets_ort_fuellen(self, tbl, mengen, namen):
         # KOMPAKT (emm865, Nutzer-Screenshot: "Beim ausklappen des
         # Dropdowns sieht man nicht alles. 'ITEM' muss nicht so gross
@@ -463,20 +513,41 @@ class AssetsTab:
             f"padding:1px 4px;}}")
         hh.setFixedHeight(20)
         tbl.verticalHeader().setDefaultSectionSize(22)
-        zeilen = sorted(((int(q), str(namen.get(int(t_)) or f"#{t_}"))
+        zeilen = sorted(((int(q), str(namen.get(int(t_)) or f"#{t_}"), t_)
                          for t_, q in (mengen or {}).items()),
                         key=lambda z: (-z[0], z[1].lower()))
+        # (emm1890) UNTER DEM ITEM, WORIN ES LIEGT: je Container oder Schiff
+        # eine leise Zeile mit seiner Menge. Liegt alles lose im Hangar,
+        # bleibt es bei der einen Zeile.
+        plaetze, beh = getattr(tbl, "_plaetze1890", None) or ({}, {})
+        if plaetze:
+            mit = []
+            for q, nm, t_ in zeilen:
+                mit.append((q, nm, None))
+                wo = [(m, self._assets_platz_text(k, namen, beh)
+                       or t("Loose in the hangar"))
+                      for k, m in (plaetze.get(t_) or {}).items()]
+                if len(wo) > 1 or any(plaetze.get(t_) or {}):
+                    mit += [(m, w, True) for m, w in sorted(
+                        wo, key=lambda z: (-z[0], z[1].lower()))]
+            zeilen = mit
         tbl.setRowCount(len(zeilen))
-        for i, (q, nm) in enumerate(zeilen):
-            it = QTableWidgetItem(nm)
+        leise = QColor(theme.MUTED)
+        for i, (q, nm, was) in enumerate(zeilen):
+            platz = was is True            # Zeile "worin es liegt"
+            it = QTableWidgetItem(f"    ↳ {nm}" if platz else nm)
             it.setToolTip(nm)
             tbl.setItem(i, 0, it)
             qi = QTableWidgetItem(f"{q:,}")
             qi.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             tbl.setItem(i, 1, qi)
+            if platz:
+                it.setForeground(leise); qi.setForeground(leise)
         tbl.resizeColumnsToContents()
         from PySide6.QtWidgets import QHeaderView
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        # Bis 8 Zeilen ganz zu sehen, darueber scrollt die Tabelle.
+        # Bis 8 Zeilen ganz zu sehen, darueber scrollt die Tabelle (emm1890:
+        # 14 mit den Zeilen, worin etwas liegt).
         tbl.setFixedHeight(2 * tbl.frameWidth() + 20
-                           + 22 * min(8, max(1, len(zeilen))))
+                           + 22 * min(14 if plaetze else 8,
+                                      max(1, len(zeilen))))

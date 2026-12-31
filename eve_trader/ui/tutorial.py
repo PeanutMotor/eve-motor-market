@@ -8,18 +8,20 @@ Dialog wuerde genau das verhindern.
 AUFBAU (mit dem Nutzer abgestimmt):
   * kleines Fenster neben dem Element, um das es geht; das Element bekommt
     einen farbigen Rahmen
-  * hoechstens zwei Saetze je Schritt - "keine Textueberflutung"
+  * kurze Saetze, hoechstens 150 Zeichen - "keine Textueberflutung"
   * Schrittzaehler ("5 / 15"), Knoepfe Zurueck / Weiter / Abbrechen
   * zwei Zweige: Trading und Industrie; am Ende wird der andere angeboten
   * jederzeit abbrechbar und ueber den Knopf links unten neu startbar
 """
 
-from PySide6.QtCore import Qt, QPoint, QTimer
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout, QWidget)
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ..sprache import t
-from . import icons, theme
+from . import cockpit, icons, theme
+from .cockpit import HoloKarte
 
 
 def lage_am_hilfe_knopf(links, oben, breite, hoehe, popup_breite,
@@ -76,6 +78,31 @@ def lage_bei_grossem_element(ax, ay, aw, ah, b, h, f_links, f_unten):
     return (ax + aw + 12, y)        # am linken Rand: rechts daneben
 
 
+def rahmen_um(widget):
+    """Rechteck des Leucht-Rahmens in Fenster-Koordinaten: 3 px um das
+    Element - und nur um den Teil, der zu SEHEN ist (emm1683). Ein langes
+    Kartenfeld steckt in einem Rollbereich; der Rahmen lief sonst ueber
+    Spalte, Kopfzeile und Fensterrand hinaus."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QAbstractScrollArea
+    oben = widget.window()
+    r = QRect(widget.mapTo(oben, QPoint(0, 0)), widget.size())
+    p = widget.parentWidget()
+    while p is not None and p is not oben:
+        if isinstance(p, QAbstractScrollArea):
+            v = p.viewport()
+            s = r.intersected(QRect(v.mapTo(oben, QPoint(0, 0)), v.size()))
+            if not s.isEmpty():
+                r = s
+            elif v.isVisible() and v.height() > 0:
+                # weggerollt (emm1697): der Rahmen lag sonst quer ueber
+                # fremden Karten - gemessen im 1000er Bauplan-Fenster, wo ein
+                # Schritt auf zwei Karten der Spalte zeigt
+                return QRect()
+        p = p.parentWidget()
+    return r.adjusted(-3, -3, 3, 3)
+
+
 def schritte(zweig):
     """Die Schrittfolge eines Zweigs.
 
@@ -96,75 +123,83 @@ def schritte(zweig):
     # Tour; "plan:<teil>" meint ein Element der ersten Plan-Karte.
     if zweig == "help:buildplan":
         return [
+            # (emm1784, Nutzer 28.12.2026: "damit er schritt fuer schritt den
+            # Bauplan erklaert auch von anfang an dass man der Checkliste folgen
+            # soll und diese einem bis zum ende des Bauplans durchfuehrt ...
+            # kurz und einfach"): erst die Checkliste, dann jeder Tab in ihrer
+            # Reihenfolge, zuletzt "Done".
             ("bd:dialog",
              t("The build plan"),
-             t("One product from blueprint to sale: cost, profit, materials and who builds what."),
+             t("From the blueprint to the finished product. This help shows you every step in the right order."),
              None, None),
-            ("_bd_auto_plan_cb",
+            (("bd:tab:" + t("Recipe structure"), "_bd_cl_karte"),
+             t("Follow the checklist"),
+             t("It guides you tab by tab to the end of the build plan. Amber points are open: click one and MoMa shows you where to set it."),
+             None, None),
+            (("bd:tab:" + t("Recipe structure"), "_bd_cl_karte"),
+             t("Make every point green"),
+             t("\u201eKeep it\u201c accepts what is already set. When all points are green, \u201eNext\u201c takes you to the next tab."),
+             None, None),
+            (("bd:tab:" + t("Recipe structure"), "_bd_auto_plan_cb"),
              t("Auto build plan"),
-             t("Sets up the whole plan in one go: most profit, or the fastest that still pays."),
-             None, None),
-            ("_bd_multi_klapp",
-             t("End products"),
-             t("\u201eExpand\u201c opens the list of end products: quantity, ME/TE, cost and profit per unit."),
-             None, None),
-            ("_bd_details_toggle",
-             t("Details"),
-             t("Opens the cost breakdown: where the build cost comes from \u2013 materials, job cost, invention, freight."),
-             None, None),
-            ("_bd_fokus_btn",
-             t("Focus"),
-             t("Hides the cards above the tabs so the tabs get the full height. Esc brings them back."),
+             t("The shortcut: it sets up the whole plan in one go. You still save, freeze and buy yourself."),
              None, None),
             (("bd:tab:" + t("Recipe structure"), "_bd_karte_bauenkaufen", "_bd_karte_tiefe"),
              t("Build or buy?"),
              t("Decides what you make yourself. 'Production depth' switches whole stages at once."),
              None, None),
+            (("bd:tab:" + t("Recipe structure"), "bd:card:" + t("Reprocessing"), "bd:fracht"),
+             t("Reprocessing and freight"),
+             t("Do you buy ore and refine it yourself? What does hauling cost? Both change your profit."),
+             None, None),
+            (("bd:tab:" + t("Recipe structure"), "_bd_multi_klapp"),
+             t("End products"),
+             t("Opens the list of end products, on every tab: quantity, ME/TE, cost and profit per unit."),
+             None, None),
             (("bd:tab:" + t("Invention"), "_bd_inv_auto_cb"),
              t("Invention"),
-             t("For T2: every blueprint gets its decryptor. Auto-Decryptor picks one for all blueprints at once."),
+             t("Only for T2. Pick a decryptor in \u201eAuto-Decryptor\u201c \u2013 it also shares the invention jobs out over your characters."),
              None, None),
-            ("_bd_inv_auto_btn",
-             t("Invention jobs at once"),
-             t("Auto-distribute sets for every blueprint how many invention jobs run at the same time."),
+            (("bd:tab:" + t("Invention"),),
+             t("If inventions fail"),
+             t("The plan stays as it is until all inventions are delivered. Then it adds what is missing, and the run planner warns you."),
              None, None),
             (("bd:tab:" + t("Blueprints"), "_bd_bp_kauf_btn"),
              t("Blueprints"),
-             t("Which blueprints the plan uses, with ME and TE. \u201eBuy Missing Blueprints\u201c copies the ones you lack."),
+             t("Which blueprints the plan uses and which are missing. \u201eBuy Missing Blueprints\u201c copies the ones you lack."),
              None, None),
             ("bd:tab:" + t("Materials"),
              t("Materials"),
              t("Every material of the plan: what you own, what is missing and what you build yourself."),
              None, None),
-            # (emm1428) VOR dem Einkauf - der Knopf heisst "Freeze plan - then
-            # buy" (emm1403); vorher stand der Schritt am Ende der Tour.
+            # (emm1428) VOR dem Einkauf: erst einfrieren, dann kaufen.
             (("_bd_save_btn", "_bd_frozen_btn"),
              t("Save and freeze"),
              t("Freeze before you buy: prices and quantities stay fixed. A frozen plan cannot be changed until you unfreeze it."),
              None, None),
             ("_bd_mat_copy_btn",
              t("Create a shopping list"),
-             t("Click \u201eCreate shopping list\u201c: a window shows what the plan still has to buy."),
-             None, None),
-            ("_bd_mat_copy_btn",
-             t("Buy in game"),
-             t("There \u201eCopy for Multibuy (sell orders)\u201c copies the list for EVE's Multibuy; \u201eGo to Shopping List\u201c opens the shopping list for this plan."),
+             t("Click \u201eCreate shopping list\u201c, then \u201eCopy for Multibuy (sell orders)\u201c and paste it into the Multibuy window in EVE."),
              None, None),
             ("bd:tab:" + t("Run planner"),
              t("Run planner"),
-             t("Who starts which job. Click a name or a runs button and it is copied for the game."),
+             t("Start the jobs from top to bottom. Click a name or a runs button: it is copied and you paste it in EVE."),
+             None, None),
+            ("bd:tab:" + t("Run planner"),
+             t("Blue and green dots"),
+             t("Blue: EVE shows the job as started. Green: it is finished. EVE reports this up to 5 minutes late."),
              None, None),
             ("_bd_karte_charaktere",
              t("Build characters"),
              t("Tick who may do what: End, Comp, React, Inv, Copy. Only ticked characters get jobs."),
              None, None),
-            ("bd:tab:" + t("Run planner"),
-             t("Fast or long jobs"),
-             t("Every stage has a slider in its title row: left = as fast as possible, right = long jobs on fewer slots."),
+            ("_bd_details_toggle",
+             t("Cost and profit"),
+             t("\u201eDetails\u201c shows where the build cost comes from. Click Build cost or Total profit at the top for the figures per unit."),
              None, None),
             (None,
-             t("That is the build plan"),
-             t("Open this help again any time with the \u201e?\u201c button."),
+             t("Everything delivered?"),
+             t("Then the plan is finished: click \u201eDone\u201c on its card in \u201eMy build plans\u201c. Open this help again any time with the \u201e?\u201c button."),
              None, None),
         ]
     if zweig == "help:daytrade":
@@ -175,7 +210,7 @@ def schritte(zweig):
              None, None),
             (("d_mode", "d_preset"),
              t("Strategy and presets"),
-             t("The two dropdowns decide WHAT is searched for. Start with a preset - it sets all the filters below for you."),
+             t("The two dropdowns decide WHAT is searched for. Start with a preset - it sets all the filters for you."),
              None, None),
             ("_d_filter_card",
              t("Fine filters"),
@@ -193,11 +228,11 @@ def schritte(zweig):
              t("Nothing found?"),
              t("This line counts the hits. Hover the \u24d8: it tells which filter removed how many items."),
              None, None),
-            ("top_btn",
-             t("Top 15"),
-             t("Pins the 15 best hits to the top."),
+            ("_beste_karte_day",
+             t("Best deals per day"),
+             t("Only deals with a good rating, tradability, volume and margin. A click takes you to the deal and selects it."),
              None, None),
-            (None,
+            ("_wagen_karte_day",
              t("Into the shopping list"),
              t("Right-click an item \u2192 \u201e\u2192 Shopping list\u201c. Quantity and \u201eAdd to shopping list\u201c are on the right."),
              None, None),
@@ -232,11 +267,11 @@ def schritte(zweig):
              t("Nothing found?"),
              t("This line counts the hits. Hover the \u24d8: it tells which filter removed how many items."),
              None, None),
-            ("hold_top_btn",
-             t("Top 15"),
-             t("Pins the 15 best candidates to the top."),
+            ("_beste_karte_swing",
+             t("Best deals"),
+             t("Only deals with a good rating, tradability, volume and margin. A click takes you to the deal and selects it."),
              None, None),
-            (None,
+            ("_wagen_karte_swing",
              t("Into the shopping list"),
              t("Right-click an item \u2192 \u201e\u2192 Shopping list\u201c. Quantity and \u201eAdd to shopping list\u201c are on the right."),
              None, None),
@@ -260,8 +295,8 @@ def schritte(zweig):
              t("Enter what hauling costs you per m\u00b3 and your cargo size. The profit is shown after freight."),
              None, None),
             (("rg_mode", "rg_preset"),
-             t("Sale type and preset"),
-             t("Sell order = higher price, with broker fee. Immediate = straight into buy orders. The preset sets the filters."),
+             t("Sale type and strategy"),
+             t("Sell order = higher price, with broker fee. Immediate = straight into buy orders. The strategy sets the filters."),
              None, None),
             (("rg_buyer", "rg_seller"),
              t("Who buys, who sells"),
@@ -269,7 +304,7 @@ def schritte(zweig):
              None, None),
             ("_rg_filter_card",
              t("Fine filters"),
-             t("Minimum margin, profit and demand at the destination. A preset sets them all at once."),
+             t("Minimum margin, profit and demand at the destination. A strategy sets them all at once."),
              None, None),
             ("rg_go",
              t("Load deals"),
@@ -283,11 +318,11 @@ def schritte(zweig):
              t("Nothing found?"),
              t("This line counts the hits. Hover the \u24d8: it tells which filter removed how many items."),
              None, None),
-            ("rg_top_btn",
-             t("Top 15"),
-             t("Marks the 15 best trips by profit per m\u00b3 and pins them to the top."),
+            ("_beste_karte_region",
+             t("Best deals per day"),
+             t("Only deals with a good rating, tradability, volume and margin. A click takes you to the deal and selects it."),
              None, None),
-            (None,
+            ("_wagen_karte_region",
              t("Into the shopping list"),
              t("Right-click an item \u2192 \u201e\u2192 Shopping list\u201c. Quantity and \u201eAdd to shopping list\u201c are on the right."),
              None, None),
@@ -306,17 +341,21 @@ def schritte(zweig):
              t("Load blueprints"),
              t("Reads your blueprints from EVE. A blueprint in a running job shows \u201ein job\u201c and does not count as available."),
              None, None),
-            (("bp_cb_end", "bp_cb_comp", "bp_cb_react", "bp_cb_profit", "bp_cb_invent"),
-             t("Filters"),
-             t("End products, components, reactions, profitable only \u2013 and T2 you can invent from your T1 blueprints."),
+            (("bp_cb_end", "bp_cb_comp", "bp_cb_react", "bp_cb_bpo", "bp_cb_bpc"),
+             t("What you see"),
+             t("Which kind of blueprint: end products, components, reactions, originals and copies."),
              None, None),
-            (("bp_cb_bpo", "bp_cb_bpc", "bp_cb_missing"),
-             t("Originals, copies, missing"),
-             t("\u201eShow missing\u201c adds the blueprints of the selected category that you do NOT own."),
+            (("bp_cb_invent", "bp_cb_missing", "bp_cb_profit", "bp_cb_frei", "bp_cb_bauort"),
+             t("Filters"),
+             t("The first two add blueprints: T2 you can invent, and ones you do not own. The other three hide some."),
              None, None),
             ("bp_table",
              t("The list"),
              t("Click a column header to sort. Right-click a blueprint \u2192 \u201eNew build plan\u201c."),
+             None, None),
+            ("bp_legende",
+             t("Legend"),
+             t("What the colours in the list mean. Click one to show only those rows, click again to go back."),
              None, None),
             (None,
              t("That is this page"),
@@ -359,10 +398,6 @@ def schritte(zweig):
             ("_jobs_raster",
              t("One card per character"),
              t("Its jobs: what they build and how long they still take. A finished job keeps its slot until you deliver it."),
-             None, None),
-            ("_jobs_order_btn",
-             t("Arrange yourself"),
-             t("Drag the cards where you want them. Your arrangement is kept, also after restarting."),
              None, None),
             ("_jobs_panel",
              t("Characters"),
@@ -412,13 +447,40 @@ def schritte(zweig):
              t("Open this help again any time with the \u201e?\u201c button."),
              None, None),
         ]
+    if zweig == "help:assets":                            # emm1683
+        return [
+            (None,
+             t("Assets"),
+             t("Everything your linked characters own, one card per character."),
+             None, None),
+            ("_as_raster",
+             t("The cards"),
+             t("Click a station or structure to see what is lying there."),
+             None, None),
+            ("as_search",
+             t("Search"),
+             t("Type an item name: only characters and places that hold it stay visible."),
+             None, None),
+            ("_as_panel",
+             t("Characters"),
+             t("Switch off the characters you do not want to see here."),
+             None, None),
+            ("_as_refresh_btn",
+             t("Refresh"),
+             t("Reads the assets from EVE again."),
+             None, None),
+            (None,
+             t("That is this page"),
+             t("Open this help again any time with the \u201e?\u201c button."),
+             None, None),
+        ]
     if zweig == "help:doctrines":
         return [
             (None,
              t("Doctrines"),
              t("A doctrine is a set of ship fits. This page shows how well your hub is stocked with them."),
              None, None),
-            (("_ms_hub_card", "ms_fetch_btn"),
+            (("ms_hub", "ms_fetch_btn"),
              t("Trade hub"),
              t("Where your doctrines are sold and stock is measured. \u201eFetch market\u201c loads its orders."),
              None, None),
@@ -432,7 +494,7 @@ def schritte(zweig):
              None, None),
             ("ms_scroll",
              t("The doctrine cards"),
-             t("Tick what is missing, then \u201eMulti build plan\u201c, \u201eCopy missing (multibuy)\u201c or \u201eMissing \u2192 shopping list\u201c."),
+             t("Fill the hub: \u201eSelect\u201c, then \u201eBuildplan/Shopping\u201c. Finished ships for contracts: \u201eBuild complete ships\u201c."),
              None, None),
             ("ms_docs",
              t("Overview"),
@@ -458,12 +520,12 @@ def schritte(zweig):
              t("\u201eRefresh\u201c loads your data from EVE again. MoMa also does it by itself when the data is older than 30 minutes."),
              None, None),
             (("k_wealth_c", "k_wallet_c", "k_invested_c", "k_value_c", "k_pl_c", "k_flag_c"),
-             t("Key figures"),
-             t("Total assets, wallet, what you invested, and the unrealised profit or loss of what you hold."),
+             t("Cockpit"),
+             t("The ring shows where your ISK is. Drag to turn the rings, or click a small one: profit since your last start, 7 and 30 days, P/L."),
              None, None),
             ("pf_table",
              t("The list"),
-             t("\u201eStatus\u201c says what to do: sell, hold, or no purchase price. The reason is in the cell's tooltip."),
+             t("\u201eStatus\u201c says what to do: sell, hold, no purchase price, or build material. The reason is in the cell's tooltip."),
              None, None),
             (("pf_nur_hub", "pf_markt_zeigen"),
              t("Two switches"),
@@ -491,7 +553,7 @@ def schritte(zweig):
              t("The market Eve MoMa works with. Prices, margins and deals on almost every page come from this one place."),
              None, None),
             ("g_hub", t("Where it applies"),
-             t("Daytrade, Swing, Portfolio, Sell list, Order update, Shopping list and Industry use it. Only Regional Trading picks its own two hubs."),
+             t('Daytrade, Swing, Portfolio, Sell list, Order update, Shopping list and Industry use it. Regional Trading, Firesales and Doctrines have their own.'),
              None, None),
             ("g_scan_btn", t("After switching"),
              t("Run \u201eMarket scan\u201c again after you switch \u2013 until then the pages still show the prices of the old hub."),
@@ -575,17 +637,21 @@ def schritte(zweig):
              t("Period"),
              t("How far back sales count. \u201eAll\u201c is the safest: a short period can cut off the purchases that belong to a sale."),
              None, None),
-            ("opt:pr_aus_btn",
-             t("Exclude from trading"),
-             t("For a character that does not trade, e.g. a PVP character: its purchases and sales no longer count. Click again to count them."),
+            ("opt:pr_handels_btn",
+             t("Trading characters"),
+             t("Tick who trades. Only their sales count here. What the others buy is own use and does not lower your profit."),
              None, None),
-            (("pk_margin_c", "pk_net_c", "pk_rev_c", "pk_trades_c"),
-             t("Key figures"),
-             t("Margin, net profit, revenue and number of sales - for the chosen period and selection."),
+            (("pk_net_c", "pk_margin_c", "pk_rev_c", "pk_trades_c"),
+             t("Cockpit"),
+             t("The ring shows where your revenue went. Drag to turn the rings, or click a small one: profit since your last start, 7 and 30 days."),
              None, None),
             ("pr_table",
              t("The list"),
-             t("One row per item: what you paid or what it cost to build, your average sale price and the profit. A hammer marks built items."),
+             t("One row per item: its cost, your average sale price and the profit. Hammer = built. Right-click shows the single buys and sales."),
+             None, None),
+            ("pr_table",
+             t("What counts"),
+             t("A sale only counts when MoMa knows what the item cost: a market buy or a build plan. Items from contracts, PI or loot are left out."),
              None, None),
             (None,
              t("That is this page"),
@@ -600,7 +666,12 @@ def schritte(zweig):
              None, None),
             (("sh_listen_btn", "sh_plan_art"),
              t("Shopping for"),
-             t("Tick your standard trading list and/or frozen build plans. Several plans are added up. The switch sets buy orders or sell orders."),
+             t("Choose your standard trading list or one frozen build plan. You always see one list. The switch sets buy orders or sell orders."),
+             None, None),
+            # (emm1878) seit Preise von Haus aus nur auf Knopfdruck kommen
+            (("_sh_preise_btn", "_sh_load_btn"),
+             t("Load prices"),
+             t("Fetches the current prices. It blinks when prices are missing or older than 5 minutes. Settings can load them for you."),
              None, None),
             (("sh_name", "sh_qty"),
              t("Add an item"),
@@ -624,13 +695,19 @@ def schritte(zweig):
              t("A key for \u201eNext\u201c"),
              t("Right-click \u201eNext\u201c \u2192 \u201eAssign a key \u2026\u201c. The key then presses \u201eNext\u201c even while MoMa is in the background, e.g. from inside the game."),
              None, None),
-            ("_sh_tools_btn",
-             t("Tools"),
-             t("Load prices, \u201eSuggested quantity\u201c by daily volume, and \u201eDeduct what I bought\u201c: bought quantities go down by themselves."),
+            # (emm1678) der Kasten statt des Tools-Menues
+            ("_sh_kasten",
+             t("How much to buy"),
+             t("Set share and days, e.g. 25 % of what sells in 5 days. \u201eSuggested quantity\u201c fills that in for every item of your trading list."),
              None, None),
             ("sh_table",
              t("The list"),
-             t("Select an item: below the list you get a buy order suggestion for it."),
+             t("Select an item: \u201eHow much to buy\u201c on the right shows a buy order suggestion for it."),
+             None, None),
+            # (emm1680)
+            ("_sh_fav_seite",
+             t("Favourites"),
+             t("Your lasting list with the same buttons. Right-click any item in MoMa \u2192 \u201eAdd to favourites\u201c. What you buy is not taken off here."),
              None, None),
             (None,
              t("That is this page"),
@@ -646,6 +723,11 @@ def schritte(zweig):
             ("sl_listen_btn",
              t("Selling for"),
              t("Tick your trading list and/or build plans. A plan lists its end products with build cost, hub price, profit and the price for your target margin."),
+             None, None),
+            # (emm1878) seit Preise von Haus aus nur auf Knopfdruck kommen
+            (("_sl_preise_btn", "_sl_load_btn"),
+             t("Load prices"),
+             t("Fetches the current prices. It blinks when prices are missing or older than 5 minutes. Settings can load them for you."),
              None, None),
             # (emm1394) WANN "SELL"? (Discord, Spaceballs 2: "Add that bit of
             # info to the '?' so people understand what the criteria for
@@ -666,8 +748,8 @@ def schritte(zweig):
              t("Copy prices to the game"),
              t("Copies all prices. In EVE's sell window choose \u201eImport prices from clipboard (Decimal Point)\u201c \u2013 all are set at once."),
              None, None),
-            ("_sl_tools_btn",
-             t("Tools"),
+            (("_sl_fill_btn", "_sl_hide_act"),
+             t("Fill from portfolio"),
              t("\u201eFill from portfolio\u201c rebuilds the list. \u201eHide active orders\u201c hides items this character is still buying."),
              None, None),
             ("_sell_paste_btn",
@@ -691,7 +773,7 @@ def schritte(zweig):
              None, None),
             ("ord_listen_btn",
              t("Orders for"),
-             t("Starts with your trade orders only. Tick build plans to see their orders too \u2013 the line next to it says how many are hidden."),
+             t("Starts with your trade orders only. Tick build plans to see their orders too \u2013 the cockpit says how many are hidden."),
              None, None),
             ("_ord_load_btn",
              t("Check orders"),
@@ -719,7 +801,7 @@ def schritte(zweig):
              t("Careful with that key"),
              t("While MoMa is running, the key belongs to MoMa alone \u2013 no other program reacts to it. Pick one you need nowhere else."),
              None, None),
-            ("_ord_int_cb",
+            (("_ord_step_toggle", "_ord_int_cb"),
              t("Skip if updated within"),
              t("On: \u201eNext\u201c skips orders you repriced less than this long ago. Off: every flagged order is offered again."),
              None, None),
@@ -808,6 +890,10 @@ def schritte(zweig):
              t("Limits"),
              t("Minimum price, how many contracts to check (newest first) and the minimum discount."),
              None, None),
+            ("_beste_karte_fs",
+             t("Best deals"),
+             t("Only deals with a good rating, tradability, volume and margin. A click takes you to the deal and selects it."),
+             None, None),
             ("fs_table",
              t("The list"),
              t("Profit and discount against the market value. Right-click a deal to open it in game."),
@@ -841,7 +927,7 @@ def schritte(zweig):
              t("Freeze a plan in the build plan window before buying: prices and quantities stay as they are that day."),
              None, None),
             ("plan:sell", t("Sell list"),
-             t("Puts the end products on the sell list, with the build cost as purchase price."),
+             t("Flies the end products you really built to the sell list. Works after \u201eDone\u201c."),
              None, None),
             ("bp_merge_btn", t("Merge build plans"),
              t("Tick several plans and they become one. The round arrow on the merged card splits them again."),
@@ -868,7 +954,10 @@ def schritte(zweig):
             # (Shopping list) -> HALTEN (Portfolio) -> VERKAUFEN (Sell list,
             # Order update) -> ERGEBNIS (Transactions, Profits) ->
             # NACHSCHLAGEN (Price history, Market stats - neu in der Tour).
-            # Die Texte sind unveraendert.
+            # (emm1784, Nutzer 28.12.2026: "ob dieses noch zum redesign von
+            # MoMa passt ... kurz und einfach"): neu die Karte mit den besten
+            # Deals und die Handels-Charaktere; Einkaufsliste, Verkaufsliste
+            # und Order update nennen ihren wichtigsten Knopf.
             (None, t("Welcome to EVE-MoMa"),
              t("This tour shows you the trading side in a few short steps. "
                "You can keep clicking in the tool while it runs."), None, None),
@@ -889,11 +978,15 @@ def schritte(zweig):
                "between buy and sell orders."), "deals", None),
             (("d_mode", "d_preset"), t("Strategy and presets"),
              t("The two dropdowns decide WHAT is searched for. Start with a "
-               "preset - it sets all the filters below for you."),
+               "preset - it sets all the filters for you."),
              "deals", None),
             (("deals_btn", "g_hub"), t("Load deals"),
              t("Nothing loads without a hub: the list is built for the hub "
                "selected at the top."), "deals", None),
+            (("_beste_karte_day", "_wagen_karte_day"),
+             t("Buy a good deal"),
+             t("The best deals stand on the right. Right-click an item in the list to put it into the shopping list."),
+             "deals", None),
             ("nav:swing", t("Swing Trade"),
              t("Buy low now, sell later when the price returns to normal. "
                "Needs patience, not a second station."), "swing", None),
@@ -916,16 +1009,15 @@ def schritte(zweig):
              t("The character who buys and the one who sells - their skills "
                "set the fees. The same character twice is fine."),
              "region", None),
-            ("rg_preset", t("Strategy and presets"),
-             t("The preset sets the filters - for example freight-efficient, "
+            ("rg_preset", t("Strategy"),
+             t("The strategy sets the filters - for example freight-efficient, "
                "which prefers profit per cubic metre."), "region", None),
             (("rg_go", "rg_src", "rg_tgt", "rg_buyer", "rg_seller"),
              t("Load deals"),
              t("Nothing loads until BOTH hubs are picked. The hub at the top "
                "does not matter here."), "region", None),
             ("nav:shopping", t("Shopping list"),
-             t("Your buying list for TRADING. Right-click an item in "
-               "Daytrade, Swing or Regional to put it in here."),
+             t("Everything you want to buy. \u201eSuggested quantity\u201c fills in how much, \u201eCopy multibuy\u201c copies the list for the game."),
              "shopping", None),
             ("nav:portfolio", t("Portfolio"),
              t("Shows you when to sell an item and when to hold it a "
@@ -933,16 +1025,20 @@ def schritte(zweig):
                "that off the \u201eStatus\u201c column."),
              "portfolio", None),
             ("nav:sell", t("Sell list"),
-             t("What is ready to be sold, with the price it should fetch."),
+             t("\u201eFill from portfolio\u201c brings in everything marked SELL there, with a sale price for each item."),
              "sell", None),
             ("nav:orders", t("Order update"),
-             t("Shows which of your orders were undercut and what the new "
-               "price would be."), "orders", None),
+             t("\u201eCheck orders\u201c shows which of your orders were undercut or outbid, and the new price for each."),
+             "orders", None),
             ("nav:transactions", t("Transactions"),
              t("Every buy and sell EVE reports. This is where profit comes "
                "from."), "transactions", None),
             ("nav:profit", t("Profits"),
              t("Real profit per item after your sales tax and broker fees."),
+             "profit", None),
+            ("opt:pr_handels_btn",
+             t("Trading characters"),
+             t("Tick who trades. Only their sales count here. What the others buy is own use and does not lower your profit."),
              "profit", None),
             ("nav:market", t("Price history"),
              t("The price of a single item over time - useful before you "
@@ -965,26 +1061,36 @@ def schritte(zweig):
            "your starting point."), "build", None),
         (("bau:3", "_struct_add_btn", "_struct_link_btn"),
          t("Structures first"),
-         t("Without a structure nothing is calculated correctly. Add yours "
-           "now - and do not forget to enter the rigs, they change your "
-           "material use."), "build", None),
+         t("Add the places you build in, with their rigs. Only then material, time and job cost are right."), "build", None),
         (("bau:0", "b_compute_btn"), t("Scanner"),
-         t("Finds what is worth building right now, from the market data."),
+         t("Finds what is worth building right now. Right-click an item \u2192 \u201eOpen build plan\u201c."),
          "build", None),
         (("bau:1", "bp_refresh_btn", "g_sde_btn"), t("My blueprints"),
-         t("The button on this page fetches YOUR blueprints from EVE; the one "
-           "at the top loads the recipe data. It also shows what the T2 "
-           "version of your T1 blueprint would earn."), "build", None),
+         t("\u201eLoad blueprints\u201c fetches YOUR blueprints from EVE. \u201eLoad SDE\u201c at the top loads the recipes for everything."), "build", None),
         ("_bau_newplan_btn", t("Create a build plan"),
-         t("Three ways: right-click a blueprint in the scanner or in My "
-           "blueprints, or click 'New build plan' here."), "build", None),
+         t("Right-click a blueprint in the scanner or in My blueprints, or click \u201eNew build plan\u201c here."), "build", None),
         (("_bau_newplan_btn", "_picker_open_btn"), t("Open a build plan now"),
          t("Click the highlighted button and type an item, for example "
            "\u201eRetribution\u201c - the next steps then explain the tabs on "
            "YOUR plan."), "build", "bauplan_offen"),
+        # (emm1784, Nutzer 28.12.2026) DIE CHECKLISTE ZUERST - sie fuehrt
+        # durch den Bauplan; danach je Tab EIN Schritt, in ihrer Reihenfolge
+        # (einfrieren und einkaufen vor dem Runplaner), dieselben Texte wie
+        # hinter dem "?" des Bauplans.
+        (("bd:tab:" + t("Recipe structure"), "_bd_cl_karte"),
+         t("Follow the checklist"),
+         t("It guides you tab by tab to the end of the build plan. Amber points are open: click one and MoMa shows you where to set it."),
+         None, None),
+        (("bd:tab:" + t("Recipe structure"), "_bd_cl_karte"),
+         t("Make every point green"),
+         t("\u201eKeep it\u201c accepts what is already set. When all points are green, \u201eNext\u201c takes you to the next tab."),
+         None, None),
+        (("bd:tab:" + t("Recipe structure"), "_bd_auto_plan_cb"),
+         t("Auto build plan"),
+         t("The shortcut: it sets up the whole plan in one go. You still save, freeze and buy yourself."),
+         None, None),
         ("bd:tab:" + t("Recipe structure"), t("Recipe structure"),
-         t("The full tree from the finished item down to ore. Blue means you "
-           "build it, grey means you buy it."), None, None),
+         t("The full tree from the finished item down to ore. The column \u201eAction\u201c says whether you build or buy it."), None, None),
         # DER REITER GEHOERT ZUM SCHRITT (Nutzer-Befund 16.09.2026): "gehe ich
         # Back einen Schritt zurueck, haengt es im Invention-Tab fest". Die
         # Karte "Build or buy?" steht neben der REZEPTSTRUKTUR, schaltete den
@@ -999,23 +1105,100 @@ def schritte(zweig):
          t("Build or buy?"),
          t("Decides what you make yourself. 'Production depth' switches whole "
            "stages at once."), None, None),
-        ("bd:tab:" + t("Invention"), t("Invention"),
-         t("For T2: how many attempts you need, which decryptor, and how many "
-           "datacores that costs."), None, None),
-        ("bd:tab:" + t("Blueprints"), t("Blueprints"),
-         t("Which of your blueprints the plan uses, with their ME and TE."),
+        ("bd:tab:" + t("Invention"),
+         t("Invention"),
+         t("Only for T2. Pick a decryptor in \u201eAuto-Decryptor\u201c \u2013 it also shares the invention jobs out over your characters."),
          None, None),
-        (("bd:tab:" + t("Materials"), "_bd_mat_copy_btn"), t("Materials"),
-         t("What is missing and what is covered. 'Create shopping list' puts exactly that onto your shopping list."), None, None),
-        ("bd:tab:" + t("Run planner"), t("Run planner"),
-         t("Splits the jobs across your characters by skills and free job "
-           "slots."), None, None),
-        (("_bd_save_btn", "_bd_frozen_btn"), t("Save and freeze"),
-         t("Freeze before you buy: prices and quantities stay fixed. A frozen plan cannot be changed until you unfreeze it."), None, None),
+        ("bd:tab:" + t("Blueprints"),
+         t("Blueprints"),
+         t("Which blueprints the plan uses and which are missing. \u201eBuy Missing Blueprints\u201c copies the ones you lack."),
+         None, None),
+        ("bd:tab:" + t("Materials"),
+         t("Materials"),
+         t("Every material of the plan: what you own, what is missing and what you build yourself."),
+         None, None),
+        (("_bd_save_btn", "_bd_frozen_btn"),
+         t("Save and freeze"),
+         t("Freeze before you buy: prices and quantities stay fixed. A frozen plan cannot be changed until you unfreeze it."),
+         None, None),
+        (("bd:tab:" + t("Materials"), "_bd_mat_copy_btn"),
+         t("Create a shopping list"),
+         t("Click \u201eCreate shopping list\u201c, then \u201eCopy for Multibuy (sell orders)\u201c and paste it into the Multibuy window in EVE."),
+         None, None),
+        ("bd:tab:" + t("Run planner"),
+         t("Run planner"),
+         t("Start the jobs from top to bottom. Click a name or a runs button: it is copied and you paste it in EVE."),
+         None, None),
+        # ZURUECK IM HAUPTFENSTER: der Bauplan geht dafuer zu (s. `zeigen`).
+        ("bau:2",
+         t("My build plans"),
+         t("Your saved plans. When everything is delivered, click \u201eDone\u201c and then \u201eSell list\u201c on the card."),
+         "build", None),
+        ("bau:4",
+         t("Industry jobs"),
+         t("All running jobs of all your characters, and which slots are free."),
+         "build", None),
+        ("bau:6",
+         t("Stock locations"),
+         t("Where the material of your build plans is lying: character, hangar and container."),
+         "build", None),
         (None, t("That is the industry side"),
          t("You can start this tour again any time with the button on the "
            "bottom left."), "portfolio", None),
     ]
+
+
+class TourKarte(HoloKarte):
+    """Der Grund des Tour-Fensters: wie jede Karte, nur golden und deutlich
+    dunkler als das Werkzeug dahinter (Nutzer, Sitzung 17: "es laesst sich
+    kaum unterscheiden") - #03060B liegt klar unter BG (emm1851)."""
+
+    DUNKEL = theme.TOUR_GRUND
+    _titel = None
+
+    def __init__(self):
+        super().__init__(amber=True)
+
+    def unter(self, titel):
+        """Unter `titel` liegt der Strich der Kartentitel."""
+        self._titel = titel
+
+    def _malen(self):
+        d = self.devicePixelRatioF()
+        pm = QPixmap(self.size() * d)
+        pm.setDevicePixelRatio(d)
+        pm.fill(QColor(self.DUNKEL))
+        w, h = self.width(), self.height()
+        gold = QColor(theme.AMBER)
+        p = QPainter(pm)
+        if not cockpit.KLASSISCH:
+            g = QLinearGradient(0, 0, 0, 60)
+            gold.setAlpha(44)
+            g.setColorAt(0, gold)
+            gold.setAlpha(0)
+            g.setColorAt(1, gold)
+            p.fillRect(QRectF(0, 0, w, 60), g)
+            cockpit.waben_malen(p, self)
+        gold.setAlpha(255)
+        p.setPen(QPen(gold, 2))
+        p.drawRect(QRectF(1, 1, w - 2, h - 2))
+        p.end()
+        self._grund = (self._stand(), pm)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self._titel is None or cockpit.KLASSISCH:
+            return
+        y = self._titel.geometry().bottom() + 4
+        g = QLinearGradient(16, 0, self.width() - 16, 0)
+        gold = QColor(theme.AMBER)
+        gold.setAlpha(150)
+        g.setColorAt(0, gold)
+        gold.setAlpha(0)
+        g.setColorAt(1, gold)
+        p = QPainter(self)
+        p.fillRect(QRectF(16, y, self.width() - 32, 1.4), g)
+        p.end()
 
 
 class TutorialFenster(QFrame):
@@ -1077,20 +1260,28 @@ class TutorialFenster(QFrame):
         # Sitzung 17: "es laesst sich kaum unterscheiden ... die Umrandung in
         # unserer Icon-Goldfarbe faende ich schoener"). #03060B liegt klar
         # unter BG (#080D16); das Gold stammt aus dem Programmsymbol.
-        self.setStyleSheet(
-            f"#TutorFrame{{background:#03060B; "
-            f"border:2px solid {theme.AMBER}; border-radius:{theme.RAD_GROSS};}}")
-        self.setFixedWidth(380)
-
-        v = QVBoxLayout(self)
-        v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(8)
+        # SEIT 29.12.2026 (emm1851) IM RAHMEN VON EVE MOMA - Winkel, Waben,
+        # Titelstreifen, dieselben Knoepfe (Nutzer: "Das Tutorial hat auch
+        # einaltes Design, mach dieses auch nach neuem moma design"). Dunkler
+        # als das Werkzeug und golden bleibt es (`TourKarte`).
+        self.setFixedWidth(400)
+        _aussen = QVBoxLayout(self)
+        _aussen.setContentsMargins(0, 0, 0, 0)
+        self.karte = TourKarte()
+        _aussen.addWidget(self.karte)
+        v = self.karte.inhalt
+        v.setContentsMargins(16, 12, 16, 14)
+        v.setSpacing(9)
+        _kopf = QHBoxLayout()
+        _kopf.setSpacing(10)
         self.titel = QLabel("")
         self.titel.setWordWrap(True)
         self.titel.setStyleSheet(
-            f"color:{theme.GOLD_HELL}; font-size:19px; font-weight:700; "
-            f"background:transparent;")
-        v.addWidget(self.titel)
+            f"color:{theme.AMBER}; font-size:19px; font-weight:800; "
+            f"letter-spacing:1px; background:transparent;")
+        _kopf.addWidget(self.titel, 1)
+        v.addLayout(_kopf)
+        self.karte.unter(self.titel)
         self.text = QLabel("")
         self.text.setWordWrap(True)
         self.text.setStyleSheet(
@@ -1103,11 +1294,17 @@ class TutorialFenster(QFrame):
         self._link_zurueck = None
         v.addWidget(self.text)
 
-        z = QHBoxLayout()
         self.zaehler = QLabel("")
         self.zaehler.setStyleSheet(
             f"color:{theme.MUTED}; font-size:13px; background:transparent;")
-        z.addWidget(self.zaehler)
+        _kopf.addWidget(self.zaehler, 0, Qt.AlignTop)
+        z = QHBoxLayout()
+        z.setSpacing(8)
+        _ab = QPushButton(t("Cancel tour"))
+        _ab.setObjectName("NavGhost")
+        _ab.setIcon(icons.icon("close"))
+        _ab.clicked.connect(self.abbrechen)
+        z.addWidget(_ab)
         z.addStretch()
         self.zurueck_btn = QPushButton(t("Back"))
         self.zurueck_btn.setObjectName("NavGhost")
@@ -1118,13 +1315,15 @@ class TutorialFenster(QFrame):
         self.weiter_btn.setIcon(icons.icon("arrow_right"))
         self.weiter_btn.clicked.connect(self.weiter)
         z.addWidget(self.weiter_btn)
+        v.addSpacing(3)
         v.addLayout(z)
-
-        _ab = QPushButton(t("Cancel tour"))
-        _ab.setObjectName("NavGhost")
-        _ab.setIcon(icons.icon("close"))
-        _ab.clicked.connect(self.abbrechen)
-        v.addWidget(_ab)
+        from .plan_karte import knopf_haut
+        knopf_haut(_ab, "RED")
+        knopf_haut(self.zurueck_btn, "CYAN")
+        knopf_haut(self.weiter_btn, "AMBER", voll=True)
+        # Leertaste/Enter gehoeren "Next", nicht "Cancel tour"
+        _ab.setFocusPolicy(Qt.NoFocus)
+        self.zurueck_btn.setFocusPolicy(Qt.NoFocus)
 
         self.zeigen()
         self.show()
@@ -1200,6 +1399,13 @@ class TutorialFenster(QFrame):
                 return self.mw._hilfe_plan_widget(name[5:])
             except Exception:
                 return None
+        if name == "bd:fracht":                    # (emm1784) Karte Transport
+            return getattr(getattr(self.mw, "_bd_seite", None), "fracht", None)
+        if name.startswith("bd:card:"):           # (emm1784) ueber ihren Titel
+            try:
+                return self.mw._cl_karte_mit_titel(name[8:])
+            except (AttributeError, RuntimeError):
+                return None
         if name == "bd:dialog":
             # Die Bauplan-Schritte gehoeren zum EIGENEN Fenster - das Tutorial
             # soll dort stehen, nicht mittig im Hauptfenster.
@@ -1211,6 +1417,14 @@ class TutorialFenster(QFrame):
         return getattr(self.mw, name, None)
 
     # ---- Warten und Blinken --------------------------------------------
+    def _in_bauplan_spalte(self, w):
+        """Steckt `w` in der rechten Spalte des Bauplan-Fensters?"""
+        try:
+            _s = getattr(self.mw, "_bd_seite", None)
+            return _s is not None and _s.rechts.isAncestorOf(w)
+        except RuntimeError:              # Fenster schon zu
+            return False
+
     def _bedingung_erfuellt(self, was):
         """Ist die Bedingung dieses Schritts erfuellt?"""
         if not was:
@@ -1282,7 +1496,12 @@ class TutorialFenster(QFrame):
         # (emm1358) NUR DIE GROSSE TOUR schliesst am Ende den Bauplan -
         # eine Hilfe-Tour ("help:...") laesst ein offenes Bauplan-Fenster
         # in Ruhe.
-        if self.i == len(self.schritte) - 1 and not self.ist_hilfe:
+        # (emm1784) Auch ein Schritt, der NACH dem Bauplan ins Hauptfenster
+        # fuehrt ("My build plans"), macht ihn zu - er laege sonst davor.
+        if not self.ist_hilfe and (
+                self.i == len(self.schritte) - 1
+                or (tab and any(_st[4] == "bauplan_offen"
+                                for _st in self.schritte[:self.i]))):
             _d = getattr(self.mw, "_bd_dialog", None)
             try:
                 if _d is not None and _d.isVisible():
@@ -1388,6 +1607,25 @@ class TutorialFenster(QFrame):
             QTimer.singleShot(0, lambda: _mw._tutorial_anderer_zweig(_zweig))
 
     # ---- Hervorheben und Platzieren ------------------------------------
+    def _reiter_zeigen(self, w):
+        """Ist `w` die Seite eines Reiters, der nicht vorn steht: nach vorn
+        holen (emm1680 - "Orders running out" und "Favourites" bekamen sonst
+        keinen Rahmen). Der naechste Schritt stellt den Reiter zurueck."""
+        _st = w.parentWidget()
+        _tw = _st.parentWidget() if _st is not None else None
+        if (isinstance(_tw, QTabWidget) and _tw.indexOf(w) >= 0
+                and _tw.currentWidget() is not w):
+            self._reiter_vorher = (_tw, _tw.currentIndex())
+            _tw.setCurrentWidget(w)
+
+    def _reiter_zurueck(self):
+        _v, self._reiter_vorher = getattr(self, "_reiter_vorher", None), None
+        if _v is not None:
+            try:
+                _v[0].setCurrentIndex(_v[1])
+            except RuntimeError:
+                pass
+
     def _hervorheben(self, w):
         """Rahmen UEBER die Elemente legen, nicht in ihren Stil schreiben.
 
@@ -1408,6 +1646,7 @@ class TutorialFenster(QFrame):
             except RuntimeError:
                 pass
         self._rahmen, self._hervor = [], []
+        self._reiter_zurueck()
         for _w in ([w] if w is not None and not isinstance(w, (list, tuple))
                    else list(w or [])):
             if _w is None:
@@ -1417,16 +1656,19 @@ class TutorialFenster(QFrame):
                 # (z. B. die Trefferzeile, solange sie leer ist) - der
                 # Rahmen laege sonst an einer alten Stelle. Der Schritt
                 # wird trotzdem gezeigt.
+                self._reiter_zeigen(_w)
                 if _w.isHidden():
                     continue
+                # (emm1679) steckt es in der rechten Spalte einer Seite,
+                # wird sie aufgeklappt und dorthin gerollt
+                from .seiten_aufbau import in_spalte_zeigen
+                in_spalte_zeigen(_w)
                 # AN DAS FENSTER DES ELEMENTS, nicht immer ans Hauptfenster:
                 # ein Element im Bauplan-Fenster braucht seinen Rahmen DORT,
                 # sonst laege er hinter dem Bauplan (Nutzer-Fund).
                 _r = QWidget(_w.window())
                 _r.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-                _p = _w.mapTo(_w.window(), QPoint(0, 0))
-                _r.setGeometry(_p.x() - 3, _p.y() - 3,
-                               _w.width() + 6, _w.height() + 6)
+                _r.setGeometry(rahmen_um(_w))
                 _r.show()
                 _r.raise_()
                 self._rahmen.append(_r)
@@ -1451,6 +1693,20 @@ class TutorialFenster(QFrame):
         if not _n:
             return False
         _namen = list(_n) if isinstance(_n, (list, tuple)) else [_n]
+        # (emm1784) EIN TAB, DEN DIESER BAUPLAN NICHT HAT (T1: kein
+        # "Invention"): der Schritt der Hilfe faellt weg - vorher erklaerte
+        # sie ihn trotzdem und zeigte auf das ganze Fenster.
+        for _x in _namen:
+            if str(_x).startswith("bd:tab:"):
+                try:
+                    _tw = getattr(self.mw, "_bd_tabs_w", None)
+                    if _tw is not None and not any(
+                            _tw.isTabVisible(_i)
+                            and _tw.tabText(_i).strip() == str(_x)[7:].strip()
+                            for _i in range(_tw.count())):
+                        return True
+                except RuntimeError:
+                    pass
         for _x in _namen:
             if str(_x).startswith(("nav:", "bau:", "bd:", "rail:")):
                 return False
@@ -1581,7 +1837,10 @@ class TutorialFenster(QFrame):
                     else:
                         x, y = _r.left() - _b - 12, _r.top()
                 elif (_win is not self.mw and _r.width() > 0
-                        and _a_links.x() >= _r.left() + (_r.width() * 2) // 3):
+                        and (_a_links.x() >= _r.left() + (_r.width() * 2) // 3
+                             # (emm1694) im kleinen Fenster beginnt die
+                             # rechte Spalte schon frueher
+                             or self._in_bauplan_spalte(_anker))):
                     x, y = _a_links.x() - _b - 12, _a_links.y()
                 # (emm1365) HILFE-TOUR: UNTER DEM ELEMENT IST KEIN PLATZ
                 # MEHR IM FENSTER (Liste, Kartenfeld, Seitenleiste) - dann
@@ -1602,6 +1861,18 @@ class TutorialFenster(QFrame):
                     _win = self.mw
                 _r = _win.frameGeometry()
                 x, y = _r.center().x() - _b // 2, _r.center().y() - _h // 2
+            # (emm1680) DAS ELEMENT STECKT IN DER RECHTEN SPALTE EINER SEITE:
+            # links neben die Spalte, auf seine Hoehe. Darunter laegen die
+            # naechsten Karten, und am Fensterrand ragte das Popup hinaus.
+            if _hk is None and _anker is not None:
+                from .seiten_aufbau import spalte_von
+                _sp1680 = spalte_von(_anker)
+                if _sp1680 is not None:
+                    _erst = min(_sicht, key=lambda w: w.mapToGlobal(
+                        QPoint(0, 0)).y() if spalte_von(w) else 10 ** 6)
+                    x = _sp1680.mapToGlobal(QPoint(0, 0)).x() - _b - 16
+                    y = min(_erst.mapToGlobal(QPoint(0, 0)).y(),
+                            _r.bottom() - _h - 12)
             # (emm1489) TOUR EINER SEITENLEISTE: neben die Leiste, auf
             # Hoehe des Eintrags (bzw. des "?"-Knopfs bei Einleitung und
             # Schluss) - s. `lage_neben_leiste`.
@@ -1769,9 +2040,7 @@ class TutorialFenster(QFrame):
                     if not _w.isVisible():
                         _r.hide()
                         continue
-                    _p = _w.mapTo(_w.window(), QPoint(0, 0))
-                    _r.setGeometry(_p.x() - 3, _p.y() - 3,
-                                   _w.width() + 6, _w.height() + 6)
+                    _r.setGeometry(rahmen_um(_w))
                     _r.show()
                     _r.raise_()
                 except RuntimeError:

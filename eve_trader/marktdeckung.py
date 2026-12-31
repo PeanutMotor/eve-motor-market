@@ -173,6 +173,22 @@ def fracht_vergleich(jita_preis, hier_preis, fracht_stk):
     return erg
 
 
+def auffuell_gewinn(jita_preis, hier_preis, fracht_stk,
+                    aufschlag_pct=AUFSCHLAG_STANDARD, gebuehr=0.0):
+    """Gewinn je Stueck, wenn man es in Jita kauft, herbringt und HIER
+    verkauft (emm1779) - oder None, wenn Jita-Preis oder Fracht fehlen.
+
+    Verkauft wird zum guenstigsten Angebot am Platz, aber nie ueber dem
+    Preisdeckel: teurer zaehlt es nicht als Bestand der Doctrine. Liegt hier
+    gar nichts, gilt der Deckel. `gebuehr` = Steuer + Broker als Anteil."""
+    deckel = grenzpreis(jita_preis, aufschlag_pct)
+    if deckel is None or fracht_stk is None:
+        return None
+    hier = float(hier_preis or 0.0)
+    verkauf = min(hier, deckel) if hier > 0 else deckel
+    return verkauf * (1.0 - float(gebuehr)) - float(jita_preis) - fracht_stk
+
+
 def fit_deckung(bedarf, buch, jita_preise=None,
                 aufschlag_pct=AUFSCHLAG_STANDARD, ziel=10):
     """Wie viele KOMPLETTE Exemplare dieses Fits sind am Platz kaufbar?
@@ -256,11 +272,16 @@ def fit_deckung(bedarf, buch, jita_preise=None,
 
 def doctrine_deckung(doctrine, buch, jita_preise=None,
                      aufschlag_pct=AUFSCHLAG_STANDARD):
-    """Deckung einer ganzen Doctrine: das SCHWAECHSTE Fit entscheidet.
+    """Deckung einer ganzen Doctrine: komplette SAETZE, jeden Fit einmal.
 
     Begruendung wie beim Fit selbst - eine Doctrine, bei der ein Fit
     fehlt, ist nicht geflogen. `je_fit` traegt die Einzelwerte fuer die
-    Aufklappansicht."""
+    Aufklappansicht.
+
+    GETEILTE TEILE ZAEHLEN EINMAL (emm1809): vorher galt das schwaechste
+    Fit FUER SICH. Brauchen zwei Fits dasselbe Teil und liegen davon genug
+    fuer einen da, standen beide auf 100 % - die Doctrine auch, waehrend
+    die Zeile des Teils darunter 50 % sagte."""
     from . import doctrinen as _d
     fits = (doctrine or {}).get("fits") or []
     ziel = (doctrine or {}).get("ziel") or _d.ZIEL_STANDARD
@@ -268,7 +289,7 @@ def doctrine_deckung(doctrine, buch, jita_preise=None,
         return {"fits": 0, "pct": 0.0, "je_fit": [], "positionen": [],
                 "engpaesse": [], "ohne_preis": [], "wucher": [],
                 "fehlt_ganz": [], "ziel": ziel}
-    je_fit, schwach = [], None
+    je_fit = []
     ids = {"ohne_preis": [], "wucher": [], "fehlt_ganz": []}
     # EIN ITEM, EINE ZEILE - auch wenn mehrere Fits der Doctrine es
     # brauchen: dann addieren sich die Mengen je Fit, denn der Markt
@@ -281,7 +302,6 @@ def doctrine_deckung(doctrine, buch, jita_preise=None,
         erg["schiff"] = f.get("schiff") or ""
         erg["name"] = f.get("name") or ""
         je_fit.append(erg)
-        schwach = erg["fits"] if schwach is None else min(schwach, erg["fits"])
         for k in ids:
             for x in erg[k]:
                 if x not in ids[k]:
@@ -289,8 +309,7 @@ def doctrine_deckung(doctrine, buch, jita_preise=None,
         for t, q in _bed.items():
             sammel[t] = sammel.get(t, 0) + q
     gesamt = fit_deckung(sammel, buch, jita_preise, aufschlag_pct, ziel)
-    schwach = max(0, int(schwach or 0))
-    return {"fits": schwach, "pct": schwach * 100.0 / max(1, int(ziel)),
+    return {"fits": gesamt["fits"], "pct": gesamt["pct"],
             "je_fit": je_fit, "ziel": ziel,
             "positionen": gesamt["positionen"],
             "engpaesse": gesamt["engpaesse"], **ids}

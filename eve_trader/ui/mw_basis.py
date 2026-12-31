@@ -11,16 +11,44 @@ geaendert. ACHTUNG beim Aufraeumen: `__lt__`, `textFromValue`,
 Qt-Overrides und werden vom Framework gerufen. Nicht loeschen.
 """
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPalette
 from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea,
                                QAbstractSpinBox, QApplication, QComboBox, QDialog,
                                QDoubleSpinBox, QLineEdit, QSlider, QSpinBox, QStyle,
-                               QStyleOptionViewItem, QTableWidgetItem,
-                               QFrame, QVBoxLayout, QWidget)
+                               QStyleOptionViewItem, QStylePainter, QTableWidgetItem,
+                               QTreeWidgetItem, QFrame, QVBoxLayout, QWidget)
 
 from ..config import KEIN_DECRYPTOR
 from ..sprache import t
-from . import icons, theme
+from . import icons, layout_schutz, theme
+
+
+def stil_von(widget):
+    """Der Stil, mit dem `widget` gezeichnet wird - OHNE `widget.style()`
+    (emm1844): PySide haengt Qts Stil sonst als Verweis an die Huelle des
+    Widgets, und der ueberlebt den Stil. Stirbt danach das Widget, folgt
+    PySide dem toten Verweis - so sieht der Absturz vom 29.12.2026 im
+    Speicherabbild aus (nicht nachgestellt). Der Maler nennt denselben Stil,
+    mit den Regeln dieses Widgets (`QApplication.style()` kennt sie nicht:
+    Text sprang um bis zu 9 px)."""
+    if widget is None:
+        return QApplication.style()
+    global _stil_flaeche
+    if _stil_flaeche is None:
+        _stil_flaeche = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
+    maler = QStylePainter()
+    maler.begin(_stil_flaeche, widget)
+    try:
+        return maler.style()
+    finally:
+        maler.end()
+
+
+_stil_flaeche = None
+
+# (emm1658) Vor dem ersten Fenster: PySide-Fehler mit toten Verweisen in
+# eingehaengten Layouts abfangen (Absturz ohne Meldung).
+layout_schutz.aktivieren()
 
 # KEIN_DECRYPTOR steht in config.py, wo die uebrigen gespeicherten Werte
 # liegen - EINE Wahrheit. Hier nur weitergereicht, damit die UI-Module ihn
@@ -130,7 +158,7 @@ def kopier_text_rect(option_oder_view, index, item_rect=None):
             opt.rect = item_rect
             opt.features |= QStyleOptionViewItem.HasCheckIndicator
             opt.text = str(index.data(Qt.DisplayRole) or "")
-        style = widget.style() if widget is not None else QApplication.style()
+        style = stil_von(widget)                        # emm1844
         r = style.subElementRect(QStyle.SE_ItemViewItemText, opt, widget)
         # DER TEXT KOMMT AUS DEM MODELL, nicht aus opt.text: der Delegate
         # leert opt.text, weil er die Beschriftung selbst auf den Chip malt.
@@ -194,7 +222,7 @@ class NamensKnopf(_QSID1304):
         des Textes, so breit wie der Text selbst (nicht wie die Spalte)."""
         from PySide6.QtCore import QRect
         widget = opt.widget
-        style = widget.style() if widget is not None else QApplication.style()
+        style = stil_von(widget)                        # emm1844
         r = QRect(style.subElementRect(QStyle.SE_ItemViewItemText, opt, widget))
         breite = QFontMetrics(opt.font).horizontalAdvance(opt.text) + 14
         r.setWidth(max(0, min(r.width(), breite)))
@@ -224,7 +252,7 @@ class NamensKnopf(_QSID1304):
                     _pal.setColor(_rolle, QColor(theme.AMBER))
                 opt.palette = _pal
         widget = opt.widget
-        style = widget.style() if widget is not None else QApplication.style()
+        style = stil_von(widget)                        # emm1844
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
         r = self.knopf_rect(opt)
         self._rects[index.internalId()] = QRect(r)
@@ -470,8 +498,7 @@ class KartenSortierer(QObject):
     def alles_zuruecksetzen(self):
         """Jede Karte in den Ruhezustand - beim Ausschalten des Modus."""
         for i in range(self._lay.count()):
-            _it = self._lay.itemAt(i)
-            _w = _it.widget() if _it is not None else None
+            _w = layout_schutz.widget_an(self._lay, i)
             if _w is not None:
                 try:
                     _w.setStyleSheet("")
@@ -592,8 +619,7 @@ class KartenSortierer(QObject):
         alt = self._lay.indexOf(self._widget)
         neu = alt
         for i in range(self._lay.count()):
-            _it = self._lay.itemAt(i)
-            _w = _it.widget() if _it is not None else None
+            _w = layout_schutz.widget_an(self._lay, i)
             if _w is None or _w is self._widget:
                 continue
             _m = _w.y() + _w.height() // 2
@@ -639,8 +665,7 @@ class KartenSortierer(QObject):
         """Die Nutzdaten der Karten in der jetzigen Layout-Reihenfolge."""
         raus = []
         for i in range(self._lay.count()):
-            _it = self._lay.itemAt(i)
-            _w = _it.widget() if _it is not None else None
+            _w = layout_schutz.widget_an(self._lay, i)
             if _w is None:
                 continue
             _k = self._key(_w)
@@ -872,6 +897,31 @@ class _FensterComboRadSperre(QObject):
 
 
 _FENSTER_RAD_SPERRE = []
+_RAD_RUHE = [0]
+
+
+def ohne_rad_sperre(methode):
+    """Waehrend dieser Fenster-Methode ruht die Rad-Sperre (emm1780). Sie
+    haengt am ganzen Programm: Qt fragt sie bei JEDEM Ereignis jedes Elements,
+    beim Aufbau eines Bauplans rund 90'000-mal (GEMESSEN 0,8 von 8,5 s).
+    Solange eine Methode rechnet, kann kein Mausrad ankommen."""
+    import functools
+
+    @functools.wraps(methode)
+    def _huelle(self, *a, **k):
+        app = QApplication.instance()
+        _RAD_RUHE[0] += 1
+        if _RAD_RUHE[0] == 1:
+            for f in _FENSTER_RAD_SPERRE:
+                app.removeEventFilter(f)
+        try:
+            return methode(self, *a, **k)
+        finally:
+            _RAD_RUHE[0] -= 1
+            if not _RAD_RUHE[0]:
+                for f in _FENSTER_RAD_SPERRE:
+                    app.installEventFilter(f)
+    return _huelle
 
 
 def combos_ohne_mausrad(fenster):
@@ -882,7 +932,8 @@ def combos_ohne_mausrad(fenster):
     _app = _QA.instance()
     if _app is not None and not _FENSTER_RAD_SPERRE:
         _f = _FensterComboRadSperre(_app)
-        _app.installEventFilter(_f)
+        if not _RAD_RUHE[0]:                 # sonst nach dem Aufbau
+            _app.installEventFilter(_f)
         _FENSTER_RAD_SPERRE.append(_f)
     return fenster
 
@@ -1208,6 +1259,27 @@ class NumericItem(QTableWidgetItem):
         return self.text() < other.text()
 
 
+class WertKnoten(QTreeWidgetItem):
+    """Zeile eines Baums, die nach WERTEN sortiert statt nach dem Text der
+    Zelle (emm1794). GEMESSEN am Reiter "Materials": "Required" absteigend
+    ergab 60, 312, 104, und "Status" sortierte gar nicht - der Umbau von der
+    Tabelle auf den Baum hatte nur die Texte der `NumericItem` uebernommen.
+    `werte` = {Spalte: Zahl}; Spalten ohne Wert vergleichen den Text."""
+    def __init__(self, eltern, werte=None):
+        super().__init__(eltern)
+        self._werte = dict(werte or {})
+
+    def __lt__(self, other):
+        # NIE super().__lt__() - siehe NumericItem.
+        baum = self.treeWidget()
+        sp = baum.sortColumn() if baum is not None else 0
+        a = self._werte.get(sp)
+        b = (getattr(other, "_werte", None) or {}).get(sp)
+        if a is not None and b is not None:
+            return a < b
+        return self.text(sp).lower() < other.text(sp).lower()
+
+
 class IskMillionSpin(QDoubleSpinBox):
     """Value is held in MILLIONS of ISK, but displayed human-readably:
     850 → '850M', 1000 → '1B', 1150 → '1,15B'. Accepts typing with M/B too."""
@@ -1304,6 +1376,17 @@ class IskKompaktEdit(QLineEdit):
     @staticmethod
     def _text_aus(v):
         return isk_kurz(v)
+
+
+class MenueZeile(QWidget):
+    """Eine Zeile mit mehreren Bedienelementen in einem Menue (emm1666). Ein
+    Klick DANEBEN (Text, Luecke) wuerde sonst bis zum Menue durchgereicht
+    und es schliessen."""
+    def mousePressEvent(self, e):
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        e.accept()
 
 
 def isk_kurz(v):
@@ -1506,15 +1589,7 @@ class MinimizableDialog(QDialog):
     # will, setzt `enter_ohne_knopf = True` (der Bauplan tut es); das Feld
     # selbst hat den Wert dann schon uebernommen.
     enter_ohne_knopf = False
-    # ESC ZUERST AN DEN FOKUS-MODUS (emm578): gibt `esc_vorher()` True
-    # zurueck, hat das Fenster die Taste verbraucht und schliesst NICHT.
-    esc_vorher = None
-
     def keyPressEvent(self, event):
-        if (event.key() == Qt.Key_Escape and callable(self.esc_vorher)
-                and self.esc_vorher()):
-            event.accept()
-            return
         if (self.enter_ohne_knopf
                 and event.key() in (Qt.Key_Return, Qt.Key_Enter)):
             event.accept()
@@ -1840,9 +1915,9 @@ def such_treffer(namen, text):
         if wort.search(_l):
             return 2
         return 3 if q in _l else 4
-    _mit = sorted((_rang(n), n.lower(), n) for n in liste)
+    _mit = [(_rang(n), n.lower(), n) for n in liste]
     for _stufen in ((0, 1), (2,), (3,)):
-        _t = [n for _r, _l, n in _mit if _r in _stufen]
+        _t = [_x[2] for _x in sorted(_y for _y in _mit if _y[0] in _stufen)]
         if _t:
             return _t
     return []
@@ -1881,20 +1956,23 @@ class RangCompleter(_QCompleter1296):
             super().setModel(modell)
             return
         self._quelle = modell
-        modell.modelReset.connect(lambda: self._nachziehen())
+        modell.modelReset.connect(lambda: self._nachziehen(frisch=True))
         self._nachziehen()
 
     def quelle(self):
         """Das Modell mit ALLEN Namen (das der Aufrufer fuellt)."""
         return self._quelle
 
-    def _nachziehen(self, text=None):
+    def _nachziehen(self, text=None, frisch=False):
         try:
             if self._quelle is None:
                 return
-            _neu = such_treffer(
-                self._quelle.stringList(),
-                self.completionPrefix() if text is None else text)
+            # (emm1822) derselbe Text, dieselben Namen: Qt fragt mehrmals
+            _t = self.completionPrefix() if text is None else text
+            if not frisch and _t == getattr(self, "_zuletzt1822", None):
+                return
+            self._zuletzt1822 = _t
+            _neu = such_treffer(self._quelle.stringList(), _t)
             if _neu != self._sicht.stringList():
                 self._sicht.setStringList(_neu)
         except RuntimeError:
@@ -1917,6 +1995,176 @@ def namens_completer(namen, parent, sichtbar=12):
     comp.setCaseSensitivity(Qt.CaseInsensitive)
     comp.setMaxVisibleItems(int(sichtbar))
     return comp
+
+
+def wort_treffer(texte, such):
+    """Alle Eintraege, in denen JEDES getippte Wort vorkommt - Reihenfolge der
+    Woerter und Gross/Klein egal, Reihenfolge der Liste bleibt (emm1796). Ohne
+    Text: alle. "ship ii" findet "Standup XL-Set Ship Manufacturing
+    Efficiency II". Rein."""
+    worte = str(such or "").lower().split()
+    return [x for x in (texte or []) if all(w in str(x).lower()
+                                            for w in worte)]
+
+
+class WortCompleter(_QCompleter1296):
+    """Vorschlaege aus `wort_treffer` ueber `quelle()` - die Liste wird bei
+    jeder Eingabe frisch gelesen (wie `RangCompleter`, in `splitPath`)."""
+
+    def __init__(self, quelle, parent=None):
+        super().__init__(parent)
+        self._quelle = quelle
+        self._sicht = _QSLM1296(self)
+        self.setModel(self._sicht)
+        self.setCompletionMode(_QCompleter1296.PopupCompletion)
+        self.setCaseSensitivity(Qt.CaseInsensitive)
+        self.setMaxVisibleItems(16)
+        self.nachziehen("")
+
+    def nachziehen(self, text):
+        try:
+            neu = wort_treffer(self._quelle(), text)
+            if neu != self._sicht.stringList():
+                self._sicht.setStringList(neu)
+        except RuntimeError:
+            pass                       # Feld schon abgeraeumt (Fenster zu)
+
+    def treffer(self):
+        return self._sicht.stringList()
+
+    def splitPath(self, path):
+        self.nachziehen(path)
+        return [""]                    # gefiltert ist schon, Qt laesst alles
+
+
+class FilterWahl(QComboBox):
+    """DROPDOWN, DAS BEIM TIPPEN FILTERT (emm1796, Nutzer 28.12.2026: "die
+    meisten Rigs fangen mit den selben Buchstaben an, gerade bei der Sotiyo
+    ist es sehr muehsam"). Klick ins Feld oder auf den Pfeil zeigt die ganze
+    Liste, Tippen laesst nur stehen, was alle Woerter enthaelt; Enter nimmt
+    den ersten Treffer.
+
+    GEWAEHLT IST NUR, WAS IN DER LISTE STEHT: wer halb tippt und weitergeht,
+    behaelt die alte Wahl - Feld und gerechneter Rig zeigen nie zweierlei."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.NoInsert)
+        feld = self.lineEdit()
+        self._vorschlag = WortCompleter(
+            lambda: [self.itemText(i) for i in range(self.count())], self)
+        # am FELD, nicht an der Combo: deren eigener Weg uebersetzt die Zeile
+        # des Vorschlags in eine Zeile der Liste und trifft die falsche
+        feld.setCompleter(self._vorschlag)
+        self._vorschlag.activated[str].connect(
+            lambda text: self.waehle_text(text))
+        feld.installEventFilter(self)
+        self._vorschlag.popup().installEventFilter(self)
+        # eigener Grund: ein Vorschlagsfenster erbt sonst "durchsichtig"
+        self._vorschlag.popup().setStyleSheet(
+            f"QListView{{background:{theme.PANEL}; color:{theme.TEXT}; "
+            f"border:1px solid {theme.CYAN}; outline:0; padding:2px;}}"
+            f"QListView::item{{padding:3px 6px;}}"
+            f"QListView::item:selected{{background:{theme.CYAN}; "
+            f"color:{theme.BG};}}")
+        self.currentIndexChanged.connect(
+            lambda *_a: self.lineEdit().setCursorPosition(0))
+
+    def waehle_text(self, text):
+        """Den Eintrag mit genau diesem Text nehmen. -> gefunden?"""
+        i = next((k for k in range(self.count())
+                  if self.itemText(k) == text), -1)
+        if i >= 0:
+            self.setCurrentIndex(i)
+        self.zeige_wahl()
+        return i >= 0
+
+    def zeige_wahl(self):
+        """Das Feld zeigt wieder, was wirklich gewaehlt ist."""
+        feld = self.lineEdit()
+        text = self.itemText(self.currentIndex())
+        if feld.text() != text:
+            feld.setText(text)
+        feld.setCursorPosition(0)
+
+    def nimm_ersten(self):
+        """Enter: der markierte, sonst der erste Treffer."""
+        liste = self._vorschlag.popup()
+        ix = liste.currentIndex()
+        text = (ix.data() if liste.isVisible() and ix.isValid() else
+                next(iter(self._vorschlag.treffer()), None))
+        liste.hide()
+        if text is None or not self.waehle_text(text):
+            self.zeige_wahl()
+        self.lineEdit().selectAll()
+
+    def showPopup(self):
+        """Ganze Liste, auch ueber den Pfeil - Qts eigene Liste kennt nur das
+        Springen nach dem ersten Buchstaben."""
+        self.lineEdit().setFocus()
+        self.lineEdit().selectAll()
+        v = self._vorschlag
+        v.setCompletionPrefix("")
+        v.nachziehen("")
+        liste = v.popup()
+        fm = liste.fontMetrics()
+        liste.setMinimumWidth(max([self.width()] + [
+            fm.horizontalAdvance(x) + 44 for x in v.treffer()]))
+        v.complete()
+        i = self.currentIndex()
+        if i >= 0:
+            # still: sonst schreibt Qt den markierten Namen ins Feld, die
+            # Markierung dort ist weg, und Getipptes haengt sich hinten an
+            v.blockSignals(True)
+            liste.setCurrentIndex(v.completionModel().index(i, 0))
+            v.blockSignals(False)
+            liste.scrollTo(liste.currentIndex())
+
+    def hidePopup(self):
+        self._vorschlag.popup().hide()
+        super().hidePopup()
+
+    def eventFilter(self, obj, ev):
+        try:
+            art = ev.type()
+            if (art == QEvent.KeyPress
+                    and ev.key() in (Qt.Key_Return, Qt.Key_Enter)):
+                offen = self._vorschlag.popup().isVisible()
+                getippt = self.lineEdit().text() != self.itemText(
+                    self.currentIndex())
+                if offen or getippt:
+                    self.nimm_ersten()
+                    return True        # sonst drueckt Enter auf "Save"
+            elif obj is self.lineEdit():
+                if art == QEvent.MouseButtonRelease:
+                    if not self._vorschlag.popup().isVisible():
+                        self.showPopup()
+                elif (art == QEvent.FocusOut
+                        and ev.reason() != Qt.PopupFocusReason):
+                    self.zeige_wahl()
+        except RuntimeError:
+            return False
+        return super().eventFilter(obj, ev)
+
+
+def picker_treffer(paare, text):
+    """(Name, Type-ID) zum getippten Namen, Gross/Klein egal - oder None.
+
+    EINE Suche fuer "New build plan" und "Add end product" (emm1790). Die
+    Nummer kommt aus der LISTE, nie aus dem Auswahlfeld: seit emm1769 kennt
+    das Feld nur noch die Namen, "Open" suchte die Nummer aber dort - und tat
+    still gar nichts."""
+    such = str(text or "").strip().lower()
+    return next(((n, int(i)) for n, i in (paare or [])
+                 if such and str(n).lower() == such), None)
+
+
+def picker_hinweis(paare):
+    """Was im Auswahlfenster steht, wenn der Name nicht passt."""
+    return t("No item with this exact name \u2013 pick one from the list."
+             if paare else
+             "The item list is still loading \u2013 try again in a moment.")
 
 
 from PySide6.QtWidgets import (QFrame as _QFrame1141,          # noqa: E402
@@ -1944,13 +2192,13 @@ class FensterRoller(_QScroll1141):
     Hoehe-fuer-Breite die WUNSCH-Hoehe, die Leiste kaeme dann auch, wenn
     alles noch passt."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, innen=None):
         super().__init__(parent)
         self.setWidgetResizable(False)
         self.setFrameShape(_QFrame1141.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._innen = _QWidget1141()
+        self._innen = innen if innen is not None else _QWidget1141()
         self.setWidget(self._innen)
         self._laeuft = False
 
@@ -2056,6 +2304,14 @@ def bei_groesse(widget, fn, ms=120):
 # BEWUSST KEINE NEUE SPALTE: viele Stellen (und ein gemerkter Kopf-Zustand
 # des Nutzers) rechnen mit den sechs Spalten des Run planners.
 ROLLE_REST = Qt.UserRole + 14
+# WAS EINE ZEILE NOCH ZU SAGEN HAT ("7/21 runs \u00b7 14 open", emm1838), auch
+# in der Spalte "Time". Der Satz stand in der Spalte "Stage", und die ist seit
+# emm1067 ausgeblendet: er war NIE zu sehen (Nutzer 29.12.2026: "heute morgen
+# will der Buildplan wieder mehr,.. warum, was ist passiert?").
+ROLLE_HINWEIS = Qt.UserRole + 31
+ROLLE_HINWEIS_GUT = Qt.UserRole + 32     # gruen statt amber: nichts zu tun
+# Run planner, Stufen-Kopf (emm1757): gibt es hier noch etwas zu tun?
+ROLLE_ZU_TUN = Qt.UserRole + 30
 
 
 def rest_von_jobs(jobs, ts, mit_bereit=False):
@@ -2191,8 +2447,52 @@ class RestZeichner(_QSID1304):
             return None
         return (int(rechts_x) - int(rand) - w, w)
 
+    _ohne_zeit = False          # nur waehrend `paint` (emm1654)
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        _hw = index.data(ROLLE_HINWEIS)
+        if _hw:                 # emm1838: statt der geplanten Zeit
+            option.text = str(_hw)
+            option.font.setStrikeOut(False)
+            _f1838 = QColor(theme.GREEN if index.data(ROLLE_HINWEIS_GUT)
+                            else theme.AMBER)
+            for _r1838 in (QPalette.Text, QPalette.HighlightedText):
+                option.palette.setColor(_r1838, _f1838)
+        elif self._ohne_zeit:
+            option.text = ""
+
+    def zeit_weicht(self, option, index):
+        """(emm1654) NEBEN DEM BALKEN KEINE DURCHGESTRICHENE ZEIT. Nutzer
+        25.12.2026: "warum sind bei reactions teilweise die Bauzeit
+        durchgestrichen und der bauschleife vorne hin gesetzt?" - die
+        geplante Zeit einer ABGEHAKTEN Zeile sagt neben der echten Restzeit
+        nichts mehr und schob den Balken nach links. True = Text weglassen.
+        Zeilen ohne Haken behalten sie, und passt der Balken nicht in die
+        Zelle, bleibt der Text (lieber eine Zeit als keine)."""
+        d = index.data(ROLLE_REST)
+        f = index.data(Qt.FontRole)
+        if index.data(ROLLE_HINWEIS):
+            return False                    # emm1838: der Hinweis bleibt
+        if not d or f is None or not f.strikeOut():
+            return False
+        import time as _time
+        try:
+            rest = rest_anzeige(d[0], float(d[1]), _time.time())[0]
+        except (TypeError, ValueError, IndexError):
+            return False
+        text = (t("Ready") if rest <= 0
+                else t("Building {zeit}").format(zeit=rest_text(rest)))
+        return (option.rect.width() - self.RAND - 14
+                >= option.fontMetrics.horizontalAdvance(text) + 16)
+
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
+        _weg1654 = self.zeit_weicht(option, index)
+        self._ohne_zeit = _weg1654
+        try:
+            super().paint(painter, option, index)
+        finally:
+            self._ohne_zeit = False
         d = index.data(ROLLE_REST)
         if not d:
             return
@@ -2217,7 +2517,9 @@ class RestZeichner(_QSID1304):
         fm = option.fontMetrics
         r = QRect(option.rect)
         tw = fm.horizontalAdvance(text)
-        _zw = fm.horizontalAdvance(str(index.data(Qt.DisplayRole) or ""))
+        _zw = (0 if _weg1654 else
+               fm.horizontalAdvance(str(index.data(ROLLE_HINWEIS)
+                                        or index.data(Qt.DisplayRole) or "")))
         # RECHTSBUENDIGER ZELLENTEXT (die geplante Zeit der Job-Zeilen steht
         # rechts): der Balken sitzt dann LINKS davon, nicht darauf.
         _al = index.data(Qt.TextAlignmentRole)

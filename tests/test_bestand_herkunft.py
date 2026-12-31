@@ -105,7 +105,33 @@ os.makedirs(_HOME, exist_ok=True)
 for _k in ("HOME", "APPDATA", "USERPROFILE"):
     os.environ[_k] = _HOME
 
+# DIE SECHS DEUTSCH-SCANNER UND PYFLAKES STARTEN SOFORT (emm1786, Nutzer
+# 28.12.2026: "schade das die bearbeitungen aktuell wieder so lange dauern
+# ... ohne an qualitaet zu verlieren"). Gemessen: von 62 s wartete die Suite
+# 38 s auf sie, weil sie erst bei aa271 losliefen. Gelesen und geprueft wird
+# unten unveraendert.
+import subprocess as _sp271                                     # noqa: E402
+
+_laeufe271 = {_sk: _sp271.Popen(
+    [sys.executable, os.path.join(_ROOT, "tests", _sk), "--kurz"], cwd=_ROOT,
+    stdout=_sp271.PIPE, stderr=_sp271.DEVNULL, text=True, encoding="utf-8",
+    errors="replace")
+    for _sk in ("de_scan.py", "de_scan2.py", "de_scan3.py", "de_scan4.py",
+                "de_scan5.py", "de_scan6.py")}
+_laeufe271["__pyflakes__"] = _sp271.Popen(
+    [sys.executable, "-m", "pyflakes", "eve_trader/"], cwd=_ROOT,
+    stdout=_sp271.PIPE, stderr=_sp271.DEVNULL, text=True, encoding="utf-8",
+    errors="replace")
+
+_zufall1174 = _sp271.Popen(                      # Ergebnis bei aa1174
+    [sys.executable, os.path.join(_ROOT, "tests", "aa_zufall_regler.py")],
+    cwd=_ROOT, stdout=_sp271.PIPE, stderr=_sp271.PIPE, text=True,
+    encoding="utf-8", errors="replace")
+
 from eve_trader.ui.main_window import MainWindow as MW          # noqa: E402
+# (30.12.2026, emm1884) die gueltige Fassung aus dem Programm, nicht fest 3:
+# sonst werden beim Hochzaehlen Pruefungen rot, die sie gar nicht meinen.
+from eve_trader.ui.mw_helpers import SH_STAND_FASSUNG as _SHF1884  # noqa: E402
 
 _ok = 0
 _fail = []
@@ -883,9 +909,12 @@ for _pend in ("_bd_bp_pending", "_bd_frozen_pending", "_bd_manual_pending",
 # 7 seit emm930 (14.11.2026): der Positions-Rechtsklick der Doctrines
 # laeuft jetzt ueber DASSELBE Item-Menue wie Market Stats
 # (`_ms_item_menue_ausfuehren`) - ein Weg weniger, kein Einstieg weniger.
-eq("aa19 sieben Einstiege oeffnen frisch (3 neue Plaene + Reset + Bestand"
-   " + Market Stocks + gemeinsames Item-Menue)",
-   _src_txt.count("fresh=True)"), 7)
+# 8 seit emm1548 (23.12.2026): "Build complete ships" im Doctrines-Reiter -
+# besteht die Auswahl aus EINEM Item (Fit nur mit dem Rumpf), oeffnet der
+# Einzelplan frisch, wie beim Multiplan-Weg daneben.
+eq("aa19 acht Einstiege oeffnen frisch (3 neue Plaene + Reset + Bestand"
+   " + Market Stocks + gemeinsames Item-Menue + Build complete ships)",
+   _src_txt.count("fresh=True)"), 8)
 check("aa19 gespeicherter Plan oeffnet NICHT frisch",
       'self.open_build_detail(p["type_id"], p["item_name"])' in _src_txt)
 check("aa19 Menge faellt auf 1 zurueck", "self._bd_qty = 1" in _src_txt)
@@ -1218,7 +1247,10 @@ check("aa27 neuer Plan wird mit dem besten vorbelegt",
 check("aa28 Ein-Knopf-Loesung im Strukturen-Tab",
       "Orte finden und alle verkn" in _src_txt)
 check("aa28 nutzt die vorhandene Asset/Order-Suche",
-      "linkbtn.clicked.connect(lambda: self._bau_pick_structure())" in _src_txt)
+      # datiert 26.12.2026 (emm1683): derselbe Klick, der Knopf steht jetzt
+      # fest in der Karte "Actions".
+      "self._struct_link_btn.clicked.connect(\n            "
+      "lambda: self._bau_pick_structure())" in _src_txt)
 check("aa28 Suche verknuepft direkt im Anschluss",
       "_linked = self._autolink_bau_structures(" in _src_txt)
 # SEIT SITZUNG 16 ENGLISCH im Quelltext, Deutsch im Katalog.
@@ -1636,8 +1668,10 @@ check("aa38 Status steht in Spalte 8", 'it.setText(8, t("this plan builds it"))'
 # datiert 12.12.2026 (emm1381): der Aufrufer reicht weiter den Bestand des
 # Bauplans durch - als Kopie, in der Invention-Material eines eingefrorenen
 # Plans den ECHTEN Bestand traegt (statt des Einfrier-Merge).
+# datiert 28.12.2026 (emm1801): jetzt der echte Bestand fuer JEDE Zeile - der
+# Einfrier-Merge zeigte am Bau-Ort Material, das laengst verbaut ist.
 check("aa38 Aufrufer reicht den Bauplan-Bestand durch",
-      '_ps1381 = dict((getattr(self, "_bd_opts", None) or {}).get("stock")'
+      '_ps1381 = dict(self._bd_echter_bestand() or {})'
       in _src_txt and "plan_stock=_ps1381," in _src_txt)
 check("aa38 Tooltip erklaert den Unterschied der beiden Bestaende",
       "at ANY location" in _src_txt
@@ -2046,10 +2080,23 @@ def _fn_src(name):
 
     Schlaegt seit Sitzung 10 im vorab gebauten Index nach statt den
     Quelltext je Aufruf neu zu parsen (gleicher Treffer, s. `_fnidx`)."""
-    _pos = _fnidx().get(name)
-    if not _pos:
-        return ""
-    return "\n".join(_src_zeilen()[_pos[0] - 1:_pos[1]])
+    # (datiert 28.12.2026, emm1822) Diese Rechnungen haben seither zwei
+    # Gangarten: `x` faehrt `x_teile` in einem Zug. Gemeint ist beides -
+    # `yield from x_teile(...)` ist derselbe Weg.
+    _namen = {"_render_portfolio": ("_render_portfolio",
+                                    "_render_portfolio_teile"),
+              "_render_transactions": ("_render_transactions",
+                                       "_render_transactions_teile"),
+              "_render_profit": ("_render_profit", "_render_profit_teile"),
+              "_fracht_karte": ("_fracht_karte", "_fracht_karte_teile"),
+              "_kaufgebuehr_karte": ("_kaufgebuehr_karte",
+                                     "_kaufgebuehr_karte_teile"),
+              "_gewinn_ereignisse": ("_gewinn_ereignisse",
+                                     "_gewinn_ereignisse_teile"),
+              "_order_abgleich_aktualisieren": ("_order_abgleich_teile",),
+              }.get(name, (name,))
+    _teile = [_fnidx()[_n] for _n in _namen if _n in _fnidx()]
+    return "\n".join("\n".join(_src_zeilen()[_a - 1:_b]) for _a, _b in _teile)
 
 
 _mat_src = _fn_src("_fill_material_tab")
@@ -2147,6 +2194,52 @@ check("aa51 Nullmengen werden als solche benannt",
 # Auflistungen." In der BAU-Logik gab es "fuel_blocks" und "tools" laengst
 # (`_category_key`); nur die ANZEIGE kannte bloss vier Gruppen, sodass beides
 # unter "Komponenten" landete.
+# 27.12.2026 (emm1720): die Rechnung von `_recompute` steht jetzt in
+# `_recompute_teile` (in Teilen, damit das Fenster dazwischen laeuft); alle
+# Anker auf ihren Quelltext heissen seitdem so.
+# (emm1721) Holo-Scan: die Balken kennen genau die Schritte, die der Abruf
+# meldet - kaeme dort einer dazu, stuende der Balken sonst falsch.
+import re as _re1721
+with open("eve_trader/ui/main_window.py", encoding="utf-8") as _f1721:
+    _mw1721 = _f1721.read()
+_lp1721 = _re1721.findall(
+    r'"([^"]+)"',
+    _mw1721.split("def _lade_phasen(self):")[1].split("\n    def ")[0])
+_ph1721 = _re1721.findall(r'"([^"\n]+ (?:…|\\u2026))"',
+                          _fn_src("refresh_all"))
+_ph1721 = [p.replace("\\u2026", "…") for p in _ph1721]
+check(f"aa1721 `_lade_phasen` = die gemeldeten Schritte, in ihrer Reihenfolge "
+      f"({_lp1721} / {_ph1721})",
+      len(_lp1721) == 8 and [p for p in _ph1721 if p in _lp1721] == _lp1721)
+check("aa1721 Refresh und die drei Listen mit Load deals melden sich als "
+      "Listen-Job, der Market scan nicht",
+      all("emm_liste = True" in _fn_src(f) for f in (
+          "refresh_all", "compute_deals", "compute_hold",
+          "compute_arbitrage"))
+      and "emm_liste" not in _fn_src("_do_scan"))
+
+# (emm1723) Jeder Merker "laeuft schon", den ein Hintergrund-Job setzt, muss
+# beim Abbrechen fallen - sonst laedt die Seite bis zum Neustart nicht mehr.
+_sp1723 = set(_re1721.findall(r'"(_\w+)"', _mw1721.split(
+    "LADE_SPERREN = (")[1].split(")")[0]))
+_ge1723 = set()
+for _n in ("main_window", "mw_assets", "mw_bauplan_tabs"):
+    with open(f"eve_trader/ui/{_n}.py", encoding="utf-8") as _f1723:
+        _ge1723 |= set(_re1721.findall(
+            r"self\.(_\w*(?:laeuft|laedt|running)) = True", _f1723.read()))
+# eigene Rueckkehr: Notbremse nach 15 min / kein Job der Seite selbst
+_ge1723 -= {"_scan_laeuft", "_verlauf_laeuft", "_einrichtung_laeuft",
+            "_archiv_kosten_laeuft", "_mat_bars_laeuft"}
+check(f"aa1723 Abbrechen loest jede Ladesperre (fehlt: "
+      f"{sorted(_ge1723 - _sp1723)}, zu viel: {sorted(_sp1723 - _ge1723)})",
+      _sp1723 == _ge1723)
+
+check("aa1720 `_recompute` und `_recompute_sanft` rechnen beide mit "
+      "`_recompute_teile` - EINE Rechnung, zwei Gangarten",
+      _fn_src("_recompute").count("self._recompute_teile()") == 1
+      and _fn_src("_recompute_sanft").count("self._recompute_teile()") == 1)
+
+
 def _fn_src52(name):
     return _fn_src(name)
 _mat52 = _fn_src52("_fill_material_tab") + _fn_src52("_bd_material_gruppe")
@@ -2661,7 +2754,8 @@ _stumm64 = []
 for _i, _l in enumerate(_fd64.splitlines(), 1):
     if _l.strip() == "continue":
         _ctx = "\n".join(_fd64.splitlines()[max(0, _i - 7):_i])
-        if "_d(" not in _ctx and "diag[" not in _ctx and "refined.append" not in _ctx:
+        # datiert 27.12.2026 (emm1728): `_d_kauf` zaehlt genauso
+        if "_d(" not in _ctx and "_d_kauf(" not in _ctx and "diag[" not in _ctx and "refined.append" not in _ctx:
             _stumm64.append(_i)
 # Bekannt und bewusst offen: Vorfilter (sell<=0, Preis ab/bis) laufen VOR
 # `analysed`, brechen die Invariante also nicht; dazu zwei Tore im
@@ -3296,8 +3390,12 @@ check("aa76 accent bleibt in der Signatur (19 Aufrufer unveraendert)",
 # Sektion (hier: "Zusatzkosten") und macht den Test rot, ohne dass etwas
 # kaputt ist. Geprueft wird stattdessen die Aussage: es gibt viele Aufrufer,
 # und KEINER musste fuer die Farbumstellung angefasst werden.
+# datiert 26.12.2026 (emm1689): 16 - die drei Handels-Reiter und die
+# Order-Tiefe klappen jetzt ueber die Karten der rechten Spalte.
+# datiert 26.12.2026 (emm1697): 15 - die Frachtkosten stehen offen in der
+# Transport-Karte.
 check("aa76 viele Aufrufer, keiner angefasst",
-      _src_txt.count("self._collapsible(") >= 19)
+      _src_txt.count("self._collapsible(") >= 15)
 
 # (2) BREITE: die drei Bauplan-Seitenleisten waren 380 / 600 / 340 px -
 #     dieselben Karten sahen in jedem Tab anders aus.
@@ -3320,8 +3418,9 @@ _ra76 = _re76.findall(r"rail\.setFixedWidth\(([^)]+)\)", _src_txt)
 check("aa76 App-Navigation hat ihre eigene Breite (nicht 380 wie die "
       "Bauplan-Seitenleisten)",
       bool(_sb76) and int(_sb76.group(1)) != 380)
-check("aa76 beide rechten Leisten messen ihre Breite",
-      len(_ra76) >= 2 and all(a.strip() == "_breit" for a in _ra76))
+# datiert 26.12.2026 (emm1687): nur noch die Bau-Rail, die Handels-Rail ist weg
+check("aa76 die rechte Leiste misst ihre Breite",
+      len(_ra76) >= 1 and all(a.strip() == "_breit" for a in _ra76))
 # UEBERHOLT (Sitzung 8, Nutzer meldete den Beschnitt ZWEIMAL): die Breite
 # ist nicht mehr fest, sie wird zur Laufzeit GEMESSEN - eine feste Zahl
 # konnte es nicht loesen, weil die noetige Breite an der Schrift des
@@ -3392,7 +3491,8 @@ check("aa77 Standard unveraendert (kein Halter ohne Schalter)",
 _sbd77 = _fn_src("_show_build_detail")
 check("aa77 Sektion existiert", 'Extra cost"), _xc_w' in _sbd77)
 check("aa77 steht neben der Fracht in EINER Zeile", "_tp_row.addWidget(" in _sbd77)
-check("aa77 beide Koepfe kompakt", _sbd77.count("compact_header=True") == 2)
+# 26.12.2026 (emm1697): nur noch einer - die Fracht hat keine Klappe mehr.
+check("aa77 der Kopf ist kompakt", _sbd77.count("compact_header=True") == 1)
 check("aa77 nutzt das vorhandene ISK-Format",
       "extra_cost_spin = IskMillionSpin()" in _sbd77)
 check("aa77 Wert wird gespeichert", '"bau_extra_cost"' in _sbd77)
@@ -3886,7 +3986,9 @@ check("aa91 danach genau ein Stretch am Ende",
 # Einheitliche Abstaende wie in den anderen Tabs.
 _sbd91 = _fn_src("_show_build_detail")
 eq("aa91 alle Inhalts-Tabs mit demselben Rand",
-   _sbd91.count("setContentsMargins(4, 6, 4, 4)"), 4)
+   # datiert 26.12.2026 (emm1704): oben 0 statt 6 - ueber und unter den
+   # Tabs soll gleich viel Luft sein (Nutzer mit Bild)
+   _sbd91.count("setContentsMargins(4, 0, 4, 4)"), 4)
 
 # ---------------------------------------------------------------- (aa92)
 # BAU-SCANNER RECHNET PESSIMISTISCHER ALS DER BAUPLAN - zwei belegte Ursachen.
@@ -4530,8 +4632,11 @@ check("aa105 Indizes werden geholt, sobald IRGENDEINE Struktur ein System hat",
 # ohne system_id (Nutzer: "kann man nicht verknuepfen"). Der Index gilt aber
 # pro SYSTEM: also vom Namensvetter im selben System leihen.
 check("aa105 System-ID notfalls ueber den Systemnamen",
-      "_sys_id_of" in _jc105
-      and '(_o.get("system") or "").strip().lower() == _name' in _jc105)
+      # 24.12.2026 (emm1587): die Ausleihe steht jetzt in EINER Methode, die
+      # auch `_bau_struct_opts_anwenden` benutzt (b1587 faehrt sie).
+      "_sys_id_of = self._struct_system_id" in _jc105
+      and '(_o.get("system") or "").strip().lower() == _name'
+      in _fn_src("_struct_system_id"))
 check("aa105 Rollenbonus kommt aus dem Strukturtyp",
       "_STRUCT_ROLE_JOBCOST" in _jc105
       and '"bau_role_bonus"' not in _jc105)
@@ -5207,8 +5312,8 @@ check("aa122 auch der Fall OHNE Adjusted-Preise wird benannt",
 # ---------------------------------------------------------------- (aa123)
 # ABGLEICH "gelesen, aber nirgends einstellbar" (Auftrag, 5 Kandidaten).
 # Ergebnis: vier Fehlalarme (structure_broker_pct, target_margin,
-# use_implants haben Setup-Felder; bau_profiles hat die volle
-# Profil-Mechanik) - hier als Belege verdrahtet, damit der Abgleich nicht
+# use_implants haben Setup-Felder; bau_profiles hatte bis emm1836 die
+# volle Profil-Mechanik) - hier als Belege verdrahtet, damit der Abgleich nicht
 # nochmal von vorn beginnt. Der fuenfte (bau_freight_m3) war TOT: nirgends
 # geschrieben, und die einzige Lesestelle war unerreichbar, weil
 # load_settings() die Defaults mergt (bau_transport_m3 existiert immer).
@@ -5218,9 +5323,10 @@ check("aa123 target_margin hat ein Setup-Feld",
       '"target_margin": float(self.s_margin.value())' in _src_txt)
 check("aa123 use_implants hat ein Setup-Feld",
       '"use_implants": bool(self.s_implants.currentData())' in _src_txt)
-check("aa123 bau_profiles wird gespeichert UND geladen",
-      'profs[name] = self._bau_profile_snapshot()' in _src_txt
-      and "def _load_bau_profile" in _src_txt)
+# 29.12.2026 (emm1836): die Karte "Profile" ist auf Wunsch des Nutzers weg;
+# gespeicherte Profile bleiben in den Settings liegen, niemand liest sie mehr.
+check("aa1836 niemand liest oder schreibt bau_profiles in der Oberflaeche",
+      '"bau_profiles"' not in _src_txt and "bs_profile" not in _src_txt)
 _cfg123 = open("eve_trader/config.py", encoding="utf-8").read()
 check("aa123 toter Schluessel bau_freight_m3 ist aus den Defaults raus",
       '"bau_freight_m3"' not in _cfg123)
@@ -5233,14 +5339,15 @@ check("aa123 und die Lesestelle haengt nur noch an bau_transport_m3",
 # Die Verknuepfung betrifft NUR das Bestand-Zaehlen - Steuer, Rollenbonus,
 # System-Index und Strukturwahl lesen sie nirgends. Hier festgenagelt,
 # damit das nie stillschweigend anders wird:
-for _fn124 in ("_bau_jobcost_opts", "_bau_best_struct", "_sys_id_of"):
+for _fn124 in ("_bau_jobcost_opts", "_bau_best_struct",
+               "_struct_system_id"):  # 24.12.2026 emm1587: vorher _sys_id_of
     _s124 = _fn_src(_fn124)
     check(f"aa124 {_fn124} existiert", bool(_s124))
     check(f"aa124 {_fn124} liest die Verknuepfung NICHT",
           "link_structure_id" not in _s124
           and "link_character_id" not in _s124)
 # Und die Liste SAGT das jetzt auch, in beiden Unverknuepft-Zweigen.
-_sl124 = _fn_src("_struct_label")
+_sl124 = _fn_src("_struct_teile")      # emm1759: aufgeteilt
 eq("aa124 Klarstellung in beiden Unverknuepft-Texten",
    _s_cnt124 := _sl124.count("count even WITHOUT")
    + _sl124.count("count regardless"), 2)
@@ -5379,9 +5486,13 @@ check("aa126 beide Listen nutzen DENSELBEN Balken-Kern",
 # Qualitaet verlieren"). Drei Aenderungen, drei Belege:
 _bbt127 = _fn_src("_build_build_tab")
 # 1. Feinfilter starten ZUGEKLAPPT (das Preset setzt sie ohnehin).
-check("aa127 Feinfilter starten zugeklappt",
-      '_collapsible(t("FINE FILTERS"), ctl,' in _bbt127   # Sitzung 17
-      and "expanded=False" in _bbt127)
+# datiert 26.12.2026 (emm1683, "mir gefaellt Industry Variante A besser / Achte
+# einfach einheitlichkeit das alles am selben Ort ist"): die Filter stehen als Karte
+# in der rechten Spalte und nehmen der Liste keinen Platz mehr weg - sie
+# starten deshalb offen und lassen sich mit einem Klick zuklappen.
+check("aa127 Feinfilter lassen sich zuklappen und merken es sich",
+      't("Fine filters"), "scanner_filter"' in _bbt127
+      and "klapp_karte(" in _bbt127)
 # 2. Der Dauertext unter dem Preset ist weg - seine Aussage lebt als
 #    Tooltip am jeweiligen Bedienelement weiter (nicht geloescht, verlegt).
 check("aa127 Dauertext unter dem Preset entfernt",
@@ -5455,14 +5566,21 @@ _bbt129 = _fn_src("_build_build_tab")
 # steht der Knopf in einer eigenen Knopfzeile unter dem Titel (Titel +
 # zwei Knoepfe nebeneinander quetschten bei 380 px). Die Aussage bleibt:
 # der Knopf sitzt in der Strategie-Karte.
-check("aa129 Knopf haengt in der Strategie-Karte",
-      "btn_row.addWidget(self.b_compute_btn, 1)" in _bbt129)
+# datiert 26.12.2026 (emm1683, "mir gefaellt Industry Variante A besser / Achte
+# einfach einheitlichkeit das alles am selben Ort ist"): der Laden-Knopf steht auf
+# JEDER Seite an derselben Stelle, in der obersten Zeile (`seiten_kopf`).
+# datiert 28.12.2026 (emm1770, Nutzer: "nimm diese suche buttons bitte auf die
+# rechte seite dass sie an selber stelle sind wie bei den trade tabs der
+# button load deals"): er sitzt in der Lade-Karte ganz oben rechts.
+check("aa129 Knopf haengt in der Lade-Karte oben rechts",
+      'self._lade_karte(_spalte0, t("SCANNER"), self.b_compute_btn,'
+      in _bbt129)
 _rail129 = _fn_src("_build_bau_rail")
 check("aa129 und ist aus der Rail raus",
       "b_compute_btn" not in _rail129.replace(
           '"\U0001F50D Blaupausen suchen" sass frueher HIER', ""))
-check("aa129 genau EIN addWidget fuer den Knopf im ganzen Programm",
-      _src_txt.count("addWidget(self.b_compute_btn") == 1)
+check("aa129 der Knopf wird nirgends ein zweites Mal eingehaengt",
+      _src_txt.count("addWidget(self.b_compute_btn") == 0)
 
 # ---------------------------------------------------------------- (aa130)
 # CAPITAL-SEKTION NUR IM CAPITAL-MODUS (Nutzer: "wenn man nicht im Capital-
@@ -5490,12 +5608,14 @@ _bbt131 = _fn_src("_build_build_tab")
 # emm703: Breite von 380 auf 560 erhoeht (gemessener Bedarf der
 # Feinfilter-Reihe, s. Kommentar an der Fundstelle) - der ANKER bleibt
 # derselbe: es muss eine FESTE Seitenspalte geben, Liste links gestreckt.
-check("aa131 Seite ist zweispaltig mit fester Seitenspalte",
-      "_side_w.setFixedWidth(560)" in _bbt131
-      and "_sp.addWidget(_left, 1)" in _bbt131)
-check("aa131 Strategie + Feinfilter sitzen in der Seitenspalte",
-      "self.b_side.addWidget(b_strat_card)" in _bbt131
-      and "self.b_side.addWidget(b_filter_card)" in _bbt131)
+# datiert 26.12.2026 (emm1683, "mir gefaellt Industry Variante A besser / Achte
+# einfach einheitlichkeit das alles am selben Ort ist"): die Spalte kommt aus
+# `seite_aufbauen` - dieselbe wie auf jeder anderen Listen-Seite.
+check("aa131 Seite ist zweispaltig mit der gemeinsamen Seitenspalte",
+      'seite_aufbauen(' in _bbt131 and '"ind_scanner"' in _bbt131)
+check("aa131 Knoepfe + Feinfilter sitzen in der Seitenspalte",
+      '.karte(t("Actions"))' in _bbt131
+      and "self.b_filter_card, _fein0 = _spalte0.klapp_karte(" in _bbt131)
 check("aa131 nichts haengt mehr zentriert UEBER der Liste",
       "_centered_group([b_strat_card" not in _bbt131)
 check("aa131 die Liste haengt weiter im linken Strang",
@@ -5507,7 +5627,7 @@ check("aa131 die Liste haengt weiter im linken Strang",
 # die "(noch nicht in Baurechnung genutzt)"-Zeilen im Struktur-Label und
 # das "Kopieren"-Dropdown bei "Welche Struktur fuer welche Aktivitaet?"
 # (kein Rechenpfad las die Zuordnung - eine leere Zusage).
-_sl132 = _fn_src("_struct_label")
+_sl132 = _fn_src("_struct_teile")      # emm1759: aufgeteilt
 check("aa132 keine 'noch nicht genutzt'-Zeilen mehr im Label",
       "noch nicht in Baurechnung genutzt" not in _sl132)
 check("aa132 der Invention-Bonus (der WIRKT) steht weiterhin da",
@@ -5949,10 +6069,12 @@ eq("aa144 Formel am Beispiel: gekauftes Blatt voll",
 # jede den Grund je Charakter nach fehler.log, und die Warnleiste sagt,
 # wo er steht.
 _a145 = _src_txt
-eq("aa145 alle drei Fehlerstellen loggen den Grund",
+# DATIERT 24.12.2026 (emm1582): vier - der Jobs-Abruf loggt den Grund auch
+# dann, wenn die letzte bekannte Liste einspringt.
+eq("aa145 alle vier Fehlerstellen loggen den Grund",
    _a145.count('f"Bestand: Jobs {ch.get(') 
    + _a145.count('f"Bestand: Assets {cmap0.get(')
-   + _a145.count('f"Bestand: Assets {ch.get('), 3)
+   + _a145.count('f"Bestand: Assets {ch.get('), 4)
 check("aa145 kein stummes except mehr an den failed-Stellen",
       "except Exception:\n                        failed.append" not in _a145
       and "except Exception:\n                            failed.append"
@@ -6226,9 +6348,16 @@ check("aa146 stattdessen bekommt voll Gedecktes einen ZUSTAND (Sitzung 14)",
 # 7 seit 28.11.2026 (emm1116): "Merge build plans" LIEST die Haken der alten
 # eingefrorenen Plaene und SCHREIBT ihre Vereinigung in den verschmolzenen
 # Plan (`_merge_fortschritt`) - gesetzt hat sie der Nutzer, nie die Automatik.
-eq("aa146 'checked_runplan' hat genau sieben Stellen "
-   "(save/plan/loader/Kopie leeren + Anspruch liest + Merge liest/schreibt)",
-   _src_txt.count('"checked_runplan"'), 7)
+# 10 seit 28.12.2026 (emm1782): beginnt nach gescheiterten Inventions eine neue
+# Runde, LOEST `_inv_runde_beginnt` die Haken der alten Kopier-/Invention-
+# Zeilen (drei Nennungen, eine Stelle) - gesetzt wird dort nie einer. Der
+# Nutzer: "dann erst dann soll die Copy karte im runplaner neue kopien planen".
+# 11 seit 29.12.2026 (emm1869): der stille Plan (`stiller_plan.py`) LIEST die
+# Haken fuer den Erz-Bestand, wie das Fenster - er schreibt keinen.
+eq("aa146 'checked_runplan' hat genau elf Nennungen "
+   "(save/plan/loader/Kopie leeren + Anspruch liest + Merge liest/schreibt "
+   "+ neue Invention-Runde loest + stiller Plan liest)",
+   _src_txt.count('"checked_runplan"'), 11)
 
 # ---------------------------------------------------------------- (aa147)
 # NEU BERECHNEN SETZT DIE RUNPLANER-HAEKCHEN ZURUECK (Nutzer-Entscheidung,
@@ -6480,8 +6609,9 @@ check("aa150 ohne neue Bilder gibt es keinen Nachtrag (Rueckruf nur bei n_ok)",
 check("aa150 wartende Tabs verhungern nicht mehr: Wuensche bleiben bei "
       "'laeuft schon' stehen und ein Folgelauf haengt dran",
       "self._icon_prefetch_followup = refresh_cb" in _ipp150
-      and "_folgelauf()" in _ipp150
-      and _ipp150.count("_folgelauf()") >= 2)
+      # (28.12.2026, emm1820) nach Erfolg sagt er, ob neue Bilder da sind
+      and "_folgelauf(bool(n_ok))" in _ipp150
+      and "_folgelauf()" in _ipp150)
 check("aa150 der Bauplan-Dialog stoesst den Lauf an",
       "self._icon_prefetch_pending(rebuild)" in _src_txt)
 _ipj150_fn, _ipj150 = _fn146_erste("_icon_prefetch_job")
@@ -7337,7 +7467,11 @@ check("aa164 laufende Jobs zaehlen zur Deckung (Bauschleife reicht)",
       # unveraendert, sie steckt aber nicht mehr in der Ausblend-Rechnung
       # (die ist weg), sondern im Rest-Budget - dort werden geliefert und
       # laufend addiert und auf die Plan-Runs gedeckelt.
-      "_fertig += sum(int(_j.get(\"runs\") or 0) for _j in" in _rp164
+      # ANKER NACHGEZOGEN 28.12.2026 (emm1792): der Summand laeuft durch
+      # `laufend_fortschritt`. Eingefroren zaehlt jeder eigene laufende Job
+      # wie bisher; ungefroren nur, was nicht schon im Bestand des Plans
+      # steckt (dort wird der Plan durch den Bestand kleiner - b1792).
+      "_fertig += _mwh_lf1792(self, _t_r, sum(" in _rp164
       and "_rest_budget[_t_r] = _mwh_fertig(_pl_r, _fertig, 0)" in _rp164)
 # ---- UMKEHR IN SITZUNG 14 ------------------------------------------------
 # NUTZER WIDERRUFT SEINE ANSAGE AUS SITZUNG 8. Damals: "die ESI soll Sachen
@@ -7455,7 +7589,10 @@ check("aa165 der Bestands-Refresh holt die Blaupausen frisch mit",
 eq("aa165 ein gescheiterter Charakter ersetzt den Cache NICHT (beide Rueckgaben)",
    _src_txt.count('"owned_bp": owned_bp_fresh if bp_fetch_ok else None'), 2)
 check("aa165 und der Ausfall wird benannt statt verschluckt",
-      'failed.append(\n                            t("Blueprints: {name}")' in _src_txt)
+      # datiert 29.12.2026 (emm1868): der Ausfall steht zusaetzlich fuer sich
+      # in `_bpf1868` (keine Luecke im Bestand) - gemeldet wird er weiter
+      '_bpf1868.append(\n                            t("Blueprints: {name}")' in _src_txt
+      and "failed.append(_bpf1868[-1])" in _src_txt)
 check("aa165 der done-Pfad erneuert den Cache nur bei vollem Erfolg",
       'if result.get("owned_bp") is not None:\n                    '
       'self._bd_owned_bp_cache = result["owned_bp"]' in _src_txt)
@@ -7616,7 +7753,20 @@ check("aa168 ohne Live-Stand bleibt der Plan-Bestand der Rueckfall",
       '(getattr(self, "_bd_opts", None) or {}).get("stock")' in _eb168)
 # GEMESSEN STATT NUR VERANKERT: sein Fall nachgestellt.
 try:
-    class _Stub636:
+    # (28.12.2026, emm1817) der Weg "ESI + Einfuegung" laeuft ueber EINE
+    # Stelle - die Attrappen hier und unten bekommen die ECHTEN Methoden.
+    class _Einf1817:
+        _bestand_mit_einfuegung = MW._bestand_mit_einfuegung
+        _einfuegung_jetzt = MW._einfuegung_jetzt
+        _einfuegung_gilt = MW._einfuegung_gilt
+        _einfuegung_seit = MW._einfuegung_seit
+        _einfuegung_jobs = MW._einfuegung_jobs
+        _einfuegung_verbrauch = MW._einfuegung_verbrauch
+        _verbrauch_nach_stand = MW._verbrauch_nach_stand
+        _job_verbrauch_plan = MW._job_verbrauch_plan
+        _manual_stock_is_current = staticmethod(MW._manual_stock_is_current)
+
+    class _Stub636(_Einf1817):
         _bd_frozen = {"stock": {7: 14504}}
         _bd_live_stock = {7: 10010}
         _bd_manual_stock = {}
@@ -7791,7 +7941,7 @@ eq("aa170 ALLE Schriftgroessen kommen aus der Skala (11/13/15/19 + Display)",
 # die Tooltip-Umleitung (ui/tooltips.py) setzt damit die Standardschrift
 # gegen ein vererbtes Widget-Stylesheet durch. Nur FREMDE Schriften sind
 # hier verboten.
-check("aa170 keine Schriftart am Theme vorbei (nur theme.MONO fuer Zahlen)",
+check("aa170 keine Schriftart am Theme vorbei (nur theme.FONT/MONO)",
       "Consolas" not in _ui170
       and "font-family" not in _ui170.replace(
           "font-family:{theme.MONO}", "").replace(
@@ -8033,7 +8183,8 @@ eq("aa174 jede Schrift-Angabe nutzt die Kette oder MONO",
    (len(_ffalle174), ["{FONT}", "{MONO}"]))
 check("aa174 und die Kette landet aufgeloest im QSS",
       _th174.FONT in _th174.QSS)
-check("aa174 Kennzahlen behalten die Monospace-Schrift",
+# 30.12.2026 (emm1876, Nutzer: "C ja"): keine Terminal-Schrift mehr.
+check("aa174 Kennzahlen haben ihre Schrift aus dem Theme",
       _th174.MONO in _th174.QSS)
 _ldr174 = _thq174[_pos_von(_thq174, "def load_custom_fonts"):]
 _ldr174 = _ldr174[:_pos_von(_ldr174, "\nFONT_STACK") if "\nFONT_STACK" in _ldr174
@@ -8343,9 +8494,10 @@ check("aa178 und holt den Bauplan danach wieder nach vorne",
 # nur eben die englischen Schluessel.
 # Sitzung 17: "No blueprints loaded yet" ist der Leer-Hinweis in der Liste
 # (aa310) - hier zaehlen weiterhin nur die ZWEI knopfgesteuerten Meldungen.
+# 30.12.2026 (emm1877): "... searched yet" ist der Leer-Hinweis im Scanner.
 check("aa178 die knopfgesteuerten Meldungen bleiben erhalten",
       _src_txt.count("No blueprints") - _src_txt.count("No blueprints loaded yet")
-      == 2
+      - _src_txt.count("No blueprints searched yet") == 2
       and "if not silent:" in _src_txt)
 
 
@@ -8503,8 +8655,10 @@ check("aa181 es gibt eine eigene Aktion 'Aus Portfolio fuellen'",
 # Rotprobe fand die Luecke: eine Mutation kann die Verbindung kappen und
 # den Text stehen lassen (Menuepunkt da, tut aber nichts).
 check("aa181 und sie ist mit dem Handler verbunden",
-      "_sl_fill_act.triggered.connect(self._sell_fill_from_portfolio)"
-      in _src_txt)
+      # (emm1679, 26.12.2026) Knopf in der rechten Spalte statt Menuepunkt;
+      # b2j drueckt ihn wirklich.
+      "lambda _c=False: self._sell_fill_from_portfolio())"
+      in _fn_src("_build_sell_tab"))
 _ff181 = _fn_src("_sell_fill_from_portfolio")
 check("aa181 sie baut die Liste neu auf (ohne Netz-Zugriff)",
       "_render_sell_list()" in _ff181 and "Worker" not in _ff181)
@@ -8515,7 +8669,8 @@ check("aa181 und holt temporaer ausgeblendete Zeilen zurueck",
 # SEIT SITZUNG 16 ENGLISCH im Quelltext.
 check("aa181 der Leeren-Hinweis nennt jetzt den richtigen Weg",
       "Fill from portfolio" in _fn_src("_sell_clear")
-      and "Tools" in _fn_src("_sell_clear"))
+      # (emm1679) ohne "Tools" davor - das Menue gibt es nicht mehr
+      and "Tools" not in _fn_src("_sell_clear"))
 # Die Grenze wohnt an EINER Stelle - sonst laufen Warnung und kuenftige
 # Blockausgabe auseinander.
 from eve_trader.ui.main_window import MainWindow as _MW181
@@ -8632,7 +8787,10 @@ check("aa183 ohne type_id passiert gar nichts (statt Markt auf None)",
 _ct183 = _fn_src("_build_characters_tab")
 _lp183 = _fn_src("_build_ladder_panel")
 _ot183 = _fn_src("_make_order_table")
-for _n183, _s183 in (("Charaktere", _ct183), ("Orderbuch-Leiter", _lp183)):
+# datiert 29.12.2026 (emm1850): Characters ist keine Tabelle mehr
+check("aa183 Charaktere: Karten, keine Tabelle",
+      "QTableWidget" not in _ct183 and "mittig_rollen(" in _ct183)
+for _n183, _s183 in (("Orderbuch-Leiter", _lp183),):
     check(f"aa183 {_n183}: die Streichung ist im Code begruendet",
           "KEINE Sortierung (Auftrag A, Sitzung 9 gestrichen)" in _s183)
 # ORDER-UPDATE SEIT 27.09.2026 SORTIERBAR - aber weiter OHNE Qt-Sortierung
@@ -8641,8 +8799,6 @@ check("aa183 Order-Update: keine Qt-Sortierung, begruendet, eigene Sortierung",
       "KEINE QT-Sortierung (Auftrag A, Sitzung 9)" in _ot183
       and "setSortingEnabled(True)" not in _ot183
       and "self._ord_sortieren(ib, c)" in _ot183)
-eq("aa183 Charaktere schaltet keine Sortierung ein",
-   _ct183.count("setSortingEnabled(True)"), 0)
 eq("aa183 die Orderbuch-Leiter schaltet keine Sortierung ein",
    _lp183.count("setSortingEnabled(True)"), 0)
 eq("aa183 die Order-Update-Tabelle schaltet keine Sortierung ein",
@@ -9220,8 +9376,9 @@ check("aa195 die Bauplan-Karten holen ihre Bilder nach",
 # emm929 (14.11.2026): Market Stats ist der 16. (Item-Bilder in den
 # Top-Listen, `_ms_item_tabelle`).
 # emm937 (14.11.2026): die Portfolio-Karte "Orders laufen aus" ist der 17.
-eq("aa195 GENAU 17 Stellen sind am Icon-Nachtrag angeschlossen",
-   _src_txt.count("self._icon_prefetch_pending("), 17)
+# emm1763 (27.12.2026): die Bilder auf "Structures" sind der 18.
+eq("aa195 GENAU 18 Stellen sind am Icon-Nachtrag angeschlossen",
+   _src_txt.count("self._icon_prefetch_pending("), 18)
 
 
 # ---------------------------------------------------------------- (aa196)
@@ -9485,7 +9642,11 @@ eq("aa201 kein Zustand mehr fest auf Deutsch",
 check("aa201 jeder Zweig begruendet sich im Tooltip (sig_tip je Zweig)",
       # 7 -> 6 seit emm913 (zwei Zweige zu einem zusammengelegt).
       # 6 -> 7 (datiert 13.12.2026, emm1422): Grund "nicht am Hub".
-      _pf201.count("sig_tip = ") == 7
+      # 7 -> 8 (datiert 26.12.2026, emm1665): "no purchase price" nennt den
+      # Grund, wenn Kaeufe bekannt sind, aber zu wenige ("4 of 75 units").
+      # 8 -> 9 (datiert 26.12.2026, emm1674): "estimated cost".
+      # 9 -> 10 (datiert 31.12.2026, emm1899): "Build material".
+      _pf201.count("sig_tip = ") == 10
       and "item.setToolTip(sig_tip)" in _pf201)
 _sr201 = _fn_src("_sell_ready")
 check("aa201 VERKAUFEN haengt NUR an Einstand + Ziel-Marge (+ nicht gelistet)",
@@ -9499,9 +9660,14 @@ check("aa201 das Normalniveau lebt als Tooltip-Hinweis weiter",
 check("aa201 Farbe/Tooltip kommen aus DERSELBEN Entscheidung wie der Text",
       "die fuenf\n                    # alten Zweige" in _pf201
       or "aus DERSELBEN Entscheidung" in _pf201)
-check("aa201 die Spalten-Legende nennt die vier Zustaende",
+check("aa201 die Spalten-Legende nennt die sechs Zustaende",
       # seit Sitzung 16 englisch; seit emm913 VIER Zustaende.
-      "Four states: in market" in _src_txt
+      # datiert 26.12.2026 (emm1674, "Ja, einbauen"): FUENF - "estimated
+      # cost", wenn als Einkaufspreis nur der Jahresschnitt bekannt ist.
+      # datiert 31.12.2026 (emm1899): SECHS - "build material".
+      "Six states: in market" in _src_txt
+      and "Five states: in market" not in _src_txt
+      and "Four states: in market" not in _src_txt
       and "Three states: in market" not in _src_txt)
 
 
@@ -9588,6 +9754,15 @@ _m204 = _re204.search(r"def _inv_cost\(.*?(?=\ndef |\Z)", _ind204, _re204.S)
 _ic204 = _m204.group(0) if _m204 else ""
 check("aa204 die Gebuehr fliesst in die Invention-Kosten ein",
       "return attempts * dc + fee" in _ic204)
+# 24.12.2026 (emm1591): der Gebuehren-Block ist unveraendert in
+# `_science_gebuehr` gewandert (EINE Stelle fuer Bauplan und Bau-Scan).
+_ic204b = _ic204
+_m204 = _re204.search(r"def _science_gebuehr\(.*?(?=\ndef |\Z)", _ind204,
+                      _re204.S)
+_ic204 = _m204.group(0) if _m204 else ""
+check("aa204 beide Rechnungen holen die Gebuehr aus derselben Stelle",
+      "fee = _science_gebuehr(bp_id, _t1, attempts," in _ic204b
+      and _ind204.count("_science_gebuehr(") == 3)
 check("aa204 Invention nutzt die T2-, Kopieren die T1-EIV",
       "fee += science_job_fee(_eiv_run(bp_id), attempts" in _ic204
       and "fee += science_job_fee(_eiv_run(_t1), attempts" in _ic204)
@@ -9621,11 +9796,16 @@ eq("aa204 kein Gebuehren-Zusatz mehr in der Fusszeile",
 # Spielerstruktur. Der Waechter setzt Empfehlungen aus, solange die
 # Quelle nicht der Hub ist.
 _ps205 = _fn_src("_pf_price_source_ok")
-check("aa205 der Waechter vergleicht das Scan-Label mit den NPC-Hubs",
-      "store.get_scan_label()" in _ps205
-      # emm952 (18.11.2026): die Liste umfasst jetzt auch zusaetzliche
-      # NPC-Stationen (hubs.npc_hubs) - auch sie sind ein Hub.
-      and "for _k, _l, _r, _s in hubs.npc_hubs()" in _ps205)
+# datiert 24.12.2026 (emm1607) - SICHTBAR GEAENDERT: bisher zaehlte der NAME
+# des letzten Scans (irgendein NPC-Hub = gut). Gemessen: nach einem
+# Struktur-Scan galten so die Jita-Preise als Preise der Struktur, 47 von 47
+# falsch. Jetzt zaehlt, woher die Preise wirklich stammen.
+_hs205 = _fn_src("_hub_preis_stand")
+check("aa205 der Waechter fragt nach der wirklichen Preisquelle, nicht nach "
+      "dem Namen des letzten Scans",
+      "self._hub_preis_stand()" in _ps205
+      and "get_scan_label" not in _ps205 + _hs205
+      and "_q == store.get_hub_source()" in _hs205)
 check("aa205 bei unbekannter Quelle wird NICHT bevormundet",
       "return True      # unbekannt" in _ps205)
 # emm873 reicht die gepruefte Quelle durch (sonst ein DB-Zugriff je
@@ -9637,8 +9817,9 @@ check("aa205 _sell_ready gibt ohne Hub-Quelle keine Empfehlung",
 _pf205 = _fn_src("_render_portfolio")
 check("aa205 die Statuszelle erklaert die fremde Quelle im Tooltip",
       "elif not _quelle_ok873:" in _pf205
-      and "_quelle_ok873 = self._pf_price_source_ok(_lbl873)" in _pf205
-      and "NOT the trade " in _pf205)
+      and "_quelle_ok873 = self._pf_price_source_ok()" in _pf205
+      # datiert 24.12.2026 (emm1607): neuer Text, beide Orte beim Namen
+      and "src=_qn1607, hub=self._active_hub_label())" in _pf205)
 # WARNBALKEN ENTFERNT (Nutzer, Sitzung 16: "diese Anzeige nervt"). Der
 # TEXT ist weg, die stille Sperre der Verkaufs-Empfehlungen BLEIBT - das
 # ist die eigentliche Schutzwirkung (s. aa204/_sell_ready). Der Waechter
@@ -9737,26 +9918,20 @@ with _TempDir200() as _d206b:
 # des anderen als frei an, mitten im Bau fehlte es. "B finde ich eine
 # gute Idee"). Frueher startete JEDER neue Plan still mit offenem
 # Schloss; wer die Funktion nicht kannte, merkte es erst am Mangel.
-check("aa207 nach dem Speichern wird die Reservierung angeboten",
-      # emm315: die Bedingung steht in mw_helpers.reservierung_fragen
+# datiert 27.12.2026 (emm1756, Nutzer: "Die frage ob man Material Reservieren
+# will ist quasi ueberfluessig, wenn man einen Bauplan einfriert soll das
+# einfach passieren automatisch"): keine Frage mehr, weder nach "Freeze" noch
+# beim Speichern - reserviert wird unter denselben Bedingungen von selbst.
+check("aa207 beim Speichern wird ohne Frage reserviert, wenn es etwas zu "
+      "schuetzen gibt - nicht, wenn er das Schloss selbst geoeffnet hat",
       '_neu_res = _res_fragen9(new_entry, _multi_von9)' in _src_txt
-      and "box.setWindowTitle(t(\"Reserve material?\"))" in _src_txt
-      and "_box9 = self._reservierung_box(" in _src_txt)
-# Anker seit dem Multi-Bauplan um die Buendel-Bedingung erweitert
-# (aa380): gefragt wird nur, wenn es etwas zu schuetzen gibt UND der Plan
-# nicht schon in einem Buendel steckt.
-check("aa207 gefragt wird nur, wenn es etwas zu schuetzen gibt",
-      'and e.get("reserve_map") and not multi_von)' in _src_txt
-      and '_neu_res = _res_fragen9(new_entry, _multi_von9)' in _src_txt)
-check("aa207 kollidierende Plaene werden NAMENTLICH genannt",
-      '_koll9.append(str(_p9.get("label")' in _src_txt
-      and "need the same materials" in _src_txt
-      and "for k in list(kollisionen)[:6])" in _src_txt)
-check("aa207 bei echter Kollision ist JA die Vorgabe",
-      "box.setDefaultButton(_QMB.Yes if kollisionen else _QMB.No)" in _src_txt)
-check("aa207 ein JA wird sofort gespeichert",
-      'new_entry["reserve"] = True\n'
-      '                    config.save_settings(self.settings)' in _src_txt)
+      and 'and e.get("reserve_map") and not multi_von)' in _src_txt
+      and 'if _neu_res and not _war_frost1756:\n'
+          '                new_entry["reserve"] = True\n'
+          '                config.save_settings(self.settings)' in _src_txt)
+check("aa207 die Frage gibt es nicht mehr",
+      "_reservierung_box" not in _src_txt
+      and "Reserve material?" not in _src_txt)
 check("aa207 die Bestaetigung sagt, dass reserviert wurde",
       'if new_entry.get("reserve") else ""' in _src_txt)
 
@@ -9943,7 +10118,9 @@ check("aa211 es gibt einen Helfer fuer Knopf-Symbole",
       and "btn.setIcon(icons.icon(name))" in _src_txt)
 check("aa211 der Helfer haelt den Knopf auch ohne Symbol bedienbar",
       "except Exception:\n        pass\n    return btn" in _src_txt)
-_erw211 = ('_btn_icon(QPushButton(t("Top 15")), "star")',
+# datiert 26.12.2026 (emm1687): "Top 15" ist weg (Nutzer: "Den Top 15 Knopf kann
+# man meiner meinung nach Entfernen, der funktioniert eh nicht").
+_erw211 = (
            # datiert 13.12.2026 (emm1416): der Zeilen-Knopf der Shopping
            # list heisst "Buy order" (Nutzer: "nenne Buy aber Buy Order").
            '_btn_icon(QPushButton(t("Buy order")), "cart")',
@@ -9965,8 +10142,10 @@ for _b211 in _erw211:
 # emm976 (22.11.2026): +2 "Next" und "Min profit" in derselben Karte.
 # emm1399 (13.12.2026): die Zahl bleibt - "Modify" heisst dort jetzt "Price".
 # emm1411 (13.12.2026): +1 "Assign to build plans" in Order update.
-eq("aa211 GENAU 20 Knoepfe tragen gezeichnete Symbole",
-   _src_txt.count("_btn_icon(QPushButton("), 20)
+# emm1678 (26.12.2026): +1 "Apply as quantity" im Kasten der Shopping list.
+# emm1687 (26.12.2026): -3, "Top 15" in den drei Handels-Reitern ist weg.
+eq("aa211 GENAU 18 Knoepfe tragen gezeichnete Symbole",
+   _src_txt.count("_btn_icon(QPushButton("), 18)
 check("aa211 auch Menue-Aktionen tragen Symbole",
       'addAction(icons.icon("hammer"), t("Open build plan")' in _src_txt
       and 'addAction(icons.icon("trend_up"), t("Open price history")'
@@ -10177,8 +10356,10 @@ check("aa217 faellt die Lupe aus, bleibt das Feld benutzbar",
 # Regional, Firesales) - bewusst nachgezogen, Zaehlung bleibt EXAKT.
 # datiert 06.12.2026 (emm1286): + das Suchfeld im Profits-Reiter (Nutzer:
 # "da es in Profits kein suchfenster gibt") - acht, Zaehlung bleibt EXAKT.
+# datiert 26.12.2026 (emm1679): + das Suchfeld in Order update - neun.
 eq("aa217 alle sieben Suchfelder laufen ueber den Helfer",
-   _src_txt.count("_such_feld(self."), 8)
+   # datiert 27.12.2026 (emm1716): + das Suchfeld in Transactions - zehn.
+   _src_txt.count("_such_feld(self."), 10)
 eq("aa217 kein Lupen-Emoji mehr im Platzhalter",
    _src_txt.count("\\U0001F50D Suchen"), 0)
 
@@ -10474,7 +10655,9 @@ check("aa220 danach ist nichts mehr offen",
       "self._char_roles_dirty = False" in _abc220)
 _pcr220 = _fn_src("_populate_char_roles")
 check("aa220 der Knopf existiert und haengt am Uebernehmen",
-      't("\u2713 Apply")' in _pcr220
+      # datiert 25.12.2026 (emm1652): der Haken kommt nur noch vom Symbol
+      # (auf dem Knopf standen zwei).
+      '_app_btn = QPushButton(t("Apply"))' in _pcr220
       and "clicked.connect(self._apply_build_chars)" in _pcr220)
 check("aa220 er ist ausgegraut, solange nichts aussteht",
       "_app_btn.setEnabled(bool(getattr(self, \"_char_roles_dirty\", False)))"
@@ -10535,7 +10718,9 @@ _ss221 = _fn_cfg221("save_settings")
 check("aa221 synchrones Speichern wartet erst den Hintergrund ab",
       "flush_settings()" in _ss221)
 check("aa221 geschrieben wird weiter atomar (Temp + os.replace)",
-      "os.replace(tmp_path, settings_path())" in _fn_cfg221("_schreibe_settings"))
+      # (28.12.2026, emm1810) der Tausch wartet eine kurze Sperre ab
+      "_tauschen(tmp_path, settings_path())" in _fn_cfg221("_schreibe_settings")
+      and "os.replace(tmp_path, ziel)" in _fn_cfg221("_tauschen"))
 _ce221 = _fn_src("closeEvent")
 check("aa221 beim Schliessen geht die entprellte Auswahl nicht verloren",
       "_char_roles_save_timer" in _ce221
@@ -11672,9 +11857,14 @@ check("aa238 die Gold-Suche hat keinen Erklaerabsatz mehr",
 check("aa238 die Gold-Suche hat keinen Knopf mehr in den Leisten",
       "Shows the best flip chances" not in _src_txt
       and 'QPushButton(t("Gold search"))' not in _src_txt)
-check("aa238 ... und die Leisten tragen nur noch Deals und Top 15",
-      "[self.deals_btn, self.top_btn])," in _src_txt
-      and "[self.hold_btn, self.hold_top_btn])," in _src_txt)
+# datiert 26.12.2026 (emm1687): auch "Top 15" ist weg - Knopf, Stern, Toenung und
+# die Sonder-Sortierung (Nutzer: "bitte ueberall in allen 3 Tradetabs
+# rausnehmen").
+check("aa238 ... und 'Top 15' gibt es in keinem Handels-Reiter mehr",
+      't("Top 15")' not in _src_txt
+      and not any(_w in _src_txt for _w in (
+          "_deal_highlight", "rg_top_btn", "hold_top_btn", "_top_ids",
+          "_reorder_top_only")))
 check("aa238 ... der Zugriff auf den verschwundenen Knopf ist abgesichert",
       'getattr(self, "hold_gold_btn" if swing else "gold_btn", None)'
       in _fn_src("_gold_knopf"))
@@ -12046,7 +12236,9 @@ for _f247, _fn247 in (("ui/mw_bauplan_tabs.py", "_fill_bauplan_schedule"),
 from eve_trader.ui import theme as _th247                     # noqa: E402
 _st247 = _fn_src("_fill_bauplan_schedule")
 check("aa247 alle fuenf Bau-Stufen im selben Blau",
-      _st247.count("theme.BLUE)") == 5)
+      # datiert 30.12.2026 (emm1891): der Hinweis "waiting for new hangar
+      # data" ist auch blau - gezaehlt werden nur die Stufen selbst.
+      _st247.count("theme.BLUE)") - _st247.count("QColor(theme.BLUE)") == 5)
 check("aa247 kein Violett mehr in der Stufen-Tabelle",
       "theme.VIOLET" not in _st247)
 check("aa247 nur das Endprodukt traegt Amber in stage_meta",
@@ -12981,6 +13173,10 @@ class _FakeSession259:
 
 _sess_bak259 = _esi_mod259._session
 try:
+    # datiert 20.12.2026 (emm1503): seit es nach einem fehlgeschlagenen Abruf
+    # eine kurze Sperre gibt, raeumt die Pruefung vorher auf - sonst haengt
+    # sie daran, ob weiter oben in der Suite ein Abruf gescheitert ist.
+    _esi_mod259.cache_leeren()
     _esi_mod259._session = _FakeSession259()
     _mp259 = _esi_mod259.market_prices()
 finally:
@@ -13121,7 +13317,8 @@ check("aa261 die Sperre wird schon beim Aufbau einmal angewandt",
 # auch Einkaufswagen und Transportvolumen entstehen. Eine Nebenrechnung nur
 # fuer die Anzeige waere eine zweite Wahrheit ueber dieselbe Groesse.
 check("aa262 die Einkaufslisten-Summe stammt aus plan['buy']",
-      '_buy_map_e = (plan or {}).get("buy") or {}' in _src_txt)
+      # datiert 24.12.2026 (emm1603): ohne bezahltes Erz aus dem Hangar
+      '_buy_map_e = industry.kauf_zu_bezahlen(plan)' in _src_txt)
 check("aa262 bewertet mit dem Sell-Preis des gewaehlten Hubs",
       "_p_e = self._bd_pricemap.get(_tid_e)" in _src_txt)
 # POSTEN OHNE PREIS DUERFEN NICHT ALS 0 DURCHGEHEN - genau dieser Fehler
@@ -13453,7 +13650,9 @@ eq("aa268 jeder t(...).format(...)-Aufruf deckt alle Platzhalter ab",
 # Konstante: ein Klassenrumpf laeuft beim Import, vor der Sprachwahl (aa236).
 from eve_trader.ui.main_window import MainWindow as _MW269
 _tips269 = _MW269._TRADING_TIPS
-check("aa269 alle 64 Tipps sind da", len(_tips269) == 64)   # Sitzung 17: Trade-plan-Tipp entfernt
+# Sitzung 17: Trade-plan-Tipp entfernt. datiert 26.12.2026 (emm1687): -2, die Tipps
+# zu "Top 15" und "Gold search" - beide Knoepfe gibt es nicht mehr.
+check("aa269 alle 62 Tipps sind da", len(_tips269) == 62)
 _de269 = _sp234.KATALOG["de"]
 _ohne269 = [_x[:50] for _x in _tips269 if _x not in _de269]
 eq("aa269 jeder Tipp hat eine deutsche Uebersetzung im Katalog", _ohne269, [])
@@ -13513,32 +13712,10 @@ import sys as _sys271
 
 
 # ALLE SECHS GLEICHZEITIG GESTARTET (27.09.2026, Nutzer: "deine Antworten
-# dauern sehr lange"): nacheinander warteten sie ~11 s aufeinander. Jeder
-# bleibt ein eigener Unterprozess wie beim Nutzer; gelesen wird unten wie
-# vorher, je Skript, mit derselben Zeitgrenze.
-_laeufe271 = {}
-
-
-def _starte_scans271():
-    for _sk in ("de_scan.py", "de_scan2.py", "de_scan3.py", "de_scan4.py",
-                "de_scan5.py", "de_scan6.py"):
-        if _sk not in _laeufe271:
-            _laeufe271[_sk] = _sp271.Popen(
-                [_sys271.executable, os.path.join(_ROOT, "tests", _sk), "--kurz"],
-                cwd=_here222, stdout=_sp271.PIPE, stderr=_sp271.DEVNULL,
-                text=True, encoding="utf-8", errors="replace")
-    # PYFLAKES GLEICH MIT (emm319, Tempo): lief bei aa288 einzeln und
-    # blockierte ~7 s; so laeuft es neben den Scannern her.
-    if "__pyflakes__" not in _laeufe271:
-        _laeufe271["__pyflakes__"] = _sp271.Popen(
-            [_sys271.executable, "-m", "pyflakes", "eve_trader/"], cwd=_here222,
-            stdout=_sp271.PIPE, stderr=_sp271.DEVNULL, text=True,
-            encoding="utf-8", errors="replace")
-
-
+# dauern sehr lange"); seit emm1786 schon ganz oben in dieser Datei. Jeder
+# bleibt ein eigener Unterprozess wie beim Nutzer.
 def _scan271(skript):
     # Die Scanner liegen in tests\ und wechseln selbst zur Projektwurzel.
-    _starte_scans271()
     _pr = _laeufe271.pop(skript, None)
     if _pr is None:              # unbekannter Scanner: wie frueher einzeln
         _pr = _sp271.Popen([_sys271.executable, os.path.join(_ROOT, "tests", skript),
@@ -14266,12 +14443,28 @@ _qss311 = open("eve_trader/ui/theme.py", encoding="utf-8").read()
 _btn311 = _qss311[_qss311.index("QPushButton {{"):_qss311.index("QPushButton:hover")]
 _lang311 = _src_txt[_src_txt.index("self.lang_box = QComboBox()"):]
 _lang311 = _lang311[:_lang311.index("addItem")]
-for _teil311, _name311 in ((f"background:{{theme.PANEL}}", "Hintergrund"),
-                           ("border-radius:{theme.RAD}", "Radius"),
-                           ("padding:5px 12px", "Polster"),
-                           (f"border:1px solid {{theme.BORDER}}", "Rand")):
-    check(f"aa311 der Sprachschalter uebernimmt das {_name311} der Knoepfe",
-          _teil311 in _lang311)
+# UMGEDREHT 21.12.2026 (emm1510, Nutzer am Bild der Kopfleiste: "alle diese
+# Knoepfe duerfen weniger eyecatchie sein. diese knoepfe braucht man so gut
+# wie nie lasse die ruhig klein und unscheinbar"): die Nachbarn sind jetzt
+# LEISE (`theme.leiser_knopf`), der Sprachschalter mit ihnen - die Zusage
+# "sieht aus wie seine Nachbarn" gilt weiter, nur ueber EINEN Stil statt
+# ueber vier abgeschriebene Werte. Vorher: Hintergrund PANEL, Radius RAD,
+# Polster 5px 12px, Rand BORDER - "1:1 aus der QPushButton-Regel".
+_leise311 = _qss311[_qss311.index("def leiser_knopf():"):]
+_leise311 = _leise311[:_leise311.index("\ndef ", 10)]
+check("aa311 der Sprachschalter traegt DENSELBEN Stil wie seine Nachbarn",
+      "self.lang_box.setStyleSheet(theme.leiser_knopf())" in _lang311)
+check("aa311 die drei seltenen Knoepfe daneben tragen ihn auch",
+      "for _b1510 in (self.g_sde_btn, self.update_btn, self.ver_btn):"
+      in _src_txt and "_b1510.setStyleSheet(theme.leiser_knopf())" in _src_txt)
+check("aa311 EINE Regel fuer Knopf und Auswahlfeld: keine Flaeche, kleine "
+      "gedaempfte Schrift",
+      "QPushButton, QComboBox{{background:transparent" in _leise311
+      and "color:{MUTED}" in _leise311 and "font-size:{FS_SMALL}" in _leise311)
+check("aa311 der Rahmen ist in Ruhe durchsichtig, aber DA - unter der Maus "
+      "wechselt nur die Farbe, nichts springt",
+      "border:1px solid transparent" in _leise311
+      and "QPushButton:hover, QComboBox:hover{{border-color:{BORDER}" in _leise311)
 check("aa311 und die Knopf-Regel im Theme sagt dasselbe",
       "border-radius: {RAD}" in _btn311 and "padding: 5px 12px" in _btn311
       and "background: {PANEL}" in _btn311)
@@ -15375,7 +15568,8 @@ _dlg314 = _mw314.split("def _open_structure_dialog(")[1].split("\n    def ")[0]
 check("aa314 der Dialog hat eine Stationsauswahl",
       "station_cb = QComboBox()" in _dlg314)
 check("aa314 sie wird aus der Systemantwort gefuellt",
-      "_fuelle_stationen(r.get(\"stationen\") or [])" in _dlg314)
+      # datiert 28.12.2026 (emm1769): dazu, ob es ein anderes System ist
+      "_fuelle_stationen(r.get(\"stationen\") or [], _neu1769)" in _dlg314)
 check("aa314 sie ist nur beim Typ NPC-Station sichtbar",
       "form.setRowVisible(_stat_row, _ist_npc)" in _dlg314)
 check("aa314 Stationsnamen werden nur geholt, wenn sie gebraucht werden",
@@ -15454,13 +15648,18 @@ try:
           "FROM history" in _msc894 and "esi" not in _msc894
           and "requests" not in _msc894)
     check("aa894 es summiert die drei gefragten Zahlen",
-          "SUM(volume)" in _msc894
-          and "SUM(volume * average)" in _msc894
-          and "COUNT(DISTINCT type_id)" in _msc894)
+          # (24.12.2026, emm1633) mit Tabellen-Kuerzel h., weil das Fenster
+          # je Item am letzten Abruf endet (JOIN history_meta)
+          "SUM(h.volume)" in _msc894
+          and "SUM(h.volume * h.average)" in _msc894
+          and "COUNT(DISTINCT h.type_id)" in _msc894)
     # TAGE OHNE HANDEL ZAEHLEN NICHT MIT - sonst saehe ein toter Markt
     # so lebendig aus wie ein laufender.
     check("aa894 Tage ohne Handel bleiben draussen",
-          "volume > 0" in _msc894)
+          # (24.12.2026, emm1633) steht in der gemeinsamen Fenster-Stelle
+          "_fenster_je_item(tage)" in _msc894 and "+ _wo +" in _msc894
+          and "h.volume > 0" in _ohne_doc894(
+              _st894.split("def _fenster_je_item(")[1].split("\ndef ")[0]))
     check("aa894 das Ranking steht nach ISK, wie bestellt",
           'aus.sort(key=lambda x: x["isk"], reverse=True)' in _msc894)
     # STRUKTUREN HABEN KEINE HISTORIE - das ist keine Luecke im Code,
@@ -15479,8 +15678,8 @@ try:
           '"market", "mstats", "characters"' in _mw894)
     check("aa894 ... und ist der LETZTE Reiter (Positions-Falle)",
           '"characters", "settings",\n                "mstats"]' in _mw894)
-    check("aa894 sie hat ein Symbol (b55)",
-          '"mstats": "trend_up"' in _mw894)
+    # 30.12.2026 (emm1875): eigenes Symbol statt des Pfeils von Profits.
+    check("aa894 sie hat ein Symbol (b55)", '"mstats": "pie"' in _mw894)
     # ZWEI TABELLEN, WEIL ES ZWEI VERSCHIEDENE ZAHLEN SIND.
     # ZWEI TABELLEN - die Spaltenzahl steht nicht mehr im Check (emm895
     # hat beide gekuerzt, und daran soll diese Zusage nicht haengen).
@@ -15509,14 +15708,17 @@ try:
     # DER BALKEN IST EIN ECHTES WIDGET (emm896) - Block-Zeichen sahen
     # nach Terminal aus, genau das Excel-Gefuehl, das weg sollte.
     _bk895 = _fn_src("_ms_balken_widget")
+    # (27.12.2026, emm1736) der Balken ist jetzt ein eigenes Widget in
+    # kleinen Feldern - Nutzer: "B, kompakt"
     check("aa895 es gibt einen Anteilsbalken statt einer zweiten Zahl",
-          "QFrame()" in _bk895 and "QHBoxLayout(_box)" in _bk895)
+          "AnteilsBalken(_s," in _bk895)
     check("aa895 ... er misst am groessten Markt, nicht an der Summe",
           "float(wert) / float(groesster or 1.0)" in _bk895)
     check("aa895 ... und staucht die Skala, sonst waere er ueberall leer",
           "_a ** 0.5" in _bk895)
     check("aa896 ... und die kleinste Region bekommt noch einen Rest",
-          "max(1, int(_s * 1000))" in _bk895)
+          "max(1, round(n * min(1.0, self.anteil)" in open(
+              "eve_trader/ui/bewegung.py", encoding="utf-8").read())
     # DIE BEDEUTUNGSLOSEN ISK-SPALTEN SIND RAUS: Menge x Extrempreis
     # ergab bei Jita 616 Billiarden ISK.
     check("aa895 der Orderbuch-Wert steht nicht mehr als ISK da",
@@ -16740,22 +16942,31 @@ check("aa340 sondern Ober- und Untergrenze",
 check("aa340 und duerfen mitwachsen",
       "_QSPcard.Expanding" in _sp340)
 check("aa340 die Untergrenze passt auf einen schmalen Bildschirm",
-      "MINW = 520" in _sp340)
-check("aa340 die Gewinn-Uebersicht darf ebenfalls schmaler werden",
-      "_side.setMinimumWidth(SIDEMINW)" in _sp340
-      and "SIDEMINW = 320" in _sp340)
+      # datiert 27.12.2026 (emm1754): 440 statt 520 - die Knoepfe stehen in
+      # ihrer eigenen Reihe, die Karte passt in noch schmalere Fenster
+      "MINW = 440" in _sp340)
+# datiert 26.12.2026 (emm1683, "mir gefaellt Industry Variante A besser / Achte
+# einfach einheitlichkeit das alles am selben Ort ist"): die Uebersicht ist eine
+# Karte der gemeinsamen Spalte (300 px, ziehbar, ausblendbar) - keine eigene
+# Breite mehr, die eine Seite breiter macht als die andere.
+check("aa340 die Gewinn-Uebersicht hat keine eigene Breite mehr",
+      "SIDEW" not in _sp340 and "SIDEMINW" not in _sp340
+      and 't("Profit overview"), dehnen=1)' in _fn_src("_plans_seite_bauen"))
 check("aa340 auch ihr Rahmen ist nicht mehr fest",
-      "panel.setMaximumWidth(breite)" in _fn_src("_build_plan_profit_panel")
-      and "panel.setFixedWidth(breite)" not in _fn_src("_build_plan_profit_panel"))
+      "setMaximumWidth(breite)" not in _fn_src("_build_plan_profit_panel")
+      and "setFixedWidth(breite)" not in _fn_src("_build_plan_profit_panel"))
 # GEGENPROBE, gerechnet: Karte + Uebersicht muessen zusammen in ein
 # 1366-px-Fenster passen (die Bildschirmbreite, an der es dem Nutzer
 # aufgefallen ist) - mit Platz fuer die Seitenleiste.
 check("aa340 Mindestbreiten passen in 1366 px",
-      520 + 320 + 230 <= 1366)
+      520 + 300 + 230 + 210 <= 1366)     # Karte + Spalte + beide Leisten
 # HOECHSTBREITE der Uebersicht: bei 320 wurden die Plan-Namen abgeschnitten
 # (Nutzer-Screenshot: "Medium Capacit", "Large Core").
-check("aa340 die Uebersicht darf breit genug fuer die Namen werden",
-      "SIDEW = 620" in _sp340)
+# datiert 26.12.2026 (emm1683): in der schmaleren Spalte bricht der Name um,
+# statt mehr Breite zu brauchen - zu lesen ist er weiterhin ganz.
+check("aa340 lange Namen stehen in der Uebersicht vollstaendig da",
+      "nm = QLabel(_name_ov)" in _fn_src("_build_plan_profit_panel")
+      and "nm.setWordWrap(True)" in _fn_src("_build_plan_profit_panel"))
 
 
 # ---------------------------------------------------------------- (aa341)
@@ -16771,8 +16982,11 @@ check("aa341 die Blueprints-Seite hat einen eigenen Rollbereich",
       and "self.b_stack.addWidget(_bp_scroll)" in _tabs341)
 check("aa341 und wird nicht mehr direkt in den Stapel gehaengt",
       "self.b_stack.addWidget(bp_page)" not in _tabs341)
-check("aa341 derselbe Weg wie bei der Struktur-Seite",
-      "_struct_scroll.setWidget(_combined)" in _tabs341)
+# datiert 26.12.2026 (emm1683): die Struktur-Seite hat den gemeinsamen
+# Rahmen - dort rollt die Liste, nicht mehr die ganze Seite.
+check("aa341 die Struktur-Seite kommt aus dem gemeinsamen Rahmen",
+      "self._build_structures_page(" in _tabs341
+      and '"ind_structures"' in _fn_src("_build_structures_page"))
 
 # ---------------------------------------------------------------- (aa342)
 # DER MENGEN-VORSCHLAG GILT FUER JEDE HERKUNFT.
@@ -16781,17 +16995,37 @@ check("aa341 derselbe Weg wie bei der Struktur-Seite",
 # speicherten nur die zwei Daytrade-Wege beim Hinzufuegen, und die
 # Live-Rechnung sah nur in den geladenen Daytrade-Deals nach.
 _asq342 = _fn_src("_apply_suggested_qty")
-check("aa342 der Daytrade-Deal gewinnt weiterhin, wo es ihn gibt",
-      "self._deal_default_qty(d)" in _asq342 and "if d:" in _asq342)
+# (emm1678, 26.12.2026) ZUSAGE UMGEDREHT: "der Daytrade-Deal gewinnt" gilt
+# nicht mehr. Nutzer: "über die Einkaufsliste sollten die % auch bei daytrade
+# einstellbar sein oder?" - er liefert nur noch das Tagesvolumen (b1678).
+check("aa342 der Regler gilt auch fuer Daytrade; der Deal liefert nur noch "
+      "das Tagesvolumen, solange hier keins geladen ist",
+      "self._deal_default_qty(" not in _asq342
+      and '(d or {}).get("daily_vol")' in _asq342)
+# (emm1677, 26.12.2026, Nutzer "Ja, alle vier") das Volumen holt jetzt EINE
+# Funktion fuer Knopf und Kasten: am Ziel, wenn die Zeile woanders verkauft
+# wird, sonst wie bisher das Tagesvolumen der Einkaufsliste.
 check("aa342 sonst zaehlt das Tagesvolumen der Einkaufsliste",
-      '_sh_stats' in _asq342 and '"daily_vol"' in _asq342)
+      "self._sh_absatz(r)" in _asq342
+      and "_sh_absatz(" in _fn_src("_recompute_buy_suggestion")
+      and '_sh_stats' in _fn_src("_sh_absatz")
+      and '"daily_vol"' in _fn_src("_sh_absatz"))
 check("aa342 mit DEMSELBEN Anteilsregler wie der Einzel-Vorschlag",
-      "_sh_sug_share" in _asq342
-      and "_sh_sug_share" in _fn_src("_recompute_buy_suggestion"))
+      # (emm1678) der Regler steckt jetzt in EINER Rechnung fuer beide
+      # (emm1679) und sein WERT rechnet mit - den Namen allein liess die
+      # Gegenprobe "share = 0.25" durch
+      # datiert 27.12.2026 (emm1728): die Formel steht in `market`, Swing
+      # Trade rechnet mit derselben - ihr WERT wird darunter geprueft.
+      "share = (regler.value() / 100.0)" in _fn_src("_sh_menge_aus_absatz")
+      and "market.menge_aus_absatz(am_tag, tage, share)"
+      in _fn_src("_sh_menge_aus_absatz")
+      and "self._sh_menge_aus_absatz(" in _asq342
+      and "self._sh_menge_aus_absatz(" in _fn_src("_recompute_buy_suggestion"))
 check("aa342 der gemerkte Wert bleibt als letzter Rueckfall",
       'r.get("sugg_qty")' in _asq342)
 check("aa342 ohne Volumen wird nichts erfunden",
-      "if _dv > 0 else 0" in _asq342)
+      [__import__("eve_trader.market", fromlist=["x"]).menge_aus_absatz(
+          _v, 5, 0.25) for _v in (None, 0, 0.1, 1000)] == [0, 0, 1, 1250])
 # Die Meldung nennt jetzt BEIDE Wege, nicht nur Daytrade.
 check("aa342 die Meldung nennt 'Preise laden'",
       "Load prices" in _asq342)
@@ -17901,14 +18135,14 @@ check("aa362 ohne verknuepfte Struktur zaehlt auch die Corp nichts",
 # Blaupausen-Seite zeigte prompt auf den falschen (Nutzer: "keine Wirkung").
 # Auf Deutsch hiess sogar die Blaupausen-Seite "Baurezepte laden".
 import eve_trader.sprache as _sp363                                 # noqa: E402
-check("aa363 der SDE-Knopf oben heisst 'Load recipes'",
-      'self.g_sde_btn = QPushButton(t("Load recipes"))' in _mw362)
+check("aa363 der SDE-Knopf oben heisst 'Load SDE'",
+      'self.g_sde_btn = QPushButton(t("Load SDE"))' in _mw362)
 check("aa363 der Blaupausen-Knopf heisst 'Load blueprints'",
       'self.bp_refresh_btn = QPushButton(t("Load blueprints"))' in _mw362)
 eq("aa363 auf Deutsch heissen sie verschieden",
-   (_sp363.KATALOG["de"].get("Load recipes"),
+   (_sp363.KATALOG["de"].get("Load SDE"),
     _sp363.KATALOG["de"].get("Load blueprints")),
-   ("Baurezepte laden", "Blaupausen laden"))
+   ("SDE laden", "Blaupausen laden"))
 check("aa363 kein SDE-Hinweis nennt mehr 'Load blueprints'",
       "\u201eLoad blueprints\u201c once" not in _mw362
       and "„Load blueprints“ (once)" not in _mw362)
@@ -17960,7 +18194,7 @@ eq("aa364 ohne Datenbank ist die Karte leer (kein Absturz)",
 # 3. DER ABRUF HOLT DIE ZEILEN AUS DER SDE - nur Erze (25) und Material (4).
 _ind364 = open(os.path.join(_here222, "eve_trader", "industry.py"),
                encoding="utf-8").read()
-check("aa364 Load recipes liest invTypeMaterials",
+check("aa364 Load SDE liest invTypeMaterials",
       '"FROM invTypeMaterials m JOIN invTypes t ON t.typeID=m.typeID "' in _ind364)
 check("aa364 ... nur fuer Erze und Material",
       '"WHERE g.categoryID IN (25, 4)").fetchall()' in _ind364)
@@ -18118,7 +18352,7 @@ eq("aa365 ohne Datenbank sind alle drei Leser leer (kein Absturz)",
 #    Namen, Implantat-Attribut MIT Namen gespeichert; leer loescht nichts.
 _ind365 = open(os.path.join(_here222, "eve_trader", "industry.py"),
                encoding="utf-8").read()
-check("aa365 Load recipes findet die Skill-Gruppe ueber den Namen",
+check("aa365 Load SDE findet die Skill-Gruppe ueber den Namen",
       "\"SELECT groupID FROM invTypes WHERE typeName='Reprocessing'\").fetchone()" in _ind365)
 check("aa365 ... und das Erz->Skill-Attribut ueber den Namen",
       "\"WHERE attributeName='reprocessingSkillType'\").fetchone()" in _ind365)
@@ -18285,7 +18519,7 @@ check("aa366 der Dialog plant bei mehreren Charakteren noch einmal mit dem einen
 # 5. SDE-ABRUF fuer Struktur-Bonus und Rig-Werte: ueber Attributnamen, mit
 #    Leser, ohne Loeschen bei leerer SDE.
 _ind366 = open(os.path.join(_here222, "eve_trader", "industry.py"), encoding="utf-8").read()
-check("aa366 Load recipes findet den Struktur-Bonus ueber den Attributnamen",
+check("aa366 Load SDE findet den Struktur-Bonus ueber den Attributnamen",
       '_attr_id("strRefiningYieldBonus")' in _ind366)
 check("aa366 ... und die Rig-Werte samt Sicherheits-Faktoren",
       '_attr_id("refiningYieldMultiplier"), _attr_id("hiSecModifier"),' in _ind366)
@@ -18353,7 +18587,10 @@ check("aa366 ... loest die Erz-Namen VOR kandidaten() auf",
 check("aa366 ... und wendet den Tausch nie auf einen eingefrorenen Plan an",
       '            if opts.get("reprocess") and _frozen_plan is None:\n'
       '                plan = self._reprocess_anwenden(plan, pm.get, names, opts["reprocess"],\n'
-      '                                                kredit_pfn=pm.get)'
+      '                                                kredit_pfn=pm.get,\n'
+      # datiert 24.12.2026 (emm1582): das Erz im Hangar geht mit
+      # datiert 24.12.2026 (emm1603): dahinter folgt jetzt `bezahlt=`
+      '                                                bestand=opts.get("stock"),'
       in _mw366)
 
 # ---------------------------------------------------------------- (aa367)
@@ -18706,7 +18943,8 @@ check("aa368 _fill_bauplan_schedule uebergibt per_item_runs_cap aus dem Resolver
       # festgehaltene gilt. Die ABSICHT bleibt: der Deckel aus dem
       # Resolver erreicht den Planer. Deshalb werden jetzt BEIDE Enden
       # geprueft, die Uebergabe und die Herkunft.
-      "per_item_runs_cap=_rcap_item)" in _sched368
+      # (30.12.2026, emm1872: hinter dem Deckel steht jetzt `ganz_stufen`)
+      "per_item_runs_cap=_rcap_item, ganz_stufen=" in _sched368
       and "self._bp_stand_fuer_plan(plan, type_id)" in _sched368
       and "self._resolve_per_item_runs_cap(type_id)" in _fn_src(
           "_bp_stand_fuer_plan"))
@@ -19538,23 +19776,7 @@ check("aa380 ... und seine Reservierung wird dabei ausdruecklich ausgeschaltet",
       'if _multi_von9:\n                new_entry["reserve"] = False' in _src_txt)
 check("aa380 ... und er erfaehrt, wer stattdessen reserviert",
       "and is reserved there." in _src_txt)
-# ERSETZT 30.09.2026 (Nutzer: "weniger Text, zu viel Text verwirrt"): der
-# Multi-Satz ist raus; das Freigeben beim Buendeln passiert trotzdem (s. unten).
-check("aa380 die Frage kommt aus EINER Stelle (_reservierung_box)",
-      "_box9 = self._reservierung_box(self, label, len(_rm9), _koll9)" in _src_txt)
-# KEIN DRITTER KNOPF - und zwar aus dem Grund, den der NUTZER selbst genannt
-# hat (20.09.2026): "Nein, ich will einen Multiplan daraus machen" kaeme zum
-# falschen Zeitpunkt, denn man muss erst mehrere Plaene anlegen. Er waere auch
-# ueberfluessig: die Antwort ist NICHT bindend - beim Buendeln hebt
-# `config.buendel_quellen_freigeben` (aus `_save_plan`) die Einzel-
-# Reservierung ohnehin auf. Das sagt der Text jetzt, statt eine dritte Wahl
-# anzubieten.
-check("aa380 es bleibt bei ZWEI Antworten (kein dritter Knopf)",
-      "box.setStandardButtons(_QMB.Yes | _QMB.No)" in _src_txt
-      and "box.setDefaultButton(_QMB.Yes if kollisionen else _QMB.No)" in _src_txt
-      and "bundle it in a multi build plan" not in _src_txt)
-check("aa380 die Frage sagt, dass die Antwort umkehrbar ist",
-      "Changeable any time with the lock on the plan card." in _src_txt)
+# (27.12.2026, emm1756: die Frage selbst gibt es nicht mehr, s. aa207.)
 # Und das ist keine leere Zusage: der Speicherer tut es wirklich (b86).
 # Seit 26.09.2026 ueber config.buendel_quellen_freigeben (EINE Stelle) - seit
 # dem Aufraeumen des Multi-Dialogs (26.09.2026) ruft sie nur noch `_save_plan`
@@ -19789,6 +20011,39 @@ try:
           _st383.job_zuordnung_umhaengen(4711, "B"))
     eq("aa383 nach dem Umhaengen gehoert er dem anderen Plan",
        _st383.job_zuordnung_alle(), {4711: "B"})
+    # (aa1655) Der Bauplan merkt sich seinen Bestand fuer EIN Neurechnen;
+    # jeder Schreibvorgang, der ihn aendert, muss die Marke weiterzaehlen.
+    _m1655 = []
+    for _n1655, _t1655 in (
+            ("setzen", lambda: _st383.job_zuordnung_setzen(
+                1655, "Z", _T383, 1, "klick")),
+            ("umhaengen", lambda: _st383.job_zuordnung_umhaengen(
+                1655, "Y", ts=77.0)),
+            ("aa1855 Zeit des Umhaengens", lambda: eq(
+                "aa1855 Umhaengen uebernimmt den Job-Start",
+                (_st383.job_zuordnung_fuer_plan("Y")[1655]["ts"],
+                 _st383._marke_weiter())[0], 77.0)),
+            ("wechsel", lambda: _st383.job_zuordnung_plan_wechsel(
+                [1655], "Y", "X")),
+            ("jobs_loeschen", lambda: _st383.job_zuordnung_jobs_loeschen([1655])),
+            ("loeschen", lambda: _st383.job_zuordnung_loeschen("X")),
+            ("bestand", lambda: _st383.note_asset_snapshot({1: 2}))):
+        _v1655 = _st383.bestand_marke()
+        _t1655()
+        if _st383.bestand_marke() <= _v1655:
+            _m1655.append(_n1655)
+    eq("aa1655 jeder Schreiber von Zuordnung/Bestands-Stempel zaehlt die "
+       "Marke weiter (hier stehen die, die es nicht tun)", _m1655, [])
+    # GEGEN DAS MUSTER, nicht gegen die Liste oben: wer job_zuordnung
+    # schreibt, muss _marke_weiter() rufen - auch ein kuenftiger Schreiber.
+    import ast as _ast1655, re as _re1655
+    _q1655 = open(_st383.__file__, encoding="utf-8").read()
+    _f1655 = [_n.name for _n in _ast1655.parse(_q1655).body
+              if isinstance(_n, _ast1655.FunctionDef)
+              and _re1655.search(r"(INTO|UPDATE|DELETE FROM) job_zuordnung\b",
+                                 _ast1655.get_source_segment(_q1655, _n))
+              and "_marke_weiter()" not in _ast1655.get_source_segment(_q1655, _n)]
+    eq("aa1655 kein Schreiber der Job-Zuordnung ohne Marke", _f1655, [])
     eq("aa383 Zuordnungen eines Plans sind loeschbar",
        (_st383.job_zuordnung_loeschen("B"), _st383.job_zuordnung_alle()),
        (1, {}))
@@ -19843,7 +20098,11 @@ check("aa383 der Runplaner-Aufbau fuehrt die Zuordnung nach",
 check("aa383 belegte Runs werden an delivered_sicher gereicht",
       "_belegt_s)" in _src_txt)
 check("aa383 belegt zaehlt nur, was ESI auch geliefert hat",
-      "for _dj in (getattr(self, \"_bd_delivered_jobs\"" in _src_txt)
+      # datiert 25.12.2026 (emm1647): ohne die Jobs, deren Ware schon im
+      # eingefrorenen Bestand steckt; datiert 29.12.2026 (emm1869): die
+      # Zaehlung steht in `_belegt_geliefert`, ausgefuehrt in b1869
+      "self._belegt_geliefert(_gel1647" in _src_txt
+      and '_ohj1647(getattr(self, "_bd_delivered_jobs", None)' in _src_txt)
 check("aa383 ein Klick ohne gespeicherten Plan wird verworfen",
       "_pid = getattr(self, \"_bd_open_plan_id\", None)" in
       _fn_src("_run_klick_merken"))
@@ -19892,11 +20151,13 @@ check("aa384 sie bekommt stattdessen ein leeres Kaestchen",
       in _src_txt)
 # ... und der Nutzer erfaehrt, WOFUER es noch gut ist (Regel 6) - sonst
 # sieht es nach Arbeit aus, die laengst erledigt ist.
-check("aa384 der Tooltip sagt, was das Abhaken bewirkt",
-      "Tick it once you are really done" in _src_txt
-      and "line still reserves for other " in _src_txt)
-check("aa384 der Hinweis haengt an BEIDEN Zustaenden (fertig wie laufend)",
-      "iit.setToolTip(0, iit.toolTip(0) + _frei_tip)" in _src_txt)
+# SICHTBAR UMGEDREHT 28.12.2026 (emm1798): der Satz versprach eine Freigabe
+# durch den Haken - die gibt es seit emm750 nicht mehr (s. oben: "ein Haken
+# bucht die Zutaten der Zeile NICHT mehr ab").
+check("aa384 UMGEDREHT (emm1798): kein Text verspricht mehr, dass ein Haken "
+      "Material freigibt",
+      "_frei_tip + " not in _src_txt and "+ _frei_tip" not in _src_txt
+      and "tick the running rows in" not in _src_txt)
 # GEGENPROBE: Material-Unterzeilen bekommen weiterhin KEIN Kaestchen
 # (Sitzung 22 - "dieser gruene Haken ist nicht von mir").
 check("aa384 Material-Unterzeilen bleiben ohne Kaestchen",
@@ -20123,7 +20384,9 @@ check("aa389 die 'Create ...'-Eintraege sind aus dem Katalog raus",
 # Das Tutorial zeigt auf diesen Knopf - es muss ihn beim alten Namen nennen.
 _tut389 = open("eve_trader/ui/tutorial.py", encoding="utf-8").read()
 check("aa389 das Tutorial nennt den Knopf beim alten Namen",
-      "click 'New build plan' here" in _tut389
+      # datiert 28.12.2026 (emm1784): Satz gekuerzt, Anfuehrungszeichen wie
+      # in den anderen Schritten - der Name bleibt derselbe
+      "click \\u201eNew build plan\\u201c here" in _tut389
       and "click 'Create build plan' here" not in _tut389)
 
 # (2) DAS RESERVIERUNGS-SCHLOSS - EINE STELLE FUERS AUSSEHEN.
@@ -20342,7 +20605,8 @@ _zp392 = _fn_src("_sell_zeilen_preis")
 check("aa392 die eine Stelle kennt beide Modi",
       "if not target_mode and (undercut or 0) > 0:" in _zp392
       and 'return undercut, "markt"' in _zp392
-      and "return sell_preis_ziel_modus(" in _zp392)
+      # datiert 28.12.2026 (emm1802): das Ergebnis wird noch aufgerundet
+      and "= sell_preis_ziel_modus(" in _zp392)
 for _name392 in ("_sell_sort_value", "_render_sell_list", "_sell_copy_list"):
     _f392 = _fn_src(_name392)
     check(f"aa392 {_name392} fragt die eine Stelle",
@@ -20476,9 +20740,11 @@ check("aa393 ... und sagt dann, wie viele sie versteckt",
       "hidden (open buy order)" in _rs393
       and "self._sell_versteckt = _alle - len(rows)" in _rs393)
 _bt393 = _fn_src("_build_sell_tab")
-check("aa393 der Schalter steht im Tools-Menue und ist ankreuzbar",
+check("aa393 der Schalter ist ein sichtbarer Haken (emm1679, 26.12.2026: "
+      "in der rechten Spalte statt im Tools-Menue)",
       't("Hide active orders")' in _bt393
-      and "_sl_hide_act.setCheckable(True)" in _bt393)
+      and "_sl_hide_act = QCheckBox(" in _bt393
+      and "ansicht.addWidget(_sl_hide_act)" in _bt393)
 check("aa393 ... und merkt sich seinen Zustand",
       '"sell_hide_active_orders"' in _bt393
       and '"sell_hide_active_orders"' in _fn_src("_sell_hide_orders_toggle"))
@@ -20633,38 +20899,22 @@ check("aa396 keine feste Rail-Breite mehr im Bau-Rail",
 # SIE BEKOMMT DEN EINKAUFSWAGEN - und damit dieselbe Grammatik wie die
 # Bau-Rail: farbige Gruppen-Ueberschrift, darunter die Gruppe. Die
 # Verhaltenspruefung dazu ist b95.
-_tr397 = _fn_src("_build_tool_rail")
-check("aa397 die Leiste wird aus Gruppen gebaut, nicht aus einer Knopfliste",
-      "for titel, farbe, widgets in gruppen:" in _tr397)
-check("aa397 der alte Reiter-Name oben ist raus (die Bau-Rail hat auch keinen)",
-      "border-bottom: 2px solid" not in _tr397)
-check("aa397 ... und die Ueberschriften sehen aus wie in der Bau-Rail",
-      "font-size:11px; letter-spacing:2px; font-weight:800; " in _tr397
-      and "font-size:11px; letter-spacing:2px; font-weight:800; " in _fn_src("_build_bau_rail"))
-# BREITE GEMESSEN, NICHT GERATEN (Lehre b66): "In den Einkaufswagen" ist
-# der laengste Knopf im Programm; eine feste Zahl kann auf seinem Windows
-# nur zu klein sein.
-check("aa397 die Leisten-Breite kommt aus sizeHint(), nicht aus einer Zahl",
-      "_k.sizeHint().width() + 30" in _tr397
-      and "rail.setFixedWidth(_breit)" in _tr397)
-# ALLE DREI REITER TRAGEN DIESELBEN ZWEI GRUPPEN - sonst sieht jeder
-# Reiter anders aus, und genau das war der Auftrag ("einheitlich").
+# datiert 26.12.2026 (emm1687): aus der Leiste sind die KARTEN der Seite geworden
+# (dieselbe Spalte wie Sell list und Order update); "Load deals" steht oben.
+_hs1687 = _fn_src("_handels_seite")
+check("aa397 (emm1687) alle vier Handels-Reiter kommen aus EINEM Aufbau",
+      _src_txt.count("self._handels_seite(") == 4
+      # datiert 26.12.2026 (emm1689): keine Kopfzeile mehr ueber der Liste
+      and "seite_aufbauen(self, root, seite, None, suche," in _hs1687
+      and "_build_tool_rail" not in _src_txt)
 for _k397 in ("day", "swing", "region"):
-    check(f"aa397 der Reiter {_k397} haengt den Wagen in die Leiste",
-          f'self._wagen_block("{_k397}")' in _src_txt)
-# SEIT emm886 HAT AUCH FIRESALES EINE LEISTE, aber nur die
-# DEALS-Gruppe: dort kauft man ganze Contracts, keine Einzelposten, und
-# ein leerer Einkaufswagen waere Gleichheit im Aussehen und eine Luege
-# in der Sache. Die Zusage lautet deshalb nicht mehr "alle Leisten
-# tragen beide Gruppen", sondern: JEDE Leiste hat DEALS, und den Wagen
-# haben genau die drei Reiter, in denen man Einzelposten sammelt.
-check("aa397 jede Werkzeugleiste traegt eine DEALS-Gruppe",
-      # DEALS seit emm867 amber (Nutzer: "alle ... uebertitel ...
-      # ueberall anpassen auf amber").
-      _src_txt.count('(t("DEALS"), theme.AMBER,') == 4)
+    check(f"aa397 der Reiter {_k397} haengt den Wagen in die Karten",
+          f'wagen="{_k397}"' in _src_txt)
+# FIRESALES HAT KEINEN WAGEN: dort kauft man ganze Contracts, keine
+# Einzelposten - ein leerer Einkaufswagen waere Gleichheit im Aussehen und
+# eine Luege in der Sache.
 check("aa397 den Einkaufswagen tragen genau die drei Reiter, in denen "
-      "man Einzelposten sammelt",
-      _src_txt.count('(t("SHOPPING LIST"), theme.GREEN,') == 3)
+      "man Einzelposten sammelt", _src_txt.count(' wagen="') == 3)
 # EINE BAUSTELLE FUER DIE WIDGETS: sie entstehen weiter in
 # `_build_ladder_panel` (ein Dutzend Stellen schreibt ueber den Kontext
 # hinein) und bekommen in `_wagen_block` nur ein Layout. Zwei Bauorte
@@ -20692,9 +20942,10 @@ check("aa397 ... und erst NACH addWidget (sonst wird er ein Fenster)",
       < _bl397.find("box.setVisible(False)"))
 # DIE LEISTEN SIND AN EINER MARKE ERKENNBAR, nicht an ihrer Breite - die
 # ist seit 23.09.2026 gemessen und taugt nicht mehr als Kennzeichen.
-check("aa397 beide Leisten tragen die Marke 'rail'",
-      _src_txt.count('rail.setProperty("rolle", "rail")') == 2)
-for _t397 in ("DEALS", "SHOPPING LIST", "No item selected \u2013 click one in the list."):
+# datiert 26.12.2026 (emm1687): nur noch die Bau-Rail
+check("aa397 die Leiste traegt die Marke 'rail'",
+      _src_txt.count('rail.setProperty("rolle", "rail")') == 1)
+for _t397 in ("Shopping list", "No item selected \u2013 click one in the list."):
     check(f"aa397 DE vorhanden: {_t397}", bool(_de392.get(_t397)))
 
 
@@ -20712,6 +20963,13 @@ for _t397 in ("DEALS", "SHOPPING LIST", "No item selected \u2013 click one in th
 # (2) Die 250 px selbst: hier reichen sie, auf seinem Windows sind dieselben
 #     Widgets rund 1,85x breiter (derselbe Befund wie b66).
 _pk398 = _fn_src("_reload_saved_plans")
+check("aa1754 My build plans: Rahmen, Zahlen-Spalten und Knopfreihe kommen "
+      "aus `plan_karte`, 'Delete' steht als letzter Knopf",
+      "card = PlanKarte(kopf=" in _pk398 and "WertLabel(" in _pk398
+      and "fort = PlanBalken(stand_lbl)" in _pk398
+      and 0 < _pk398.find("reihe.addWidget(done_lbl, 1)")
+      < _pk398.find("reihe.addWidget(um)")
+      < _pk398.find("reihe.addWidget(de)"))
 check("aa398 der Untertitel kuerzt mit ... statt zu draengen",
       "sub_lbl = ElideLabel(sub_txt)" in _pk398)
 check("aa398 ... und die Multi-Zeile ebenso",
@@ -20720,9 +20978,11 @@ check("aa398 jede Karte merkt sich ihre Status-Spalte",
       'self._plan_stat_widgets[p["id"]] = stat_w' in _pk398)
 _sm398 = _fn_src("_plan_statusspalte_messen")
 check("aa398 die Spaltenbreite wird gemessen, nicht gesetzt",
-      "l.sizeHint().width() + 10" in _sm398)
+      "max([l.sizeHint().width() for l in da" in _sm398)
 check("aa398 ... mit Untergrenze und Deckel",
-      "breit = 250" in _sm398 and "min(breit, 460)" in _sm398)
+      # datiert 27.12.2026 (emm1754): drei Spalten nebeneinander, jede so
+      # breit wie ihr laengster Text; ein Deckel wuerde Zahlen abschneiden
+      "breit = max(250, breit)" in _sm398 and "max(1, spalte)" in _sm398)
 check("aa398 ... und ALLE Karten bekommen dieselbe Breite",
       "w.setFixedWidth(breit)" in _sm398
       and "_plan_stat_widgets" in _sm398)
@@ -20780,7 +21040,7 @@ check("aa399 ... die Regel #Primary gibt es im Thema weiter",
 # lang in einer Klappe; der Nutzer wollte sie wieder sehen ("ja, wir lassen
 # es immer ausgeklappt bitte"), und eine Klappe, die immer offen ist, waere
 # nur ein toter Mechanismus.
-for _n399, _w399 in (("Baurezepte laden", "tb.addWidget(self.g_sde_btn)"),
+for _n399, _w399 in (("SDE laden", "tb.addWidget(self.g_sde_btn)"),
                      ("EVE-Daten", "tb.addWidget(self.update_btn)"),
                      ("Programm-Updates", "tb.addWidget(self.ver_btn)")):
     check(f"aa399 {_n399} steht rechts in der Leiste",
@@ -21100,7 +21360,8 @@ check("aa403 gestrafft wird auf die Dauer der Stufe, nicht auf 'so breit wie moe
       "_T_st = max(_dauer_st, float((stage_ziel or {}).get(stage) or 0.0))" in _fs403
       and "budget[_tid_st] = _noetig" in _fs403)
 check("aa403 der Planer nimmt die Zielzeit ueberhaupt an",
-      "per_item_runs_cap=None, stage_ziel=None):" in _fs403)
+      # Anker 25.12.2026 (emm1648): dahinter steht jetzt `kopien_lauf`.
+      "per_item_runs_cap=None, stage_ziel=None," in _fs403)
 # VERDRAHTUNG: die Einstellung steht in Stunden, der Planer bekommt Sekunden.
 _bt403 = open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
 check("aa403 der Runplaner reicht die Zielzeit an den Planer weiter",
@@ -21186,15 +21447,19 @@ from eve_trader import config as _cfg1044
 _cs1044 = _mh1044.checkliste_stand
 # datiert 14.12.2026 (emm1431): die Reihenfolge ist speichern -> einfrieren
 # -> kaufen (vorher einkauf, frost, gespeichert).
-eq("aa1044 leerer Plan ohne Invention: sechs Punkte, alle Nein",
+# datiert 27.12.2026 (emm1753): dazu "blaupausen" und "jobs" - jeder Reiter
+# hat jetzt mindestens eine Frage.
+eq("aa1044 leerer Plan ohne Invention: acht Punkte, alle Nein",
    _cs1044({}), [("tiefe", False), ("repro", False), ("fracht", False),
-                 ("gespeichert", False), ("frost", False), ("einkauf", False)])
-eq("aa1044 mit Invention: alle acht Punkte in der festen Reihenfolge",
+                 ("blaupausen", False),
+                 ("gespeichert", False), ("frost", False), ("einkauf", False),
+                 ("jobs", False)])
+eq("aa1044 mit Invention: alle zehn Punkte in der festen Reihenfolge",
    tuple(k for k, _v in _cs1044({"invention": True})), _mh1044.CHECKLISTE)
 eq("aa1044 angefasst zaehlt: Tiefe, Reprocessing, Einkauf",
    dict(_cs1044({"beruehrt": {"tiefe", "repro", "einkauf"}})),
    {"tiefe": True, "repro": True, "fracht": False, "einkauf": True,
-    "frost": False, "gespeichert": False})
+    "frost": False, "gespeichert": False, "blaupausen": False, "jobs": False})
 eq("aa1044 Reprocessing: ein eingeschalteter Haken genuegt auch ohne Klick",
    dict(_cs1044({"repro_an": True}))["repro"], True)
 eq("aa1044 Fracht: nur ein Satz ueber 0 zaehlt (445 / 0 / leer / Unsinn)",
@@ -21209,17 +21474,59 @@ eq("aa1431 eingefroren heisst NICHT 'Material gekauft' - das sagt erst die "
     [dict(_cs1044({"frost": {"x": 1}, "beruehrt": {"einkauf"}}))[_k]
      for _k in ("einkauf", "frost")]),
    ([False, True], [True, True]))
-eq("aa1431 Reihenfolge der letzten drei Punkte: speichern, einfrieren, kaufen",
-   _mh1044.CHECKLISTE[-3:], ("gespeichert", "frost", "einkauf"))
+eq("aa1431 Reihenfolge im Reiter Materials: speichern, einfrieren, kaufen",
+   _mh1044.CHECKLISTE[-4:-1], ("gespeichert", "frost", "einkauf"))
 eq("aa1044 Gegenprobe: gespeichert allein macht weder Einkauf noch Frost",
    dict(_cs1044({"gespeichert": True})),
    {"tiefe": False, "repro": False, "fracht": False, "einkauf": False,
-    "frost": False, "gespeichert": True})
+    "frost": False, "gespeichert": True, "blaupausen": False, "jobs": False})
 eq("aa1044 Invention: Decryptor und Regler je fuer sich",
    [(dict(_cs1044(_f))["decryptor"], dict(_cs1044(_f))["invzeit"]) for _f in (
        {"invention": True, "decryptor_alle": True},
        {"invention": True, "inv_split": True})],
    [(True, False), (False, True)])
+# (aa1753) DIE CHECKLISTE FUEHRT DURCH DIE REITER (emm1753, Nutzer
+# 27.12.2026: "nur den schritt in dem man ist und man kann nur next druecken
+# wenn alle punkte gruen sind"; Tiefe und Fracht sind voreingestellt - "man
+# muss also etwas machen").
+eq("aa1753 voreingestellt ist nicht gruen; bestaetigt schon - auch Fracht 0, "
+   "Invention-Zeit und Einfrieren",
+   [[dict(_cs1044({"invention": True, "fracht": 0, "beruehrt": _b}))[_k]
+     for _k in ("tiefe", "fracht", "invzeit", "frost")]
+    for _b in (set(), {"tiefe", "fracht", "invzeit", "frost"})],
+   [[False] * 4, [True] * 4])
+eq("aa1753 Blaupausen: nichts fehlt = gruen; bestaetigt gilt genau fuer die "
+   "genannten - fehlt spaeter eine andere, ist der Punkt wieder offen; nicht "
+   "geladen ist nicht gruen",
+   [dict(_cs1044({"bp_fehlt": _f, "beruehrt": _b}))["blaupausen"]
+    for _f, _b in (([], ()), (["A"], ()), (["A"], ("bp|A",)),
+                   (["A", "B"], ("bp|A",)), (None, ("bp|A",)),
+                   (None, ("bp|?",)))],
+   [True, False, True, False, False, True])
+eq("aa1753 Jobs: erst wenn JEDE Stufe abgeliefert ist",
+   [dict(_cs1044({"stufen": _x}))["jobs"] for _x in (
+       ["erledigt"] * 2, ["erledigt", "laeuft"], [])], [True, False, False])
+_sr1753 = _mh1044.checkliste_schritt
+_rt1753 = ["struktur", "blueprints", "material", "runplan"]
+eq("aa1753 der Schritt: Nummer unter den sichtbaren Reitern, seine Fragen, "
+   "wie viele gruen, der naechste; der letzte hat keinen naechsten",
+   [_sr1753(_cs1044({"beruehrt": {"tiefe", "repro"}}), _rt1753, _o)
+    for _o in ("struktur", "runplan", "invention")],
+   [{"nr": 1, "von": 4, "fragen": ["tiefe", "repro", "fracht"], "ja": 2,
+     "weiter": "blueprints", "zurueck": None},
+    # (emm1755) dazu der Reiter davor, fuer "Back"
+    {"nr": 4, "von": 4, "fragen": ["jobs"], "ja": 0, "weiter": None,
+     "zurueck": "material"}, None])
+eq("aa1753 jede Frage gehoert zu genau einem Reiter",
+   sorted(_x for _y in _mh1044.REITER_FRAGEN.values() for _x in _y),
+   sorted(_mh1044.CHECKLISTE))
+eq("aa1753 Reiter-Haken: bestaetigte Blaupausen und Jobs von Hand zaehlen; "
+   "von Hand auf Nein haelt gegen die Erkennung",
+   (_mh1044.reiter_fertig({"blaupausen": True}, ["A"])["blueprints"],
+    _mh1044.reiter_fertig({"jobs": True}, None, ["laeuft"])["runplan"],
+    _mh1044.reiter_fertig({"blaupausen": False}, [], None,
+                          {"blaupausen": False})["blueprints"]),
+   (True, True, False))
 # (aa1046) RECHTSKLICK: Antwort von Hand umschalten (emm1046).
 _hu1046 = _mh1044.checkliste_hand_umschalten
 eq("aa1046 Nein -> Ja von Hand: der Eintrag steht und gewinnt",
@@ -21539,7 +21846,9 @@ finally:
 # VERDRAHTUNG
 _jzn407 = _fn_src("_job_zuordnung_nachfuehren")
 check("aa407 der Nachzug schreibt eindeutige Jobs mit der Quelle 'eindeutig'",
-      'job_zuordnung_setzen(_jid, _pid, _t, _r, "eindeutig")' in _jzn407)
+      # DATIERT 25.12.2026 (emm1640): der Aufruf traegt jetzt dazu die
+      # Startzeit des Jobs (`ts=`) und steht deshalb in zwei Zeilen.
+      '_jid, _pid, _t, _r, "eindeutig",\n' in _jzn407)
 # find() statt index(): eine Pruefung muss beim Kaputtmachen ROT werden,
 # nicht mit ValueError die ganze Suite abbrechen (Lehre aus aa393).
 _ik407 = _jzn407.find('"klick"')
@@ -21554,7 +21863,9 @@ check("aa407 der Runplaner reicht den Einfrier-Zeitpunkt weiter",
       'self._job_zuordnung_nachfuehren(res["assignments"],' in _src_txt
       and 'float(_frz_sched["ts"]))' in _src_txt)
 check("aa407 belegte Runs zaehlen nur seit dem Einfrieren",
-      '_fts_b = self._iso_job_ts(' in _src_txt)
+      # datiert 29.12.2026 (emm1869): herausgeloest, auch der stille Plan
+      # ruft sie; ausgefuehrt in b1869
+      'if ts is None or ts < float(seit):' in _fn_src("_belegt_geliefert"))
 
 # ---------------------------------------------------------------- (aa408)
 # STUFE C, TEIL 2: BEI ECHTER MEHRDEUTIGKEIT EINMAL FRAGEN (24.09.2026)
@@ -21606,7 +21917,10 @@ check("aa408 'zu keinem davon' hat einen eigenen Platzhalter",
 
 _jfa408 = _fn_src("_job_frage_antworten")
 check("aa408 die Antwort des Nutzers wird als 'nutzer' verbucht",
-      '"nutzer")' in _jfa408)
+      # datiert 29.12.2026 (emm1855): dahinter steht jetzt der Job-Start
+      '"nutzer", ts=_ts1855)' in _jfa408
+      and "_st.job_zuordnung_umhaengen(int(_jid), _ziel, ts=_ts1855)"
+      in _jfa408)
 check("aa408 ... und ueberschreibt notfalls eine bestehende Zuordnung",
       "job_zuordnung_umhaengen(" in _jfa408)
 check("aa408 'keiner' wird genauso gemerkt wie ein Plan",
@@ -21689,8 +22003,7 @@ for _k409 in ("{n} in running jobs",
               "their output is not in the hangar yet, so the plan keeps "
               "counting the need. Nothing is really missing here. The number "
               "stays as it is on purpose (better to buy too much than too "
-              "little); tick the running rows in the run planner to take "
-              "their material out of the list."):
+              "little)."):
     check("aa409 DE vorhanden: " + _k409[:40], bool(_de392.get(_k409)))
 
 # ---------------------------------------------------------------- (aa410)
@@ -21794,7 +22107,9 @@ check("aa412 die Fertig-Zeile ruft den Knopf (nicht mehr Sell im Text)",
       "self._plan_sell_knopf_zeigen(pid, rec_sell," in _src_txt
       and "Build {cost} \u00b7 Sell {sell}" not in _src_txt)
 check("aa412 die Statusspalte misst den Knopf mit",
-      '"_plan_sell_btns", None) or {}):' in _fn_src("_plan_statusspalte_messen"))
+      # datiert 27.12.2026 (emm1754): nur noch auf der Karte eines
+      # Endprodukts - beim Plan steht der Knopf in der eigenen Reihe
+      "+ _s5.sizeHint().width() + 30)" in _fn_src("_plan_statusspalte_messen"))
 check("aa412 kopiert wird ueber DIESELBE Stelle wie die Verkaufsliste",
       "def _copy_sell_price(self, price, name, quelle):" in _src_txt)
 check("aa412 die Meldung hat einen EIGENEN Satz fuer den Bauplan",
@@ -22029,7 +22344,9 @@ eq("aa415 ohne Zeitkarte wie bisher: strittiges Item, nichts eindeutig",
 _src415 = open(os.path.join(_ROOT, "eve_trader", "ui", "mw_helpers.py"),
                encoding="utf-8").read()
 check("aa415 der Runplaner-Aufbau reicht die Zeitkarte an BEIDE Stellen",
-      _src415.count("umstritten_seit=_um_seit)") == 2)
+      # datiert 29.12.2026 (emm1869): die Frage-Liste kommt aus `_job_fragen`
+      _src415.count("umstritten_seit=_um_seit)") == 1
+      and "umstritten_seit=self._umstrittene_seit(_s, _pid))" in _src415)
 
 
 # ---------------------------------------------------------------- (aa416)
@@ -22057,8 +22374,13 @@ check("aa416 DE vorhanden: gedeckt-Zeile",
 # misst es am Fenster); hier die Verdrahtung und die Texte.
 check("aa416 der Reiter fragt die offenen Runs ueber EINE Stelle",
       "_rest_runs = self._rest_runs_jetzt()" in _src416)
-check("aa416 laufende Jobs zaehlen als gestartet",
-      "_offen_runs = max(0, int(_rest_runs[int(r[\"tid\"])]) - _lauf_runs)" in _src416)
+# GEAENDERT 28.12.2026 (emm1792, Spaceballs 2: "Required 60, owned 34,
+# missing 16"): seit emm422 stecken die laufenden Runs eines eingefrorenen
+# Plans schon in `_rest_runs_jetzt` - der alte Abzug hier zog sie ein
+# zweites Mal ab. Die Zusage (laufend = gestartet) misst jetzt b1792 am
+# echten Fenster; hier nur noch: eingefroren kein zweiter Abzug.
+check("aa416 laufende Jobs zaehlen als gestartet - aber nur EINMAL",
+      "- (0 if _gef1792 else _lauf_runs))" in _src416)
 for _k416 in ("nothing left to build \u2713", "{r} of {n} runs open", "{n} running"):
     check("aa416 DE vorhanden: " + _k416, bool(_de392.get(_k416)))
 _mw416 = open(os.path.join(_ROOT, "eve_trader", "ui", "main_window.py"),
@@ -22122,8 +22444,14 @@ _src417 = open(os.path.join(_ROOT, "eve_trader", "ui", "mw_helpers.py"),
 # Seit emm523 laufen BEIDE Leser durch EINE Stelle - der Beleg wird dort
 # gereicht, und beide rufen sie wirklich auf (sonst waere die Zusage leer).
 check("aa417 BEIDE Reservierungs-Leser reichen den Beleg weiter",
-      _src417.count("belegt=MainWindowHelpers._belegt_fuer_plan(p),") == 1
-      and _src417.count("plan_anspruch_mitlaufend(p)") == 3)
+      # datiert 28.12.2026 (emm1806): der Beleg geht durch
+      # `belegt_mit_unnoetigen` (Teile, die der Plan nicht mehr baut)
+      _src417.count("p, _plan, MainWindowHelpers._belegt_fuer_plan(p))\n"
+                    "            _aus1339 = ") == 1
+      and _src417.count("belegt=_bel1806,") == 1
+      # datiert 25.12.2026 (emm1647): dazu `auftau_fest` (Auftauen);
+      # datiert 29.12.2026 (emm1862): dazu `plan_material_offen` (Sell list)
+      and _src417.count("plan_anspruch_mitlaufend(p)") == 5)
 _tabs417 = open(os.path.join(_ROOT, "eve_trader", "ui", "mw_bauplan_tabs.py"),
                 encoding="utf-8").read()
 check("aa417 der Runplaner zeigt DIESELBE Karte, die die Einkaufsliste rechnet",
@@ -22204,7 +22532,10 @@ eq("aa419 ohne Jobs ist alles frei", _esi419.blaupausen_in_jobs(_bps419, None),
 _src419 = _insp418.getsource(_esi419.fetch_blueprints)
 check("aa419 fetch_blueprints: Vorgabe nur freie, mit_belegten=True alle - Jobs selbst geholt",
       "return frei + belegt if mit_belegten else frei" in _src419
-      and "jobs = fetch_active_jobs(client_id, character_id)" in _src419
+      # 21.12.2026 (emm1516): der Abruf holt die abgelieferten Jobs mit
+      # (`include_delivered=True`) - vorher ohne zweiten Parameter.
+      and "jobs = fetch_active_jobs(client_id, character_id," in _src419
+      and "include_delivered=True)" in _src419
       and "jobs = []" in _src419
       and "mit_belegten: bool = False" in _src419)
 _fa419 = _insp418.getsource(_esi419.fetch_active_jobs)
@@ -22256,7 +22587,10 @@ check("aa419 Runplaner-Cache trennt belegte ab, die freie Liste bleibt frei",
       and 'if b.get("in_job"):' in _fn_src("_bd_fetch_all_owned_blueprints")
       and "self._bd_bp_im_job = im_job"
       in _fn_src("_bd_fetch_all_owned_blueprints")
-      and 'jobs=jobs_by_char.get(ch["character_id"])' in _src_txt)
+      # datiert 24.12.2026 (emm1582): eine ALTE Jobliste (Abruf gescheitert)
+      # trennt keine Blaupausen ab
+      and 'jobs=(None if ch["character_id"] in _alt1582\n' in _src_txt
+      and 'else jobs_by_char.get(ch["character_id"]))' in _src_txt)
 check("aa419 Corp-Blaupausen werden gegen die Corp-Jobs gefiltert",
       'out["blueprints"], out["blueprints_belegt"] = esi.blaupausen_in_jobs('
       in _fn_src("_corp_bau_daten"))
@@ -22570,7 +22904,7 @@ try:
     _st435.job_zuordnung_mit_quelle = lambda q: {
         j: e for j, e in _db435.items() if e["quelle"] == q}
 
-    def _umh435(jid, pid):
+    def _umh435(jid, pid, ts=None):      # 29.12.2026 (emm1855): mit `ts`
         if int(jid) not in _db435:
             return False
         _db435[int(jid)].update(plan_id=str(pid), quelle="nutzer")
@@ -22904,7 +23238,8 @@ check("aa440 Container fallen im Programm UND im Pruefwerkzeug aus der Fracht",
           _ROOT, "werkzeuge", "pruefe_fracht.py"), encoding="utf-8").read())
 check("aa440 Kaufort gegen den AKTIVEN Hub",
       "self._active_hub()" in _fn_src("_fracht_karte")
-      and "market.fracht_je_item(" in _fn_src("_fracht_karte"))
+      # datiert 28.12.2026 (emm1822): in Teilen
+      and "market.fracht_je_item_teile(" in _fn_src("_fracht_karte"))
 
 # ---------------------------------------------------------------- (aa441)
 # RECHTSKLICK "COPY" IN JEDER TABELLE (Nutzer 29.09.2026: "ueberall jede
@@ -23919,7 +24254,11 @@ eq("aa470 ohne Abrufzeit: nichts", _hoj470(_h470, set(), [], None), [])
 eq("aa470 ... spaeter auch der juengere", "end|5|105" in _hoj470(_h470, set(), [], _T0_470 + 2400), True)
 
 # ---------------------------------------------------------------- (aa543)
-# emm526: SCIENCE-HAKEN WERDEN NIE AUTOMATISCH ENTFERNT. NUTZER 11.10.2026:
+# SICHTBAR UMGEDREHT 28.12.2026 (emm1799, Nutzer: "mein gesetzter hacken
+# bleibt nur wenn danah auch jobs erkannt werden"): Copying/Invention ohne
+# jeden Job verlieren ihren Haken jetzt wie die Bau-Zeilen. SEIN Befund vom
+# 11.10. bleibt geschuetzt: ein gelieferter Job haelt den Haken, egal wie alt.
+# Damals: emm526: SCIENCE-HAKEN WERDEN NIE AUTOMATISCH ENTFERNT. NUTZER 11.10.2026:
 # "die ganzen invention jobs laufen ebenfalls, ich habe sie sogar mal
 # abgehakt und jetzt sind sie es einfach nicht mehr, weder gruener Hacken
 # noch ein blauer Punkt". NACHGESTELLT (Regel 5): zwei Gruende, der zweite
@@ -23928,8 +24267,13 @@ try:
     # (1) Ohne Job wuerde ein Bau-Haken fliegen - ein Science-Haken nicht.
     _hs543 = {"inv|5|12302": _T0_470, "copy|5|12301": _T0_470,
               "component|5|11399": _T0_470}
-    eq("aa543 Science-Haken bleiben, der Bau-Haken fliegt",
-       _hoj470(_hs543, set(), [], _T0_470 + 1800), ["component|5|11399"])
+    eq("aa543 UMGEDREHT (emm1799): ohne jeden Job fliegen auch Copying- und "
+       "Invention-Haken - aber erst nach 30 Minuten, und ein laufender Job "
+       "haelt sie",
+       (_hoj470(_hs543, set(), [], _T0_470 + 1800),
+        _hoj470(_hs543, set(), [], _T0_470 + 1799),
+        _hoj470(_hs543, {12301, 12302, 11399}, [], _T0_470 + 1800)),
+       (["component|5|11399", "copy|5|12301", "inv|5|12302"], [], []))
     # (2) DAS RUECKBLICK-FENSTER war der eigentliche Taeter: Invention laeuft
     # EINMAL am Planbeginn, abgehakt wird spaeter. Ein Bau-Haken auf einen
     # Job, der 5 Tage vorher geliefert wurde, fliegt (3-Tage-Fenster) - das
@@ -23943,8 +24287,19 @@ try:
                set(), _alt543, _T0_470 + 1800),
        ["component|5|11399"])
     # (3) Mit Wellen-Zusatz ebenso (emm510 haengt "|w2" an).
-    eq("aa543 auch mit Wellen-Zusatz",
-       _hoj470({"copy|5|12301|w2": _T0_470}, set(), [], _T0_470 + 1800), [])
+    eq("aa543 auch mit Wellen-Zusatz (alter gelieferter Job haelt)",
+       _hoj470({"inv|5|12302|w2": _T0_470}, set(), _alt543, _T0_470 + 1800), [])
+    # (emm1799) ein Job VOR dem Einfrieren gehoert einem frueheren Plan und
+    # haelt den Haken nicht; einer danach schon.
+    _ein1799 = [{"product_type_id": 12302,
+                 "start_date": _iso470(_T0_470 - 6 * 86400),
+                 "completed_date": _iso470(_T0_470 - 5 * 86400)}]
+    eq("aa543 Invention: Job vor dem Einfrieren haelt nicht, danach schon",
+       (_hoj470({"inv|5|12302": _T0_470}, set(), _ein1799, _T0_470 + 1800,
+                seit=_T0_470 - 86400),
+        _hoj470({"inv|5|12302": _T0_470}, set(), _ein1799, _T0_470 + 1800,
+                seit=_T0_470 - 7 * 86400)),
+       (["inv|5|12302"], []))
     # (4) GEGENPROBE: die Bau-Zusage aus emm350 bleibt unveraendert gueltig -
     # sonst haette ich den Fehlklick-Schutz dort mit abgeschaltet.
     eq("aa543 der Fehlklick-Schutz der Bau-Haken bleibt",
@@ -23954,7 +24309,7 @@ try:
     _mh543 = open(os.path.join(_ROOT, "eve_trader", "ui", "mw_helpers.py"),
                   encoding="utf-8").read()
     check("aa543 die Ausnahme steht in haken_ohne_job, nicht anderswo",
-          _mh543.count('("char", "repro", "copy", "inv")') == 1)
+          _mh543.count('if teile[0] in ("copy", "inv") and tid in gel_seit:') == 1)
     check("aa543 erledigt_ts_aus_haken bleibt unveraendert",
           _mh543.count('teile[0] in ("char", "repro") or') == 1)
     check("aa543 die Begruendung steht am Code",
@@ -23971,8 +24326,10 @@ from eve_trader.ui.mw_helpers import (tagesvolumen as _tv469,
                                       absatz_stufe as _as469)
 _rows469 = [{"date": "2026-10-01", "volume": 30}, {"date": "2026-09-20", "volume": 30},
             {"date": "2026-09-02", "volume": 30}, {"date": "2026-09-01", "volume": 999}]
-eq("aa469 Ø ueber 30 Tage bis zum juengsten Tag, fehlende Tage = 0, aelter faellt raus",
-   _tv469(_rows469), 3.0)
+# (emm1672, 26.12.2026) Der Tag steht jetzt ausdruecklich da: ohne Angabe
+# endet das Fenster beim letzten ABRUF, nicht mehr am juengsten Handelstag.
+eq("aa469 Ø ueber 30 Tage bis zum genannten Tag, fehlende Tage = 0, aelter faellt raus",
+   _tv469(_rows469, heute="2026-10-01"), 3.0)
 eq("aa469 ... mit festem 'heute' verschiebt sich das Fenster",
    _tv469(_rows469, heute="2026-10-30"), 1.0)
 eq("aa469 keine Historie = unbekannt (None), nicht 0", (_tv469([]), _tv469(None)), (None, None))
@@ -24094,8 +24451,10 @@ finally:
     with _st466._conn() as _c466:
         _c466.execute("DELETE FROM history WHERE region=?", (_reg466,))
         _c466.commit()
+# 27.12.2026 (emm1722): die Sammelabfrage steht in `_histories_fuer` - Daytrade
+# liest nur sein Fenster, was es liefert, prueft b1722.
 check("aa466 der Scan liest gecachte Historien vorab gebuendelt",
-      "_hist_vorab = store.get_histories(_ids_vorab, region)"
+      "_hist_vorab = _histories_fuer(_ids_vorab, region, days, mode)"
       in open("eve_trader/scanner.py", encoding="utf-8").read())
 
 # ---------------------------------------------------------------- (aa465)
@@ -24659,7 +25018,8 @@ eq("aa481 Assets des Verkaeufers tragen den Paar-Einstand",
 # Verdrahtung: Portfolio-Aufbau und Fracht-Karte reichen das Paar durch.
 _mw481 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
 check("aa481 der Portfolio-Aufbau reicht das Handels-Paar durch",
-      "market.aggregate_holdings(transactions, paar=_paar_h)" in _mw481
+      # 29.12.2026 (emm1830): gerechnet im Helfer-Faden (`_neben`)
+      "market.aggregate_holdings, transactions, paar=_paar_h)" in _mw481
       and "paar=_paar_h)" in _mw481)
 # datiert 09.12.2026 (emm1322): der Aufruf traegt jetzt zusaetzlich
 # `auch_ohne=` - das Paar wird weiter durchgereicht. (emm1325, gleicher
@@ -25779,10 +26139,12 @@ check("aa1094 gemerkt wird die Eingabe mit dem VOLLEN Besitz - gekuerzt wird "
 
 # ---- aa1091: Bauzeit auf der Plan-Karte, unter der Marge ----
 _mw1091 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
-check("aa1091 die Bauzeit steht unter der Marge und in Weiss",
+# datiert 27.12.2026 (emm1754, "A, Karten"): Spalten nebeneinander,
+# Reihenfolge wie vorher (Gewinn, Marge, Bauzeit)
+check("aa1091 die Bauzeit steht hinter der Marge und in Weiss",
       0 < _mw1091.find("stat_v.addWidget(marge_lbl)")
       < _mw1091.find("stat_v.addWidget(zeit_lbl)")
-      < _mw1091.find("stat_v.addWidget(done_lbl)")
+      < _mw1091.find("reihe.addWidget(done_lbl, 1)")
       and 'zeit_lbl.setStyleSheet(f"color:{theme.TEXT}; font-weight:700;")'
       in _mw1091)
 check("aa1091 keine neue Rechnung: die Karte nimmt die gespeicherte "
@@ -25804,14 +26166,16 @@ check("aa1090 Fenster und Plan-Karte rechnen die Marge mit DERSELBEN Formel",
       and "_mg1090 = _pmp1090(profit, float(est.get(\"cost\") or 0)" in _mw1090
       and "+ float(est.get(\"extra\") or 0)" in _mw1090
       and "+ float(est.get(\"own_trip\") or 0))" in _mw1090)
-check("aa1090 die Marge steht direkt unter dem Gewinn der Plan-Karte",
+check("aa1090 die Marge steht direkt neben dem Gewinn der Plan-Karte",
       0 < _mw1090.find("self._plan_est_labels[p[\"id\"]] = est_lbl")
       < _mw1090.find("stat_v.addWidget(marge_lbl)")
-      < _mw1090.find("stat_v.addWidget(done_lbl)"))
-check("aa1090 der Fracht-Knopf ist nur mit der Warnung 'passt nicht in eine "
-      "Fahrt' sichtbar",
-      "st_fracht_btn.setVisible(bool(tinfo.get(\"over_capacity\")))" in _fe1090
-      and _fe1090.count("st_fracht_btn.setVisible(False)") == 2)
+      < _mw1090.find("stat_v.addWidget(zeit_lbl)"))
+# 26.12.2026 (emm1697, Nutzer: "dann muss der knopf nicht extra details Tab
+# aufklappen dafuer"): der Knopf ist weg, die Felder stehen selbst da.
+check("aa1090 kein Fracht-Knopf mehr - die Felder stehen in der "
+      "Transport-Karte",
+      "st_fracht_btn" not in _fe1090
+      and '"fracht_felder": _fr_w' in _fe1090)
 check("aa1090 geblinkt wird nur ueber den Knopf: der Details-Schalter selbst "
       "ruft kein Blinken",
       "_cl_blinken" not in _fe1090[_fe1090.find("def _toggle_st_details"):
@@ -25832,13 +26196,13 @@ check("aa1085 stilles Speichern nur fuer einen gespeicherten, nicht "
       '"_bd_open_plan_id", None) is None' in _s1085
       and 'getattr(self, "_bd_frozen", None)' in _s1085
       and "_bd_plan_still_speichern" in _s1085)
-check("aa1085 still heisst: kein Popup, kein Einfrieren, keine "
-      "Reservierungs-Frage",
+# datiert 27.12.2026 (emm1756): eine Reservierungs-Frage gibt es nicht mehr;
+# still gespeichert wird nur ein nicht eingefrorener Plan, also ohne Schloss.
+check("aa1085 still heisst: kein Popup, kein Einfrieren",
       "def _save_plan(still=False):" in _fe1085
       and "still = (still is True)" in _fe1085
       and "_war_schon_fest = True     # stilles Speichern fragt nie" in _fe1085
       and "if still:                  # still = ohne Popup ueberschreiben" in _fe1085
-      and "if _neu_res and not still:" in _fe1085
       and "self._bd_plan_still_speichern = lambda: _save_plan(still=True)" in _fe1085)
 _a1085 = _fn_src("_auto_bauplan")
 check("aa1085 Auto build plan merkt die Auswahl VOR dem Speichern",
@@ -25971,7 +26335,7 @@ eq("aa1075 die vier unbenutzten Zielzeit-Methoden sind entfernt, die "
      if ("def " + _n + "(") not in _tb1075]), ([], []))
 # ---- aa1069: "Load recipes" blinkt einmal, wenn die Skill-Daten fehlen ----
 _ls1069 = _fn_src("load_sde")
-check("aa1069 fehlen die Pflicht-Skills, fragt 'Load recipes' nicht "
+check("aa1069 fehlen die Pflicht-Skills, fragt 'Load SDE' nicht "
       "'already loaded - download again?' (Vorgabe Nein waere falsch)",
       "and not self._sde_skill_fehlen()):" in _ls1069
       and "self._sde_blink_stop()" in _ls1069)
@@ -26023,7 +26387,11 @@ _ab1061 = _fn_src("_auto_bauplan")
 # gewinnstaerksten Decryptoren - sonst haengt das Ergebnis an dem, was gerade
 # eingestellt war (gemessen: 1. Druck 6,33 Mrd, 2. Druck 5,61 Mrd).
 _i1083 = _ab1061.find("self._apply_depth(self._DEPTH_LEVELS[-1][0])")
-_j1083 = _ab1061.find('self._inv_alle_besten("profit")', max(0, _i1083))
+# 21.12.2026 (emm1507): die Ausgangslage nimmt jetzt die Decryptoren des
+# ZIELS - "profit" wie bisher, beim dritten Ziel "runs" (most profit, fewest
+# restarts) die mit den meisten Runs. Vorher stand hier woertlich
+# `self._inv_alle_besten("profit")`.
+_j1083 = _ab1061.find('self._inv_alle_besten(_dec_start1507)', max(0, _i1083))
 _k1083 = _ab1061.find("for _key, _lbl, _keys, _tip in self._DEPTH_LEVELS:")
 check("aa1083 Auto build plan stellt ERST die feste Ausgangslage her (tiefste "
       "Stufe, gewinnstaerkste Decryptoren) und vergleicht DANN die Stufen",
@@ -26213,7 +26581,12 @@ def _aa505():
                 elif j["is_end"]: c0 = kw["mfg_bp"]
                 else: c0 = kw["mfg_bp"]
                 c = cap.get(t, c0)
-                if njobs[t] > c: probs["more parallel jobs than blueprints"].append((seed, t, c, njobs[t]))
+                # (24.12.2026, emm1619) Jobs ueber 30 Tage werden geteilt und
+                # laufen NACHEINANDER auf derselben Blaupause - gemessen: alle
+                # fuenf Faelle hier haben Deckel 1 und 34 bis 46 Tage.
+                _tage = (j["base_time"] * j.get("te_factor", kw["te_factor"])
+                         * j["runs"] / 86400.0 / c)
+                if njobs[t] > c * max(1, -(-_tage // 30)): probs["more parallel jobs than blueprints"].append((seed, t, c, njobs[t]))
             if got[j["tid"]] != j["runs"]:
                 probs[f"runs mismatch"].append((seed, j["tid"], j["runs"], got[j["tid"]]))
             t = j["tid"]
@@ -26805,6 +27178,54 @@ eq("aa516 ... und der bestaetigte Wert bleibt stehen, bis es wieder passt",
    _s516["Berry"],
    {"ok": 3886, "letzte": 2501, "seit": _T516, "basis": 2501})
 
+# ---- aa1579: DER HINWEIS ENDET, SOBALD DAS MATERIAL WOANDERS AUFTAUCHT
+# (Nutzer 24.12.2026: "viele Leute haben diese fehlermeldung").
+_a1579, _s1579 = _L507.bestand_schrumpf(
+    {"Lez": 523, "Peanut": 800}, {}, jetzt=_T516,
+    mengen={"Lez": 9_000_000, "Peanut": 1_000_000})
+_b1579, _s1579 = _L507.bestand_schrumpf(        # Absender frisch, Rest alt
+    {"Lez": 112, "Peanut": 800}, _s1579, jetzt=_T516 + 600,
+    mengen={"Lez": 1_000_000, "Peanut": 1_000_000})
+_c1579, _t1579 = _L507.bestand_schrumpf(        # Empfaenger neu gelesen
+    {"Lez": 112, "Peanut": 805}, _s1579, jetzt=_T516 + 1200,
+    mengen={"Lez": 1_000_000, "Peanut": 8_500_000})
+eq("aa1579 verschoben: erst der Hinweis, und sobald die Stuecke beim "
+   "anderen Charakter stehen, ist er weg (vorher: zwei Stunden)",
+   (_a1579, _b1579, _c1579, _t1579["Lez"]["ok"]),
+   ([], [("Lez", 523, 112)], [], 112))
+eq("aa1579 GEGENPROBE: taucht nichts auf (still gekuerzter Abruf), bleibt "
+   "der Hinweis; ebenso bei zu wenig und ohne Mengen",
+   [_L507.bestand_schrumpf({"Lez": 112, "Peanut": 800}, _s1579,
+                           jetzt=_T516 + 1200, mengen=_m)[0]
+    for _m in ({"Lez": 1_000_000, "Peanut": 1_000_000},
+               {"Lez": 1_000_000, "Peanut": 4_000_000}, None)],
+   [[("Lez", 523, 112)]] * 3)
+eq("aa1579 WO wurde es weniger: gezaehlt ohne Laderaum, genannt wird der "
+   "Ort mit dem groessten Rueckgang",
+   (_L507.schrumpf_orte([{"ort": 7}, {"ort": 7}, {"ort": 8},
+                         {"ort": 8, "schiff": 5}]),
+    _L507.schrumpf_groesster_ort({"7": 400, "8": 123}, {"7": 9, "8": 103}),
+    _L507.schrumpf_groesster_ort({"7": 4}, {"7": 9}),
+    _L507.schrumpf_groesster_ort(None, {"7": 9})),
+   ({"7": 2, "8": 1}, (7, 391), None, None))
+_o1579, _os1579 = _L507.bestand_schrumpf(
+    {"Lez": 112}, _L507.bestand_schrumpf(
+        {"Lez": 523}, {}, jetzt=_T516, mengen={"Lez": 9},
+        orte={"Lez": {"7": 523}})[1],
+    jetzt=_T516 + 60, mengen={"Lez": 9}, orte={"Lez": {"7": 112}})
+eq("aa1579 waehrend des Hinweises bleiben die Orte des BESTAETIGTEN Stands "
+   "gemerkt", (_o1579, _os1579["Lez"]["orte"]),
+   ([("Lez", 523, 112)], {"7": 523}))
+_d1579 = _L507.schrumpf_bestaetigen(_s1579, ["Lez"])
+eq("aa1579 'Stimmt so': die kleinere Zahl gilt sofort, der naechste Abruf "
+   "meldet nichts, die anderen Charaktere bleiben unberuehrt",
+   (_L507.bestand_schrumpf({"Lez": 112, "Peanut": 800}, _d1579,
+                           jetzt=_T516 + 1200,
+                           mengen={"Lez": 1_000_000,
+                                   "Peanut": 1_000_000})[0],
+    _d1579["Lez"]["ok"], _d1579["Peanut"] == _s1579["Peanut"]),
+   ([], 112, True))
+
 # UMGESTELLT AM 28.10.2026 (emm744). Bis dahin galt "zweimal dieselbe
 # kleinere Zahl = neue Wahrheit". Der Nutzer-Abend vom 28.10. hat gezeigt,
 # dass das viel zu schnell ist: ESI cacht Assets rund eine Stunde, zwei
@@ -26857,8 +27278,10 @@ check("aa516 ein still zu kleiner Abruf wird gemeldet",
       'for _nm, _vor, _jetzt in (() if nur_sperrend' in _tb514
       and 'else ((res or {}).get("schrumpf") or [])):' in _tb514)
 check("aa767 ... aber er sperrt die Einkaufsliste NICHT mehr",
-      "_hart = True if nur_sperrend else bool(" in _tb514
-      and "Stock may be incomplete - check before you buy." in _tb514)
+      # DATIERT 24.12.2026 (emm1579): der weiche Kopf ist weg - der
+      # Hinweis steht als ruhige Zeile ohne Warnkopf da.
+      "check before you buy." in _tb514
+      and "Stock may be incomplete" not in _tb514)
 
 check("aa515 die Warnungen stehen VORN in der Statuszeile (sie wird rechts "
       "abgeschnitten)",
@@ -26901,7 +27324,8 @@ eq("aa517 ein schon zugeordneter Job wird nicht noch einmal "
 check("aa517 die Seite schreibt jeden eindeutigen Job dauerhaft fest "
       "(Quelle \"eindeutig\", erste Entscheidung gewinnt)",
       "store.job_zuordnung_setzen(" in _tb514
-      and '_jid, _pid, _tid, _runs, "eindeutig")' in _tb514
+      # datiert 29.12.2026 (emm1855): dahinter steht jetzt der Job-Start
+      and '_jid, _pid, _tid, _runs, "eindeutig",' in _tb514
       and '"job_fest": _fest' in _tb514)
 check("aa517 das Festschreiben laeuft NIE bei gescheitertem Job-Abruf",
       "if not _job_fehler:" in _tb514
@@ -27058,7 +27482,10 @@ check("aa519 der Update-Check fragt danach, statt zu krachen",
       "if not zerstoert(_b):" in _cu519
       and "if not zerstoert(self):" in _cu519)
 _s519i = _mw519.find("    def _spin_tick(self):")
-_sp519 = _mw519[_s519i:_s519i + 1800]
+# (emm1903) bis hinter `_hide_overlay` statt fester 1800 Zeichen: eine neue
+# Zeile dazwischen schob die sechste Frage aus dem Fenster
+_sp519 = _mw519[_s519i:_mw519.find(
+    "\n    def ", _mw519.find("    def _hide_overlay(self", _s519i) + 10)]
 check("aa519 Spinner und Overlay fragen danach (ihre Timer feuern weiter)",
       _sp519.count("zerstoert(getattr(self,") >= 6
       and "hasattr(self, \"_spin_timer\")" not in _sp519)
@@ -27691,13 +28118,18 @@ _st524 = _tb524[_i524:_i524 + 6500]
 check("aa524 die Seite nutzt DIESELBEN Helfer wie der Runplaner (Regel 9)",
       "signatur_zuteilen(_js, _plaene, _verg, _ir)" in _st524
       and "prio_jobs_zuteilen(" in _st524
-      and _st524.count("self._prio_plaene()") == 2)
+      # datiert 29.12.2026 (emm1857): dreimal - nach dem Freigeben einer
+      # widerlegten stillen Zuordnung werden die Plaene frisch gelesen.
+      # datiert 29.12.2026 (emm1870): mit den Zusatz-Runs von jetzt.
+      and _st524.count("self._prio_plaene(zusatz)") == 3)
 check("aa524 Run-Zahl laeuft VOR der Prioritaet, und mehrdeutige Treffer "
       "laesst die Prioritaet liegen (emm430)",
       _st524.find("signatur_zuteilen(") < _st524.find("prio_jobs_zuteilen(")
       and 'and int(j["job_id"]) not in _mehr]' in _st524)
 check("aa524 die Quellen heissen wie im Runplaner (signatur/prioritaet)",
-      '"signatur")' in _st524 and '"prioritaet")' in _st524)
+      # datiert 29.12.2026 (emm1855): dahinter steht jetzt der Job-Start
+      '"signatur",' in _st524 and '"prioritaet",' in _st524
+      and _st524.count("ts=_zts(_j, _pid)") == 2)
 check("aa524 gezaehlt wird nur, was wirklich geschrieben wurde "
       "(INSERT OR IGNORE -> False zaehlt nicht)",
       _st524.count("fest += 1\n                        zugeteilt[") >= 1
@@ -27712,7 +28144,8 @@ check("aa524 geliefert zaehlt ab dem Abliefern, laufend ab dem Start "
       and '_iso_job_ts(j.get("completed_date"))' in _st524
       and '_iso_job_ts(j.get("start_date"))' in _st524)
 _w524 = _tb524.find("def _lager_laden")
-_lw524 = _tb524[_w524:_w524 + 16000]
+# datiert 24.12.2026 (emm1579): der Worker ist laenger geworden
+_lw524 = _tb524[_w524:_w524 + 20000]
 check("aa524 verdrahtet: die Stufen laufen im Worker NACH der "
       "eindeutig-Stufe",
       "self._lager_stufen_zuordnen(" in _lw524
@@ -28016,6 +28449,9 @@ eq("aa1245 dasselbe Item in zwei Plaenen: Schnitt nach Menge, beide Plaene "
    # (Menge, Kosten, Name); das Order update vergleicht die Order damit.
    {1: {"qty": 40, "cost_unit": 175.0, "sell_unit": 150.0, "name": "X",
         "plaene": ["Plan A", "Plan B"], "frozen": False,
+        # datiert 24.12.2026 (emm1605/emm1610): dazu die unverkauften Stueck,
+        # die Plaene mit Rueckfracht und der Anteil, der noch Fracht traegt.
+        "offen": 40, "rueck_plaene": [], "fracht_anteil": 1.0,
         # datiert 05.12.2026 (emm1272): viertes Feld = ab wann der Plan
         # sein Material hatte (0 = unbekannt).
         "teile": [(10, 100.0, "Plan A", 0.0), (30, 200.0, "Plan B", 0.0)]}})
@@ -28547,16 +28983,20 @@ check("aa1282 verdrahtet: die EINE Stelle fuer Profits und Order update "
       "die frueheren an; 'Done' merkt sofort; der Sell-list-Klick nennt das "
       "jetzige Einfrieren",
       # datiert 06.12.2026 (emm1283): der Aufruf nennt jetzt die Mitglieder
+      # datiert 27.12.2026 (emm1718): die Rechnung steht in
+      # `_bau_eintraege_handel_rechnen`; `_bau_eintraege_fuer_handel` merkt
+      # sie sich nur fuer die Dauer eines `_recompute` (auch aa1285)
       "bau_klicks_gueltig(_gesp, _gem1282, _st1282,"
-      in _fn_src("_bau_eintraege_fuer_handel")
-      and "mitglieder=_mi1282)" in _fn_src("_bau_eintraege_fuer_handel")
+      in _fn_src("_bau_eintraege_handel_rechnen")
+      and "mitglieder=_mi1282)" in _fn_src("_bau_eintraege_handel_rechnen")
       and "self._bau_durchgaenge_merken(_akt)"
-      in _fn_src("_bau_eintraege_fuer_handel")
-      and "bau_fruehere_durchgaenge(" in _fn_src("_bau_eintraege_fuer_handel")
+      in _fn_src("_bau_eintraege_handel_rechnen")
+      and "bau_fruehere_durchgaenge(" in _fn_src("_bau_eintraege_handel_rechnen")
       and "self._bau_durchgang_sofort(_plan)" in _fn_src("_mark_plan_done")
       and "_auto = bau_ohne_unfertige(_auto, _gem1282)"       # emm1283
-      in _fn_src("_bau_eintraege_fuer_handel")
-      and "runde=float(" in _fn_src("_plan_in_sell_liste"))
+      in _fn_src("_bau_eintraege_handel_rechnen")
+      # datiert 28.12.2026 (emm1772): das Eintragen ist eine eigene Methode
+      and "runde=float(" in _fn_src("_plan_eintragen"))
 # ---- aa1302: RUN PLANNER - RECHTSKLICK KLAPPT EINE KATEGORIE AUF ----
 # Nutzer 07.12.2026: "mit rechtsklick moechte ich bestimmte kategorien
 # aufklappen koennen".
@@ -28732,7 +29172,8 @@ check("aa1305 der Preis am Verkaufsort wird beim OEFFNEN geholt (nur wenn "
       "mit dem Ort in den Plan geschrieben; der hinterlegte Name einer "
       "Run-planner-Zeile bekommt beim Kopieren keine zweite Endung",
       0 <= _fh1305.find("if nur_fremd:")
-      < _fh1305.find("self._bd_hub_sell_price = None      # gescannter Hub")
+      # 24.12.2026 (emm1589): das Leeren steht in `_hub_sell_leeren`
+      < _fh1305.find("self._hub_sell_leeren()             # gescannter Hub")
       and 0 <= _fh1305.find("def done(price):")
       < _fh1305.find("self._verkaufsort_sichern()")
       < _fh1305.find("_fn = getattr(self, \"_bd_full_rebuild\", None)",
@@ -29061,7 +29502,8 @@ check("aa1300 eingefrorener Plan: die Hub-Sicherung schreibt NUR den "
       "nicht ueber den stillen Speicherweg, der Schnappschuss wird nicht "
       "angefasst; beim Oeffnen kommt der Ort aus genau diesem Feld",
       0 <= _hw1300.find('if getattr(self, "_bd_frozen", None):')
-      < _hw1300.find("return self._verkaufsort_sichern()")
+      # datiert 25.12.2026 (emm1647): dazu Multi-Hub und Kauf-Hubs
+      < _hw1300.find("return self._verkaufsort_sichern(kauf=True)")
       < _hw1300.find("return self._auto_plan_sichern()")
       and '"sell_hub": getattr(self, "_bd_sell_hub", None)' in _vs1300
       and '"sell_hub_price": getattr(self, "_bd_hub_sell_price", None)'
@@ -29208,7 +29650,10 @@ check("aa1297 verdrahtet (alle vier Namens-Suchen, Regel 9): 'New build "
       in _src_txt
       and "        self._nachziehen(path)\n        return super().splitPath("
       in _rc1297.replace("\r\n", "\n")
-      and "modell.modelReset.connect(lambda: self._nachziehen())" in _rc1297)
+      # datiert 28.12.2026 (emm1822): `frisch` - derselbe Text wird sonst
+      # nicht noch einmal gesucht
+      and "modell.modelReset.connect(lambda: self._nachziehen(frisch=True))"
+      in _rc1297)
 # ---- aa1294: PREISVORSCHLAG FUER EINE EIGENE SELL-ORDER IM MINUS ----
 # Nutzer 06.12.2026: "da braeuchte es eine einfache loesung um die mal eben
 # zu modifizieren auf unseren angegebenen gewinn margin oder break even".
@@ -29352,14 +29797,314 @@ eq("aa1326 Kaufgebuehr: die auf die Kauf-Order des Kaeufers GEZAHLTE Broker "
 check("aa1326 verdrahtet: der Abgleich entsteht einmal je Neuberechnen aus "
       "den Transaktionen der Gewinn-Rechnung; Portfolio UND Order update "
       "fragen dieselbe Stelle (eine Rechnung); eine exakt zugeordnete "
-      "Markt-Zeile traegt den Kaufpreis; unsichere Preise werden gemerkt",
-      "self._order_abgleich_aktualisieren()" in _fn_src("_recompute")
-      and "market.order_kauf_abgleich(" in _fn_src("_order_abgleich_aktualisieren")
-      and "self._gewinn_transaktionen())" in _fn_src("_order_abgleich_aktualisieren")
+      "Markt-Zeile traegt den Kaufpreis; unsichere Preise werden gemerkt "
+      "(datiert 26.12.2026, emm1665: sie werden nicht mehr hochgerechnet, "
+      "sondern weggelassen)",
+      # datiert 28.12.2026 (emm1822): in Teilen
+      "yield from self._order_abgleich_teile()" in _fn_src("_recompute_teile")
+      # datiert 26.12.2026 (emm1666): derselbe Abgleich, mit den Rollen
+      and "market.order_kauf_abgleich_rollen_teile("
+      in _fn_src("_order_abgleich_aktualisieren")
+      and "_tx1822 = self._gewinn_transaktionen()\n"
+      in _fn_src("_order_abgleich_aktualisieren")
       and "self._order_exakt(_pc1250, h.type_id)" in _fn_src("_render_portfolio")
       and "_x1326 = self._order_exakt_order(order_id)" in _fn_src("_load_order_mods")
       and "self._pf_einkauf_fuer(char_id, tid)" in _fn_src("_load_order_mods")
-      and "_un1326[_t1326] = (int(_bk1326), int(_qq1326))" in _fn_src("_recompute"))
+      and "h = market.nur_belegter_einkauf(" in _fn_src("_recompute_teile"))
+# ---- aa1665: LIEBER KEIN EINKAUFSPREIS ALS EIN HOCHGERECHNETER ----
+try:
+    def _z1665(_q, _lot, _p=100.0):
+        return {"quantity": _q, "avg_buy": _p, "oldest": "", "lot_qty": _lot}
+
+    def _nb1665(_h, **_k):
+        _m = {}
+        _r = _mk1293.nur_belegter_einkauf({1: _h}, merk=_m, **_k)
+        return (_r[1]["avg_buy"], _m.get(1))
+    eq("aa1665 4 von 75 gekauft -> kein Preis, gemerkt (4, 75); genau 90 % "
+       "gedeckt -> Preis bleibt; knapp darunter -> keiner; die Order-Stueck "
+       "zaehlen mit (10 im Hangar, 75 zusammen)",
+       (_nb1665(_z1665(75, 4)), _nb1665(_z1665(100, 90)),
+        _nb1665(_z1665(100, 89)), _nb1665(_z1665(10, 10), gesamt={1: 75})),
+       ((0.0, (4, 75)), (100.0, None), (0.0, (89, 100)), (0.0, (10, 75))))
+    eq("aa1665 Team: 2 Kaeufe im gemeinsamen Topf decken 2 Stueck des einen, "
+       "aber nicht die 40 aller zusammen; Hub-Kaeufe der anderen zaehlen mit "
+       "- aber nur, wenn die Kaeufe INSGESAMT reichen (100 Kaeufe fuer 300 "
+       "Stueck bei drei Verkaeufern = keiner)",
+       (_nb1665(_z1665(2, 2), team={1: 40}),
+        _nb1665(_z1665(100, 0), fremd={1: {"quantity": 100}}),
+        _nb1665(_z1665(100, 0), fremd={1: {"quantity": 100}},
+                alle={1: (300, 300)}),
+        _nb1665(_z1665(100, 0), fremd={1: {"quantity": 100}},
+                alle={1: (100, 300)}),
+        _nb1665(_z1665(100, 100), alle={1: (100, 300)})),
+       ((0.0, (2, 40)), (100.0, None), (100.0, None), (0.0, (100, 300)),
+        (100.0, None)))
+    eq("aa1665 AUSGENOMMEN: gekauft + gebaut (Mischung), bekannte Baukosten "
+       "und Bestand aus den Transaktionen (ohne `lot_qty`); ein leerer "
+       "Baukosten-Eintrag nimmt nichts aus",
+       (_nb1665(_z1665(75, 4), mix={1: (4, 71)}),
+        _nb1665(_z1665(75, 4), bau={1: {"cost_unit": 50.0}}),
+        _nb1665({"quantity": 75, "avg_buy": 100.0}),
+        _nb1665(_z1665(75, 4), bau={1: {}})),
+       ((100.0, None), (100.0, None), (100.0, None), (0.0, (4, 75))))
+except Exception as _e1665:                              # pragma: no cover
+    _fail.append(f"aa1665 belegter Einkauf: {type(_e1665).__name__}: {_e1665}")
+# ---- aa1666: BUYER / SELLER / BEIDES ----
+try:
+    def _t1666(_c, _k, _q=1):
+        return {"character_id": _c, "type_id": 5, "is_buy": _k,
+                "quantity": _q}
+    _l1666 = [_t1666(1, 1), _t1666(1, 0), _t1666(2, 1), _t1666(2, 0),
+              _t1666(3, 1), _t1666(3, 0)]
+    _f1666 = lambda _r, **_k: [
+        (_x["character_id"], _x["is_buy"])
+        for _x in _mk1293.nach_handelsrolle(_l1666, _r, **_k)]
+    eq("aa1666 Seller verliert seine Kaeufe; Buyer und beides rechnen gleich "
+       "(verkaufte Ware ist weg, egal wer verkauft); ohne Rollen dieselbe "
+       "Liste",
+       (_f1666({1: "seller", 2: "buyer"}),
+        _mk1293.nach_handelsrolle(_l1666, {}) is _l1666),
+       ([(1, 0), (2, 1), (2, 0), (3, 1), (3, 0)], True))
+    # EINDEUTIGER BELEG GEHT VOR DIE ROLLE. 1 = Fredy (nur Seller), 3 = Lezaar
+    def _k1666(_c, _t, _q, _p, _d):
+        return {"character_id": _c, "type_id": _t, "is_buy": 1,
+                "quantity": _q, "unit_price": float(_p), "location_id": 1,
+                "date": f"2026-12-{_d:02d}T10:00:00Z"}
+    _or1666 = lambda _i, _c, _t, _q: {
+        "order_id": _i, "character_id": _c, "type_id": _t,
+        "volume_total": _q, "volume_remain": _q, "is_buy_order": 0,
+        "state": "open", "issued": "2026-12-10T10:00:00Z"}
+    _ko1666 = [_k1666(1, 70, 7, 11, 5), _k1666(1, 71, 7, 12, 5),
+               _k1666(1, 72, 3, 13, 5), _k1666(3, 72, 3, 14, 6),
+               _k1666(1, 73, 9, 15, 5)]
+    _oo1666 = [_or1666(1, 3, 70, 7), _or1666(2, 1, 71, 7),
+               _or1666(3, 2, 72, 3), _or1666(4, 1, 73, 4)]
+    _ar1666 = lambda _r: {
+        _k: (_v["kaeufer"], _v["preis"]) for _k, _v in
+        _mk1293.order_kauf_abgleich_rollen(_oo1666, _ko1666, _r).items()}
+    eq("aa1666 Beleg vor Rolle: Fredys Kauf passt genau zu Lezaars Order -> "
+       "zaehlt; Fredy kauft 7 und stellt 7 ein -> zaehlt (auch ohne Rolle, "
+       "emm1667); kauften Fredy UND "
+       "Lezaar dieselbe Menge, gilt Lezaar (ohne Rolle: unklar, nichts); 9 "
+       "gekauft und 4 eingestellt -> nicht eindeutig",
+       (_ar1666({1: "seller"}), _ar1666({})),
+       ({1: (1, 11.0), 2: (1, 12.0), 3: (3, 14.0)},
+        {1: (1, 11.0), 2: (1, 12.0)}))
+    # Fredy (1) und Gotflow (2): fast gleicher Umsatz. Item 50 kauft HEUTE
+    # Gotflow, Fredy verkauft es; Lezaar (3) kaufte es frueher einmal und
+    # hat es laengst verkauft. Lezaar kauft sonst fuer alle.
+    def _w1666(_c, _t, _k, _q, _p, _d):
+        return {"character_id": _c, "type_id": _t, "is_buy": _k,
+                "quantity": _q, "unit_price": float(_p),
+                "date": f"2026-0{_d}-01T10:00:00Z", "location_id": 1}
+    _u1666 = [_w1666(3, 50, 1, 1, 5, 1), _w1666(3, 50, 0, 1, 6, 2),
+              _w1666(1, 40, 1, 1, 36, 3), _w1666(1, 41, 0, 5, 110, 4),
+              _w1666(2, 50, 1, 1, 31, 3), _w1666(2, 41, 0, 5, 100, 4),
+              _w1666(3, 41, 1, 90, 50, 3), _w1666(3, 40, 1, 5, 4, 3),
+              _w1666(4, 60, 1, 1, 9, 3)]
+    _o1666 = {1: {41, 50}, 2: {41}, 3: {40}}
+    _v1666 = lambda _of, _m: {
+        _c: _e["rolle"] for _c, _e in
+        _mk1293.handelsrollen_vorschlag(_u1666, _of, _m).items()}
+    eq("aa1666 Vorschlag: wer viel verkauft, wenig kauft und von dessen "
+       "Kaeufen kein anderer lebt -> Seller; Gotflow (fast gleicher Umsatz, "
+       "ein anderer verkauft seine Ware) keiner; wer mehr kauft als "
+       "verkauft, keiner; ohne bekannte Orders und ohne Team keine",
+       (_v1666(_o1666, {1, 2, 3}), _v1666({}, {1, 2, 3}),
+        _v1666(_o1666, {1, 4})),
+       ({1: "seller", 2: None, 3: None}, {1: None, 2: None, 3: None},
+        {1: "seller", 4: None}))
+    check("aa1666 verdrahtet: jede Stelle, die einen Einkaufspreis bildet, "
+          "fragt die Rolle - Topf der Handels-Charaktere, Portfolio-Aufbau, "
+          "Einkauf der anderen, Order-Abgleich, Order update, Fracht; "
+          "Profits nicht",
+          _fn_src("_handels_transaktionen").count("self._tx_rolle(") == 2
+          and _fn_src("_recompute_teile").count("self._tx_rolle(") == 2
+          and "rollen=self._handels_rollen_je(),"
+          in _fn_src("_order_abgleich_aktualisieren")
+          and "self._tx_rolle(store.get_transactions())"
+          in _fn_src("_load_order_mods")
+          and "self._tx_rolle(" in _fn_src("_fracht_karte")
+          and "_tx_rolle(" not in _fn_src("_gewinn_transaktionen"))
+except Exception as _e1666:                              # pragma: no cover
+    _fail.append(f"aa1666 Handelsrollen: {type(_e1666).__name__}: {_e1666}")
+# ---- aa1667: DER EIGENE, GENAU PASSENDE KAUF IST AUCH EIN BELEG ----
+try:
+    def _ei1667(_oo, _kk, **_k):
+        return {_i: (_v["kaeufer"], _v["preis"]) for _i, _v in
+                _mk1293.order_kauf_abgleich(_oo, _kk, **_k).items()}
+    # Lezaar (3): 100 alte zu 20 (ausserhalb der Menge), 10 neue zu 5,6
+    _k1667 = [_k1666(3, 80, 100, 20, 1), _k1666(3, 80, 10, 5.6, 6)]
+    _o1667 = [_or1666(1, 3, 80, 10)]
+    eq("aa1667 eigener Kauf von genau 10, Order ueber 10 -> dessen Preis; "
+       "ohne `eigene` wie bisher nichts; 10 gekauft und 8 eingestellt -> "
+       "nichts; zweimal 10 gekauft fuer eine Order -> mehrdeutig, nichts; "
+       "zweimal 10 gekauft, zweimal 10 eingestellt -> auch nichts",
+       (_ei1667(_o1667, _k1667, eigene=True), _ei1667(_o1667, _k1667),
+        _ei1667([_or1666(1, 3, 80, 8)], _k1667, eigene=True),
+        _ei1667(_o1667, _k1667 + [_k1666(3, 80, 10, 7, 7)], eigene=True),
+        _ei1667(_o1667 + [_or1666(2, 3, 80, 10)],
+                _k1667 + [_k1666(3, 80, 10, 7, 7)], eigene=True)),
+       ({1: (3, 5.6)}, {}, {}, {}, {}))
+    eq("aa1667 der eigene Kauf geht nie an die Order eines anderen: Lezaar "
+       "stellt seine 10 selbst ein, Bert (2) auch 10 -> nur Lezaars Order; "
+       "eine geschlossene Order mit unbekanntem Ausgang sperrt das Paket",
+       (_ei1667(_o1667 + [_or1666(2, 2, 80, 10)], _k1667, eigene=True),
+        _ei1667(_o1667 + [dict(_or1666(2, 3, 80, 10), state="weg")],
+                _k1667, eigene=True)),
+       ({1: (3, 5.6)}, {}))
+    # EINE Kauf-Order ueber 10, gefuellt an drei Tagen (5 + 4 + 1)
+    _kt1667 = [_k1666(3, 81, 100, 20, 1), _k1666(3, 81, 5, 5, 4),
+               _k1666(3, 81, 4, 6, 6), _k1666(3, 81, 1, 7, 8)]
+    _bo1667 = lambda _q, _rest=0, _d=8: [
+        {"character_id": 3, "type_id": 81, "volume_total": _q,
+         "volume_remain": _rest, "issued": f"2026-12-{_d:02d}T09:00:00Z"}]
+    _ot1667 = [_or1666(1, 3, 81, 10)]
+    _m1667 = _mk1293.order_kauf_abgleich(
+        _ot1667, _kt1667, eigene=True, kauf_orders=_bo1667(10))
+    eq("aa1667 eine ganz gefuellte Kauf-Order ueber 10, gekauft an drei Tagen "
+       "-> deren Preis (56/10), alle drei Tage genannt; ohne diese Kauf-Order, "
+       "halb gefuellt, mit anderer Menge oder erst danach eingestellt -> "
+       "nichts",
+       ({_i: (round(_v["preis"], 6), _v["tag"], len(_v["tage"]))
+         for _i, _v in _m1667.items()},
+        [_ei1667(_ot1667, _kt1667, eigene=True, kauf_orders=_b)
+         for _b in ((), _bo1667(10, 2), _bo1667(6), _bo1667(10, 0, 9))]),
+       ({1: (5.6, "2026-12-08", 3)}, [{}, {}, {}, {}]))
+    eq("aa1667 ein Kauftag gehoert nur einer Order: verkauft Lezaar auch die "
+       "5 Stueck des ersten Tages einzeln, behaelt diese Order ihren Beleg, "
+       "die Order ueber 10 faellt auf den Schnitt zurueck",
+       _ei1667(_ot1667 + [_or1666(2, 3, 81, 5)], _kt1667, eigene=True,
+               kauf_orders=_bo1667(10)), {2: (3, 5.0)})
+except Exception as _e1667:                              # pragma: no cover
+    _fail.append(f"aa1667 eigener Kauf: {type(_e1667).__name__}: {_e1667}")
+# ---- aa1670: EIGENER PREIS FUER ITEMS OHNE BEKANNTEN EINKAUF ----
+# Nutzer 26.12.2026: "Marshal, ist ein Belohnungsitem ... man koennte per
+# rechtsklick einen eigenen Preis zuweisen ?" und "schau dann auch ob bei
+# Profits, order upadte, Portfolio, und auch Funfacts ... richtig mitgezaehlt
+# wird".
+try:
+    from eve_trader import funfact as _ff1670
+    from eve_trader import market as _mk1670
+    from eve_trader.ui.mw_helpers import isk_eingabe as _ie1670
+    eq("aa1670 Eingabe: 8,5 Mrd in jeder Schreibweise; '8.500' sind 8500 ISK, "
+       "nicht 8,5; mit Kuerzel ist es ein Komma; Unsinn ergibt 0",
+       [_ie1670(_x) for _x in (
+           "8500000000", "8'500'000'000", "8.500.000.000", "8,500,000,000",
+           "8.5b", "8,5 mrd", "8500m", "8.500", "1.250b", "1,234.50",
+           "1.234,50", "", "abc", "-5", "1e9", "nan")],
+       [8.5e9] * 7 + [8500.0, 1.25e9, 1234.5, 1234.5] + [0.0] * 5)
+
+    def _t1670(_id, _tid, _tag, _q, _p, _buy):
+        return {"transaction_id": _id, "character_id": 7, "type_id": _tid,
+                "date": f"2026-12-{_tag:02d}T10:00:00Z", "quantity": _q,
+                "unit_price": _p, "is_buy": _buy, "location_id": 60003760}
+    # Item 1: nie gekauft, 2 verkauft VOR dem Eintrag, 3 danach.
+    # Item 2: 4 gekauft zu 10, danach 6 verkauft - 2 ohne Einkauf.
+    # Item 3: 5 gebaut zu 30, 5 verkauft - der eigene Preis zaehlt nicht.
+    _tx1670 = [_t1670(1, 1, 2, 2, 100.0, 0), _t1670(2, 1, 12, 3, 100.0, 0),
+               _t1670(3, 2, 1, 4, 10.0, 1), _t1670(4, 2, 12, 6, 100.0, 0),
+               _t1670(5, 3, 12, 5, 100.0, 0)]
+    _ep1670 = {1: (40.0, "2026-12-10T00:00:00Z"),
+               2: (25.0, "2026-12-10T00:00:00Z"),
+               3: (99.0, "2026-12-10T00:00:00Z")}
+    _ohne1670 = []
+    _ev1670 = _mk1670.realized_trades(
+        _tx1670, bau={3: [[0.0, 5, 30.0]]}, ohne_kauf=_ohne1670,
+        eigen_preise=_ep1670)
+    eq("aa1670 Gewinn: der eigene Preis deckt nur Stueck ohne Kauf und ohne "
+       "Bau und nur Verkaeufe ab dem Eintragen; der fruehere Verkauf bleibt "
+       "'nicht gezaehlt'",
+       ([(_e["type_id"], _e["qty"], round(_e["net"], 6),
+          _e.get("eigen_qty")) for _e in _ev1670],
+        [(_o["type_id"], _o["qty"]) for _o in _ohne1670]),
+       ([(1, 3, 180.0, 3), (2, 6, 510.0, 2), (3, 5, 350.0, None)],
+        [(1, 2)]))
+    eq("aa1670 ohne eigenen Preis Zahl fuer Zahl das alte",
+       _mk1670.realized_trades(_tx1670, bau={3: [[0.0, 5, 30.0]]},
+                               eigen_preise={}),
+       _mk1670.realized_trades(_tx1670, bau={3: [[0.0, 5, 30.0]]}))
+    _f1670 = _ff1670.trades_auswerten(_tx1670, [], {}, eigen_preise=_ep1670,
+                                      bau={3: [[0.0, 5, 30.0, "p"]]})
+    _f1670b = _ff1670.trades_auswerten(_tx1670, [], {})
+    eq("aa1670 Funfacts: der Gewinn zaehlt wie in Profits, der Verkauf ohne "
+       "Kauf ist aber kein Day- oder Swingtrade; Gebautes bleibt draussen",
+       (round(_f1670["netto"] - _f1670b["netto"], 6), _f1670["gesamt"],
+        _f1670b["gesamt"]),
+       (180.0 + 2 * 75.0, 1, 1))
+
+    # KLARER KAUF IN PROFITS: Charakter 8 kaufte 3 in einer STRUKTUR, 7
+    # verkauft 2. Zwei Kaeufer / zu wenig / ein Bauplan -> nicht gezaehlt.
+    def _k1670(_id, _wer, _tag, _q, _p, _buy):
+        return dict(_t1670(_id, 1, _tag, _q, _p, _buy), character_id=_wer,
+                    location_id=1050000000001)
+    _v1670 = _k1670(9, 7, 5, 2, 100.0, 0)
+
+    def _g1670(_kaeufe, **_k):
+        return [(_e["qty"], _e["buy"]) for _e in _mk1670.realized_trades(
+            _kaeufe + [_v1670], hub_fuer_alle={60003760}, klar=True, **_k)]
+    eq("aa1670 Profits, klarer Kauf: genau ein anderer Charakter hat genug "
+       "davon gekauft -> sein Preis; zwei Kaeufer, zu wenige, ein Kauf NACH "
+       "dem Verkauf oder ein Bauplan -> wie bisher nicht",
+       [_g1670([_k1670(1, 8, 1, 3, 60.0, 1)]),
+        _g1670([_k1670(1, 8, 1, 3, 60.0, 1), _k1670(2, 9, 1, 3, 50.0, 1)]),
+        _g1670([_k1670(1, 8, 1, 1, 60.0, 1)]),
+        _g1670([_k1670(1, 8, 6, 3, 60.0, 1)]),
+        _g1670([_k1670(1, 8, 1, 3, 60.0, 1)], bau={1: [[9e12, 5, 30.0]]}),
+        _g1670([_k1670(1, 8, 1, 3, 60.0, 1)],
+               eigen_preise={1: (10.0, "")})],
+       [[(2, 60.0)], [], [], [], [], [(2, 60.0)]])
+    eq("aa1670 klare Kaeufe (Portfolio): der Verkaeufer verbraucht zuerst "
+       "seine EIGENEN Kaeufe - uebrig ist der Kauf des anderen zu 200",
+       {_t: (_x["avg_buy"], _x["kaeufer"]) for _t, _x in
+        _mk1670.klare_einkaeufe(
+            [_k1670(1, 8, 1, 10, 200.0, 1), _k1670(2, 9, 2, 10, 100.0, 1),
+             _k1670(3, 9, 3, 10, 150.0, 0)], {1: 10}).items()},
+       {1: (200.0, 8)})
+except Exception as _e1670:
+    _fail.append(f"aa1670 eigener Preis: {type(_e1670).__name__}: {_e1670}")
+# ---- aa1669: KLAR, WER GEKAUFT HAT -> PREIS OHNE HAKEN ----
+try:
+    def _w1669(_c, _t, _k, _q, _p, _d, _o=77):
+        return {"character_id": _c, "type_id": _t, "is_buy": _k,
+                "quantity": _q, "unit_price": float(_p), "location_id": _o,
+                "date": f"2026-09-{_d:02d}T10:00:00Z", "transaction_id": _d}
+    _t1669 = [
+        # 90: Gotflow (2) kaufte 3, Fredy (1) verkaufte 2 -> 1 liegt da
+        _w1669(2, 90, 1, 3, 1400, 1), _w1669(1, 90, 0, 2, 1700, 2),
+        # 91: zwei Kaeufer  92: 4 Kaeufe fuer 75 Stueck
+        _w1669(2, 91, 1, 1, 10, 1), _w1669(3, 91, 1, 1, 12, 2),
+        _w1669(1, 92, 1, 4, 10, 1),
+        # 93: Baukosten bekannt  94: der alte Kauf eines anderen ist verkauft
+        _w1669(2, 93, 1, 5, 10, 1),
+        _w1669(3, 94, 1, 5, 99, 1), _w1669(2, 94, 1, 5, 10, 2),
+        _w1669(1, 94, 0, 5, 20, 3)]
+    _k1669 = _mk1293.klare_einkaeufe(
+        _t1669, {90: 1, 91: 2, 92: 75, 93: 5, 94: 5},
+        {93: {"cost_unit": 7.0}})
+    eq("aa1669 klar ist: genau ein Kaeufer der noch liegenden Stueck, und sie "
+       "decken alles. Zwei Kaeufer, 4 Kaeufe fuer 75 Stueck oder bekannte "
+       "Baukosten -> nicht klar",
+       {_t: (_e["kaeufer"], _e["avg_buy"], _e["quantity"], _e["orte"])
+        for _t, _e in _k1669.items()},
+       {90: (2, 1400.0, 1, {77: 1}), 94: (2, 10.0, 5, {77: 5})})
+    _fk1669 = lambda _f, _e, _s=(): {
+        _t: _x["avg_buy"] for _t, _x in
+        _mk1293.fremd_mit_klaren(_f, _k1669, _e, _s).items()}
+    eq("aa1669 der klare Kauf steht dem Verkaeufer offen, nicht dem Kaeufer "
+       "selbst (er hat ihn schon) - ausser er ist nur Seller; decken die "
+       "Hub-Kaeufe, bleiben sie",
+       (_fk1669({}, {1}), _fk1669({}, {2}), _fk1669({}, {2}, {2}),
+        _fk1669({90: {"quantity": 1, "avg_buy": 5.0}}, {1})[90],
+        _fk1669({94: {"quantity": 1, "avg_buy": 5.0}}, {1})[94]),
+       ({90: 1400.0, 94: 10.0}, {}, {90: 1400.0, 94: 10.0}, 5.0, 10.0))
+    check("aa1669 Einkaufspreis und Fracht nehmen denselben Weg",
+          "self._fremde_kaeufe(" in _fn_src("_fracht_karte")
+          and "self._fremde_kaeufe(" in _fn_src("_recompute_teile")
+          and "market.fremde_hub_lose(" not in _fn_src("_fracht_karte")
+          and "market.fremde_hub_lose(" not in _fn_src("_recompute_teile"))
+except Exception as _e1669:                              # pragma: no cover
+    _fail.append(f"aa1669 klare Kaeufe: {type(_e1669).__name__}: {_e1669}")
 # ---- aa1331: ZUORDNUNG JE ORDER GEMERKT, BAUKOSTEN NUR OFFENER PLAENE ----
 # EVE setzt `issued` bei jeder Preisaenderung neu - der frische Abgleich
 # verliert eine nachgebesserte Order. Die erste Entscheidung bleibt.
@@ -29435,7 +30180,7 @@ check("aa1331 verdrahtet: der Abgleich des Portfolios merkt neue "
       and "self._apply_table_search(self.pf_table, self.pf_search.text(), 0)"
       in _fn_src("_render_portfolio")
       and "self._pf_bau_kosten = _bkj1293(_ein1331, offen=_offen1331)"
-      in _fn_src("_recompute"))
+      in _fn_src("_recompute_teile"))
 # ---- aa1334: BEFUNDE DER UNABHAENGIGEN DURCHSICHT (emm1334) ----
 def _k1334(cid, tid, menge, preis, zeit, ort=60003760):
     return {"character_id": cid, "type_id": tid, "is_buy": 1,
@@ -29803,7 +30548,6 @@ check("aa1340 Verdrahtung: 'Apply' fragt bei eingefrorenem Plan VOR dem "
       # 10.12.2026 (emm1345): EINE Stelle merkt den Stand fuer alle Wege.
       and "self._inv_stand_merken()" in _fn_src("_save_build_chars")
       and "self._inv_stand_merken()" in _fn_src("_bau_rollen_alle_anhaken")
-      and "self._inv_stand_merken()" in _fn_src("_load_bau_profile")
       and "self._inv_haken_zurueck()" in _fn_src("_apply_build_chars")
       and "_ref = _ismf1340(_fz, _bp)" in _fn_src("_inv_haken_warnung")
       and "inv_chars=_alt)[0]" in _fn_src("_inv_haken_warnung"))
@@ -29922,10 +30666,11 @@ check("aa1346 Verdrahtung: die Invention-Stufe gibt die Pflicht-Skills an "
       "die Verteilung; der Neuaufbau frischt die Invention-Optionen VOR "
       "dem Fingerabdruck des Plans auf; die Reservierung zaehlt Belege "
       "erst ab dem Einfrieren",
-      "erlaubt=_erl1346)" in _tb1346
+      "erlaubt=_erl1346, ganz=_ganz_i1858)" in _tb1346
       and 0 < _fe1346.find("self._inv_opts_auffrischen()")
       < _fe1346.find("_plan_fp = (int(type_id), int(qty),")
-      and 'seit_ts=((p or {}).get("frozen") or {}).get("ts"))'
+      # datiert 25.12.2026 (emm1647): danach folgt `ohne=`
+      and 'seit_ts=((p or {}).get("frozen") or {}).get("ts"),'
       in _fn_src("_belegt_fuer_plan"))
 # ---- aa1347: DIE RELIST-GEBUEHR STECKT IM KOPIERTEN PREIS (emm1347) ----
 from eve_trader import config as _cfg1347
@@ -30456,6 +31201,39 @@ try:
           in _mw1377)
 except Exception as _e1377x:                             # pragma: no cover
     _fail.append(f"aa1377 Hide planned: {type(_e1377x).__name__}: {_e1377x}")
+# ---- aa1660: MY BLUEPRINTS - NUR AN MEINEN BAUSTRUKTUREN (emm1660) ----
+# Nutzer 26.12.2026: "Neuer Knopf in my Blueprints 'nur Blueprints zeigen wo
+# meine Baustrukturen sind'". Struktur 500, Station 60003760.
+try:
+    from eve_trader.ui.mw_helpers import bp_am_bauort as _bab1660
+    _R1660 = [
+        {"type_id": 1, "is_bpo": True, "_cid": 7, "ort": 500},
+        # zwei Stapel, nur EINER an der Struktur -> die Zeile bleibt
+        {"type_id": 2, "is_bpo": False, "_cid": 7, "ort": 60003760},
+        {"type_id": 2, "is_bpo": False, "_cid": 7, "ort": 500},
+        {"type_id": 3, "is_bpo": False, "_cid": 7, "ort": 60003760},
+        # dieselbe Blaupause bei einem ANDEREN Charakter an der Struktur
+        {"type_id": 3, "is_bpo": False, "_cid": 8, "ort": 500},
+        # Corp-Hangar / kein Ort: bleibt sichtbar, wird aber gezaehlt
+        {"type_id": 4, "is_bpo": True, "_cid": 99, "_corp_name": "C"},
+        # im Job: der Ort des JOBS zaehlt, auch beim Geister-Eintrag
+        {"type_id": 5, "is_bpo": True, "_cid": 7, "ort": 60003760,
+         "in_job": {"ort": 500}, "geist": True},
+        {"type_id": 6, "is_bpo": True, "_cid": 7, "ort": 500,
+         "in_job": {"ort": 60003760}},
+        # erfindbar: richtet sich nach der T1-Kopie
+        {"type_id": 11, "is_bpo": False, "_cid": 7, "_inventable_from": 2},
+        {"type_id": 12, "is_bpo": False, "_cid": 7, "_inventable_from": 6}]
+    _an1660, _un1660 = _bab1660(_R1660, {500})
+    eq("aa1660 an der Baustruktur: eigener Bestand, ein Teil der Kopien und "
+       "ein Job dort zaehlen; Jita und ein Job in Jita nicht; Erfindbares "
+       "folgt seiner T1-Kopie",
+       _an1660, {(1, True, 7), (2, False, 7), (3, False, 8), (4, True, 99),
+                 (5, True, 7), ("inv", 11)})
+    eq("aa1660 der unbekannte Ort (Corp-Hangar) bleibt sichtbar und wird "
+       "genannt", _un1660, {(4, True, 99)})
+except Exception as _e1660x:                             # pragma: no cover
+    _fail.append(f"aa1660 Baustrukturen: {type(_e1660x).__name__}: {_e1660x}")
 # ---- aa1378: WAS BRAECHTE EINE BLAUPAUSE / FORMEL MEHR? (emm1378) ----
 # Nutzer 12.12.2026: "koennte man buildtime anzeigen lassen von welcher
 # Blueprint/reaction man mehr kaufen muesste damit der Plan schneller geht
@@ -30643,8 +31421,10 @@ try:
               "eve_trader/ui/tutorial.py", encoding="utf-8").read())
     check("aa1493 der '?'-Knopf sitzt in der Leiste VOR der Beschriftung "
           "'Hub:'",
+          # datiert 27.12.2026 (emm1711): im selben Platz wie der Scan-Knopf
           0 < _mw1493.find('self.g_hub_hilfe_btn = self._hilfe_knopf("hub")')
-          < _mw1493.find("tb.addWidget(self.g_hub_hilfe_btn)")
+          < _mw1493.find("_scan_lay.addWidget(self.g_hub_hilfe_btn)")
+          and 0 < _mw1493.find("tb.addWidget(_scan_platz)")
           < _mw1493.find("tb.addWidget(_hublbl)"))
 except Exception as _e1493x:                             # pragma: no cover
     _fail.append(f"aa1493 Hub-Hilfe: {type(_e1493x).__name__}: {_e1493x}")
@@ -30682,16 +31462,21 @@ try:
        "finden -> kaufen -> halten -> verkaufen -> Ergebnis -> nachschlagen",
        _tt1491,
        [None, "nav:characters", "nav:settings", "g_hub", "g_scan_btn",
-        "nav:deals", "d_mode", "deals_btn", "nav:swing", "h_mode",
+        # datiert 28.12.2026 (emm1784): die Karte mit den besten Deals und
+        # die Handels-Charaktere sind dazugekommen (neues Design)
+        "nav:deals", "d_mode", "deals_btn", "_beste_karte_day",
+        "nav:swing", "h_mode",
         "hold_btn", "nav:region", "rg_src", "rg_buyer", "rg_preset", "rg_go",
         "nav:shopping", "nav:portfolio", "nav:sell", "nav:orders",
-        "nav:transactions", "nav:profit", "nav:market", "nav:mstats", None])
+        "nav:transactions", "nav:profit", "opt:pr_handels_btn",
+        "nav:market", "nav:mstats", None])
     _mw1491 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
     _d1491 = _mw1491.find("        def done900(erg):")
     check("aa1491 der Nachlauf der Normalpreise zeichnet nur das Portfolio "
           "neu (kein zweites `_recompute` nach dem Start)",
           _d1491 > 0
-          and "self._render_portfolio()" in _mw1491[
+          # datiert 28.12.2026 (emm1822): in Teilen gezeichnet
+          and "self._render_portfolio_sanft()" in _mw1491[
               _d1491:_mw1491.find("def fail900", _d1491)]
           and "self._recompute()" not in _mw1491[
               _d1491:_mw1491.find("def fail900", _d1491)])
@@ -30802,6 +31587,7 @@ try:
        ({4400}, set()))
 
     class _W1381:
+        _inv_runde_pflegen = _MWH1381._inv_runde_pflegen     # emm1782
         _iso_job_ts = staticmethod(_MWH1381._iso_job_ts)
         _bd_open_plan_id = 77
         settings = {"bau_saved_plans": [{"id": 77, "frozen": {"ts": 100.0}}]}
@@ -30932,6 +31718,7 @@ try:
        (({31615: 10}, set()), ({31615: 30}, {31615})))
 
     class _W1383:
+        _inv_runde_pflegen = _MWH1383._inv_runde_pflegen     # emm1782
         _iso_job_ts = staticmethod(_MWH1383._iso_job_ts)
         _bd_open_plan_id = 77
         settings = {"bau_saved_plans": [{"id": 77, "frozen": {
@@ -31120,6 +31907,28 @@ eq("aa1475 'Selling for': offene eingefrorene, dann FERTIGE, dann archivierte "
    ([("trading", True, False), ("C", True, False), ("A", True, False),
      ("X", True, True), ("B", False, False)],
     ["trading", "C", "A", "B"], (False, ["A", "X"])))
+# ---- aa1826: GEBAUTES NUR UEBER "SELLING FOR" (Nutzer 28.12.2026) ----
+_kl1826 = [
+    {"plan_id": "B", "type_id": 3, "ts": 1.0, "plan_name": "Plan B",
+     "in_liste": True},
+    {"plan_id": "D", "type_id": 4, "ts": 1.0, "plan_name": "Plan D",
+     "in_liste": False},
+    {"plan_id": "W", "type_id": 1, "ts": 1.0, "plan_name": "Weg W",
+     "in_liste": False},
+    {"plan_id": "V", "type_id": 8, "ts": 1.0, "plan_name": "Weg V",
+     "in_liste": True}]
+eq("aa1826 'Selling for': ein nicht eingefrorener Plan ist waehlbar, sobald er "
+   "geschickt ist; ein fertiger und ein geloeschter mit gemerkten Baukosten "
+   "auch - der geloeschte nur mit Bestand am Hub; ein offener, wieder "
+   "herausgenommener bleibt grau",
+   ([(_x["key"], _x["waehlbar"], _x["archiv"])
+     for _x in _sle1475(_set1475, _gem1475, {1: 5}, _kl1826)],
+    [(_x["key"], _x["waehlbar"]) for _x in _sle1475(
+        _set1475, (), {}, [dict(_kl1826[0], in_liste=False)])]),
+   ([("trading", True, False), ("B", True, False), ("C", True, False),
+     ("A", True, False), ("D", True, False), ("X", True, True),
+     ("W", True, True)],
+    [("trading", True), ("C", True), ("A", True), ("B", False)]))
 eq("aa1476 'Orders for': ohne Auswahl nur Handel; ein Plan; Handel + Plan; "
    "alle; nichts gewaehlt = Handel",
    [[_owp1476(_w, _p) for _p in ([], ["A"], ["B"])] for _w in (
@@ -31159,6 +31968,30 @@ eq("aa1400 die gemerkte Auswahl wird bereinigt (nur waehlbare Plaene); ohne "
     _slw1400({"sh_listen": {"trading": False, "plaene": ["C"]}}, _e1400),
     _slw1400({}, _e1400)),
    ((False, ["B"]), (True, []), (True, [])))
+# ---- aa1645: MULTI-HUB-PLAENE SIND UNTER "SHOPPING FOR" GESPERRT ----
+_pl1645 = {"bau_saved_plans": [
+    {"id": "A", "label": "A", "frozen": dict(_fr1400), "multi_hub_an": True},
+    {"id": "B", "label": "B", "frozen": dict(_fr1400), "multi_hub_an": False,
+     "buy_hub_a": "amarr"},
+    {"id": "C", "label": "C", "frozen": dict(_fr1400), "buy_hub_a": "amarr"},
+    {"id": "D", "label": "D", "multi_hub_an": True},
+    {"id": "E", "label": "E"}],
+    "sh_listen": {"trading": False, "plaene": ["A", "B"]}}
+
+
+def _ein1645(offen=None):
+    return [(_e["key"], _e["waehlbar"], _e["grund"])
+            for _e in _sle1400(_pl1645, offen=offen)][1:]
+
+
+eq("aa1645 'Shopping for': Plaene mit Multi-Hub sichtbar, aber gesperrt (auch "
+   "alte mit Kauf-Hub ohne Schalter); Schalter aus = waehlbar; beim offenen "
+   "Plan zaehlt der Haken im Fenster, in beide Richtungen",
+   (_ein1645(), _ein1645(("A", False))[0], _ein1645(("B", True))[1],
+    _slw1400(_pl1645, _sle1400(_pl1645))),
+   ([("B", True, ""), ("A", False, "multi_hub"), ("C", False, "multi_hub"),
+     ("D", False, "multi_hub"), ("E", False, "nicht_eingefroren")],
+    ("A", True, ""), ("B", False, "multi_hub"), (False, ["B"])))
 _j1400 = 1000000000.0
 
 
@@ -31665,7 +32498,9 @@ check("aa1427 Verdrahtung: 'Copy multibuy' setzt keinen Merker und gibt "
       "leert das wieder; Order update raeumt alte Sofortkauf-Merker weg",
       "_sh_plan_marke(" not in _sc1427
       and "sh_marken_ohne_order_klicks" not in _sc1427
-      and "self._sh_listen_setzen(True, [], preise=False)" in _fn_src("shopping_clear")
+      # (emm1738, 27.12.2026) das Leeren selbst steht in `_shopping_leer`
+      and "self._sh_listen_setzen(True, [], preise=False)" in _fn_src("_shopping_leer")
+      and "self._shopping_leer" in _fn_src("shopping_clear")
       and 'self.settings["sh_plan_weg"] = _weg1427' in _fn_src("_remove_shopping")
       and 'self.settings["sh_plan_weg"] = []' in _fn_src("_sh_listen_setzen")
       and 'weg=self.settings.get("sh_plan_weg")' in _fr1409
@@ -31870,7 +32705,7 @@ check("aa1365 Lage: Liste (1400x600) -> untere rechte Ecke; schmale "
 from eve_trader.ui import tutorial as _tut1364
 _quell1364 = "".join(open("eve_trader/ui/" + _f1364, encoding="utf-8").read()
                      for _f1364 in ("main_window.py", "mw_bauplan_tabs.py",
-                                    "mw_market_stocks.py"))
+                                    "mw_market_stocks.py", "mw_assets.py"))
 
 
 def _namen1364(_n):
@@ -31883,10 +32718,13 @@ def _namen1364(_n):
 
 _touren1364 = {_z: _tut1364.schritte(_z) for _z in (
     "help:blueprints", "help:structures", "help:jobs", "help:stock",
-    "help:doctrines")}
+    "help:doctrines", "help:assets")}        # emm1683: + Assets
 _fehl1364 = sorted({_n for _s in _touren1364.values() for _st in _s
                     for _n in _namen1364(_st[0])
-                    if ("self." + _n + " = ") not in _quell1364})
+                    # datiert 26.12.2026 (emm1683): Karten der Spalte
+                    # entstehen als Paar "self.x, layout = spalte.karte("
+                    if ("self." + _n + " = ") not in _quell1364
+                    and ("self." + _n + ", ") not in _quell1364})
 check(f"aa1364 Rundgaenge: fuenf weitere Touren "
       f"({ {_k: len(_v) for _k, _v in _touren1364.items()} }), jede in der "
       f"Form der grossen Tour, erster und letzter Schritt ohne Rahmen, kein "
@@ -31899,7 +32737,7 @@ check(f"aa1364 Rundgaenge: fuenf weitere Touren "
       and not _fehl1364
       and all(('self._hilfe_knopf("%s")' % _s) in _quell1364
               for _s in ("blueprints", "structures", "jobs", "stock",
-                         "doctrines")))
+                         "doctrines", "assets")))
 # ---- aa1363: DAS HILFE-POPUP STEHT BEIM "?"-KNOPF (emm1363) ----
 from eve_trader.ui import tutorial as _tut1363
 _pl1363 = __import__("inspect").getsource(_tut1363.TutorialFenster._platzieren)
@@ -31912,6 +32750,49 @@ check("aa1363 Hilfe-Popup: unter dem '?'-Knopf, rechte Kante an rechter "
       and '"ist_hilfe", False) and (' in _pl1363
       and "_anker is None or _anker.isWindow()" in _pl1363
       and "self._hilfe_knoepfe[seite] = b" in _fn_src("_hilfe_knopf"))
+# ---- aa1784: BAUPLAN-HILFE FOLGT DER CHECKLISTE (emm1784) ----
+# Nutzer 28.12.2026: "damit er schritt fuer schritt den Bauplan erklaert auch
+# von anfang an dass man der Checkliste folgen soll und diese einem bis zum
+# ende des Bauplans durchfuehrt ... kurz und einfach".
+try:
+    from eve_trader.ui import tutorial as _tu1784
+    from eve_trader.ui.mw_helpers import REITER_FRAGEN as _rf1784
+
+    def _reiter1784(zweig):
+        """Tabs in der Reihenfolge, in der die Tour sie zeigt."""
+        _aus = []
+        for _st in _tu1784.schritte(zweig):
+            for _n in (_st[0] if isinstance(_st[0], tuple) else (_st[0],)):
+                if str(_n).startswith("bd:tab:") and _n[7:] not in _aus:
+                    _aus.append(_n[7:])
+        return _aus
+    _wie1784 = {"struktur": "Recipe structure", "invention": "Invention",
+                "blueprints": "Blueprints", "material": "Materials",
+                "runplan": "Run planner"}
+    _soll1784 = [_wie1784[_k] for _k in _rf1784]
+    _bp1784 = _tu1784.schritte("help:buildplan")
+    _in1784 = _tu1784.schritte("industry")
+    _auf1784 = next(_i for _i, _st in enumerate(_in1784)
+                    if _st[4] == "bauplan_offen")
+    eq("aa1784 beide Bauplan-Touren zeigen die Tabs in der Reihenfolge der "
+       "Checkliste",
+       (_reiter1784("help:buildplan"), _reiter1784("industry")),
+       (_soll1784, _soll1784))
+    eq("aa1784 zuerst kommt die Checkliste, vor jedem Tab - hinter dem '?' "
+       "und in der grossen Tour",
+       (["_bd_cl_karte" in (_st[0] or ()) for _st in _bp1784[1:3]],
+        ["_bd_cl_karte" in (_st[0] or ())
+         for _st in _in1784[_auf1784 + 1:_auf1784 + 3]]),
+       ([True, True], [True, True]))
+    check("aa1784 beide Touren fuehren bis zum Ende: 'Done' in 'My build "
+          "plans'",
+          "Done" in _bp1784[-1][2] and "My build plans" in _bp1784[-1][2]
+          and any(_st[0] == "bau:2" and "Done" in _st[2] for _st in _in1784))
+    check("aa1784 kurze Texte: kein Bauplan-Schritt ueber 150 Zeichen",
+          max(len(_st[2]) for _st in _bp1784 + _in1784[_auf1784 + 1:]) <= 150)
+except Exception as _e1784:                              # pragma: no cover
+    _fail.append(f"aa1784 Bauplan-Hilfe: {type(_e1784).__name__}: {_e1784}")
+
 # ---- aa1362: "?"-RUNDGAENGE BAUPLAN, DAYTRADE, SWING, REGIONAL (emm1362) ----
 from eve_trader.ui import tutorial as _tut1362
 _quell1362 = "".join(open("eve_trader/ui/" + _f1362, encoding="utf-8").read()
@@ -31938,13 +32819,13 @@ check(f"aa1362 Rundgaenge: vier neue Touren ({ {_k: len(_v) for _k, _v in _toure
       f"jede in der Form der grossen Tour, Schluss-Schritt ohne Rahmen, kein "
       f"Text ueber 150 Zeichen; jedes genannte Bedienelement gibt es "
       f"(fehlend: {_fehl1362}); der Bauplan-Rundgang erklaert Details, "
-      f"Expand, Focus und das Erstellen der Einkaufsliste",
+      f"Expand und das Erstellen der Einkaufsliste",
       all(len(_v) >= 8 and all(len(_st) == 5 for _st in _v)
           and _v[-1][0] is None
           and max(len(_st[2]) for _st in _v) <= 150
           for _v in _touren1362.values())
       and not _fehl1362
-      and {"_bd_details_toggle", "_bd_multi_klapp", "_bd_fokus_btn",
+      and {"_bd_details_toggle", "_bd_multi_klapp",
            "_bd_mat_copy_btn", "_bd_auto_plan_cb", "_bd_karte_charaktere"}
       <= {_n for _st in _touren1362["help:buildplan"]
           for _n in _namen1362(_st[0])})
@@ -32051,7 +32932,9 @@ check(f"aa1358 Hilfe-Tour: {len(_hs1358)} Schritte in der Form der grossen "
       # kurz und informativ (Nutzer 11.12.2026): kein Erklaertext ueber
       # 130 Zeichen
       and max(len(_s[2]) for _s in _hs1358) <= 130
-      and all(("self." + _n + " = ") in _mw1358 for _n in _namen1358
+      # datiert 26.12.2026 (emm1683): "self.x, y = spalte.karte(" zaehlt auch
+      and all(("self." + _n + " = ") in _mw1358
+              or ("self." + _n + ", ") in _mw1358 for _n in _namen1358
               if _n and not _n.startswith("plan:"))
       and all(('"' + _n[5:] + '": ') in _fn_src("_reload_saved_plans")
               for _n in _namen1358 if _n and _n.startswith("plan:")))
@@ -32059,14 +32942,18 @@ check("aa1358 Verdrahtung: der '?'-Knopf steht in der Kopfzeile von My "
       "build plans und startet die Tour 'help:plans'; eine Hilfe-Tour "
       "bietet am Ende keine andere Tour an und schliesst kein "
       "Bauplan-Fenster",
+      # datiert 26.12.2026 (emm1683): die Kopfzeile entsteht einmal im
+      # festen Rahmen der Seite.
       'self.bp_hilfe_btn = self._hilfe_knopf("plans")'
-      in _fn_src("_reload_saved_plans")
+      in _fn_src("_plans_seite_bauen")
       and 'self._tutorial_start("help:" + seite)' in _fn_src("_hilfe_knopf")
       and 'b.setIcon(icons.icon("help", farbe=theme.AMBER, groesse=20))'
       in _fn_src("_hilfe_knopf")
       and 'if fertig and not str(_zweig).startswith("help:"):'
       in __import__("inspect").getsource(_tut1358.TutorialFenster.abbrechen)
-      and "and not self.ist_hilfe:"
+      # datiert 28.12.2026 (emm1784): dieselbe Sperre steht jetzt vorn - auch
+      # "My build plans" in der grossen Tour schliesst den Bauplan.
+      and "if not self.ist_hilfe and ("
       in __import__("inspect").getsource(_tut1358.TutorialFenster.zeigen))
 # ---- aa1357: PLAN OHNE SCHLOSS VOR PLAN MIT SCHLOSS (emm1357) ----
 _pv1357 = _H1338.plaene_ohne_schloss_vor_schloss
@@ -32336,6 +33223,118 @@ eq("aa1350 Swing, billige Massenware (51 ISK, Tausende je Tag): ohne Boden "
    "Boden PRO TAG laesst sie durch (1'000) und greift erst, wenn auch die "
    "Tagesmenge es nicht hergibt - gezaehlt im Trichter",
    _erg1350, [(1, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1)])
+# ---- aa1728: SWING RECHNET MIT DEM PREIS FUER EINE BRAUCHBARE MENGE ------
+# (Nutzer 27.12.2026: "Ja, Swing zuerst")
+from eve_trader import market as _mk1728
+_or1728 = [(110.0, 50), (100.0, 5), (100.5, 5), (99999.0, 1)]
+eq("aa1728 Preisleiter speichern und lesen: bester Preis genau, Stueck "
+   "vollstaendig, teure Reste bleiben eine eigene Stufe",
+   _mk1728.leiter_lesen(_mk1728.leiter_text(_or1728)),
+   [(100.0, 5), (100.5, 5), (110.0, 50), (99999.0, 1)])
+eq("aa1728 leere und alte Scans: keine Leiter",
+   (_mk1728.leiter_text([]), _mk1728.leiter_lesen(None),
+    _mk1728.leiter_lesen("kaputt")), ("", [], []))
+
+
+def _hist1728(type_id, region=None, allow_fetch=True):
+    import datetime as _dt
+    h = _dt.datetime.now(_dt.timezone.utc).date()
+    return [{"date": (h - _dt.timedelta(i)).isoformat(),
+             "average": 60.0 if i < 20 else 100.0,
+             "highest": 61.0 if i < 20 else 101.0,
+             "lowest": 59.0 if i < 20 else 99.0,
+             "volume": 5000, "order_count": 50} for i in range(95, 0, -1)]
+
+
+def _snap1728(tid, leiter):
+    return dict(type_id=tid, sell_min=60.0, buy_max=50.0, sell_qty=9000,
+                buy_qty=5000, sell_orders=3, buy_orders=3,
+                sell_leiter=_mk1728.leiter_text(leiter))
+
+
+# 5'000 am Tag x 5 Tage x 25 % = 6'250 Stueck
+_sn1728 = [_snap1728(1, [(60.0, 9000)]),                  # genug da
+           _snap1728(2, [(60.0, 3), (98.0, 9000)]),       # drei Stueck billig
+           _snap1728(3, [(60.0, 3125), (64.0, 9000)])]    # Schnitt 62
+_sc1348.history_cached = _hist1728
+try:
+    _dg1728, _alt1728 = {}, {}
+    _ge1728 = {"sales_tax_pct": 4.0, "broker_fee_pct": 1.0}
+    _er1728 = {d["type_id"]: d for d in _sc1348.find_deals(
+        _sn1728, _ge1728, 90, "under", dict(_f1350, kauf_menge=(5, .25)),
+        diag=_dg1728)}
+    _ohne1728 = {d["type_id"]: d["kauf_preis"] for d in _sc1348.find_deals(
+        [dict(_x, sell_leiter="") for _x in _sn1728], _ge1728, 90, "under",
+        dict(_f1350, kauf_menge=(5, .25)), diag=_alt1728)}
+finally:
+    _sc1348.history_cached = _echt1350
+eq("aa1728 Swing kauft die Menge der Shopping list: Preis und Stueck",
+   {_t: (d["kauf_preis"], d["kauf_menge"], d["sell_min"])
+    for _t, d in _er1728.items()},
+   {1: (60.0, 6250, 60.0), 3: (62.0, 6250, 60.0)})
+eq("aa1728 nur drei Stueck billig: faellt weg und wird gezaehlt",
+   (2 in _er1728, _dg1728.get("thin_cheap"), _dg1728.get("no_depth")),
+   (False, 1, None))
+_z1728 = _er1728[3]
+eq("aa1728 Gewinn, Prozent und Rabatt gelten fuer diesen Preis",
+   (round(_z1728["exp_profit"], 6), round(_z1728["exp_pct"], 6),
+    round(_z1728["under_pct"], 6)),
+   (round(_z1728["target_sell"] * .95 - 62.0, 6),
+    round((_z1728["target_sell"] * .95 / 62.0 - 1) * 100, 6),
+    round((1 - 62.0 / _z1728["target_sell"]) * 100, 6)))
+eq("aa1728 alter Scan ohne Leiter: billigste Order wie bisher, mit Hinweis",
+   (_ohne1728, _alt1728.get("no_depth")), ({1: 60.0, 2: 60.0, 3: 60.0}, 1))
+
+# ---- aa1727: TOTE TREFFER in Daytrade und Swing (Nutzer 27.12.2026:
+# "Pruefe auch bei Swing und Daytrade solche logik funktionalitaeten") ----
+
+
+def _hist1727(type_id, region=None, allow_fetch=True):
+    """1 = Spanne 100-110 echt gehandelt, 2 = gehandelt nur 100-104 (die 110
+    ist EINE Order im Buch), 3 = wie 1, aber seit 12 Tagen kein Verkauf,
+    4/5 = Swing-Dip, 5 davon eingeschlafen."""
+    import datetime as _dt
+    h = _dt.datetime.now(_dt.timezone.utc).date()
+    still = 12 if type_id in (3, 5) else 0
+    rows = []
+    for i in range(80, 0, -1):
+        if type_id in (4, 5):
+            a = 60.0 if i < 20 else 100.0
+            lo, hi = a - 1, a + 1
+        else:
+            lo, hi = 100.0, 104.0 if type_id == 2 else 110.0
+            a = (lo + hi) / 2
+        if i > still:
+            rows.append({"date": (h - _dt.timedelta(i)).isoformat(),
+                         "average": a, "highest": hi, "lowest": lo,
+                         "volume": 5000, "order_count": 50})
+    return rows
+
+
+def _snap1727(tid, s, b):
+    return {"type_id": tid, "sell_min": s, "buy_max": b, "sell_qty": 5000,
+            "buy_qty": 5000, "sell_orders": 3, "buy_orders": 3,
+            "sell_best_qty": 500, "buy_best_qty": 500}
+
+
+_sc1348.history_cached = _hist1727
+try:
+    _dg1727, _dh1727 = {}, {}
+    _geb1727 = {"sales_tax_pct": 4.0, "broker_fee_pct": 1.0}
+    _fl1727 = [d["type_id"] for d in _sc1348.find_deals(
+        [_snap1727(i, 110.0, 100.0) for i in (1, 2, 3)], _geb1727, 20, "flip",
+        {"max_items": 400}, diag=_dg1727)]
+    _sw1727 = [d["type_id"] for d in _sc1348.find_deals(
+        [_snap1727(i, 60.0, 50.0) for i in (4, 5)], _geb1727, 90, "under",
+        dict(_f1350), diag=_dh1727)]
+finally:
+    _sc1348.history_cached = _echt1350
+eq("aa1727 Daytrade: ohne Gewinn bei der ueblichen Tagesspanne kein "
+   "Treffer, gezaehlt", (_fl1727, _dg1727.get("no_real_profit")), ([1], 1))
+eq("aa1727 eingeschlafen (seit ueber 7 Tagen kein Verkauf) faellt in "
+   "Daytrade und Swing weg, gezaehlt",
+   (3 in _fl1727, _sw1727, _dg1727.get("asleep"), _dh1727.get("asleep")),
+   (False, [4], 1, 1))
 _mw1350 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
 check("aa1350 Verdrahtung: der Swing-Tab hat das Feld, schickt es an den "
       "Scanner, die Presets setzen es, der Trichter nennt den Grund; das "
@@ -32408,12 +33407,14 @@ check("aa1334 verdrahtet: das Order update nimmt den Gebuehren-Schluessel "
       and 'if _bau1269.get(tid) and _art1335 != "mix":' in _fn_src("_load_order_mods")
       # datiert 10.12.2026 (emm1336): Bezugsdaten statt Reife/Gedaechtnis
       and "_alle1336, issued_alt=_bezug1336," in _fn_src("_order_abgleich_aktualisieren")
-      and "store.sell_orders_seit(" in _fn_src("_order_abgleich_aktualisieren")
+      # datiert 29.12.2026 (emm1830): die Lesung laeuft im Helfer-Faden
+      and "store.sell_orders_seit, _seit1336" in _fn_src(
+          "_order_abgleich_aktualisieren")
       and _fn_src("_render_portfolio").count("_exakt1334") >= 6
       # datiert 10.12.2026 (emm1336): der halbe "frisch"-Weg ist
       # zurueckgenommen (Preis und Marke liefen auseinander).
-      and "self._pf_markt_neu = _markt1291" in _fn_src("_recompute")
-      and "_tx_c, _hangar1334[cid], cid," in _fn_src("_recompute"))
+      and "self._pf_markt_neu = _markt1291" in _fn_src("_recompute_teile")
+      and "_tx_c, _hangar1334[cid], cid," in _fn_src("_recompute_teile"))
 # ---- aa1330: GEKAUFT UND GEBAUT IN EINER ZEILE (emm1330) ----
 # Sein Fall (Stork bei Lezaar): 18 Stueck in der Sell-Order, der Handels-
 # Partner hat einmal 6 zu 51 gekauft, gebaut wurde zu 30. Die 6 gekauften
@@ -32465,9 +33466,11 @@ eq("aa1330 Fracht: in derselben Zeile tragen nur die 6 gekauften Stueck "
 check("aa1330 verdrahtet: das Portfolio reicht `mix` durch, markiert die "
       "gemischte Zeile nicht als hochgerechnet und zeigt, woraus der "
       "Preis besteht",
-      "mix=_mix1330," in _fn_src("_recompute")
-      and "if _t1326 in _mix1330:" in _fn_src("_recompute")
-      and "h.type_id in _mixq1330" in _fn_src("_render_portfolio"))
+      # datiert 26.12.2026 (emm1665): hochgerechnet wird nichts mehr - die
+      # gemischte Zeile ist von der 90-%-Regel ausgenommen (`mix=`).
+      "mix=_mix1330," in _fn_src("_recompute_teile")
+      and "mix=self._pf_bau_mix.get(_k1665)," in _fn_src("_recompute_teile")
+      and "mix=_mixq1330.get(h.type_id)" in _fn_src("_render_portfolio"))
 # ---- aa1327: ZIEL-PREIS UND ORDER-UPDATE-FRACHT WIE DIE ORDER ----
 check("aa1327 verdrahtet: die Spalte 'Target sell price' rechnet bei einer "
       "Zeile mit eigener Order mit denselben Zahlen wie deren Marge; das "
@@ -32541,10 +33544,11 @@ check("aa1324 verdrahtet: `_fees_for_hub` fragt die EINE Stelle; die "
       "abgeleiteten Wert als Platzhalter",
       "config.struktur_broker_prozent(s, hub_key[1])[0] / 100.0"
       in _fn_src("_fees_for_hub")
-      and "self._struct_fees_auto_aktualisieren()" in _fn_src("_recompute")
-      and "market.broker_fee_je_struktur(" in _fn_src("_struct_fees_auto_aktualisieren")
-      and "store.orders_seit(_seit), store.broker_buchungen_seit(_seit)"
-      in _fn_src("_struct_fees_auto_aktualisieren")
+      # 29.12.2026 (emm1830): in Teilen (`_struct_fees_auto_teile`)
+      and "self._struct_fees_auto_teile()" in _fn_src("_recompute_teile")
+      and "market.broker_fee_je_struktur," in _fn_src("_struct_fees_auto_teile")
+      and "self._gebuehr_buchungen_teile(_seit, roh=True)"     # emm1827
+      in _fn_src("_struct_fees_auto_teile")
       and 'self.settings.get("struct_fees_auto")'
       in open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read())
 # ---- aa1323: FUNDE DER DURCHSICHT ZU emm1320-1322 ----
@@ -32643,12 +33647,12 @@ check("aa1323 verdrahtet (datiert 09.12.2026, emm1325: statt des Ueberlaufs "
       "ihre Fracht kommen aus `realized_trades(..., lots_rest=)`; Hangar- "
       "und Markt-Zeile bekommen dieselbe Gesamtmenge; neue Transaktionen "
       "und neue Order-Mengen werfen die Fracht-Karten weg",
-      "self._gewinn_transaktionen()," in _fn_src("_recompute")
-      and "lots_rest=_rest1325)" in _fn_src("_recompute")
-      and _fn_src("_recompute").count("gesamt=_gesamt1323(") == 2
-      and _fn_src("_recompute").count("fremd=_fremd1325(") == 2
+      "self._gewinn_transaktionen()," in _fn_src("_recompute_teile")
+      and "lots_rest=_rest1325)" in _fn_src("_recompute_teile")
+      and _fn_src("_recompute_teile").count("gesamt=_gesamt1323(") == 2
+      and _fn_src("_recompute_teile").count("fremd=_fremd1325(") == 2
       and "gesamt=gesamt, fremd=fremd, bau=self._pf_bau_kosten)"
-      in _fn_src("_recompute")
+      in _fn_src("_recompute_teile")
       and "market.fracht_fremd(" in _fn_src("_fracht_karte")
       and 'bau=getattr(self, "_pf_bau_kosten", None),' in _fn_src("_fracht_karte")
       and "self._fracht_cache = None" in _fn_src("_sell_menge_uebernehmen")
@@ -32783,14 +33787,17 @@ check("aa1293 verdrahtet: der fremde Einkaufspreis gilt nur in der Ansicht "
       "erst in der Portfolio-Anzeige dazu (VOR den Kennzahlen) - `_holdings` "
       "bleibt roh, Order update liest ihn weiter; nur Zeilen OHNE "
       "Einkaufspreis bekommen Baukosten",
-      "if cid is not None and use_assets:" in _fn_src("_recompute")
-      and "market.mit_fremdem_einkauf(" in _fn_src("_recompute")
-      and "bau=self._pf_bau_kosten)" in _fn_src("_recompute")
-      and "holding_mit_einkauf" not in _fn_src("_recompute")
+      "if cid is not None and use_assets:" in _fn_src("_recompute_teile")
+      and "market.mit_fremdem_einkauf(" in _fn_src("_recompute_teile")
+      and "bau=self._pf_bau_kosten)" in _fn_src("_recompute_teile")
+      and "holding_mit_einkauf" not in _fn_src("_recompute_teile")
       and 0 <= _fn_src("_render_portfolio").find(
-          "rows, _bauq1293 = self._pf_mit_baukosten(rows)")
+          # datiert 26.12.2026 (emm1674): samt Jahresschnitt, der in
+          # "Invested" NICHT zaehlt (kein bezahltes Geld).
+          "rows, _bauq1293 = self._pf_mit_baukosten(rows, jahr=True)")
       < _fn_src("_render_portfolio").find(
-          "invested = sum(h.avg_buy * h.quantity for h in rows)")
+          "invested = sum(h.avg_buy * h.quantity for h in rows "
+          "if not h.jahr_preis)")
       and "if not (h.avg_buy or 0) > 0:" in _fn_src("_pf_mit_baukosten")
       and "market.holding_mit_einkauf(h, _k, _ziel)"
       in _fn_src("_pf_mit_baukosten"))
@@ -32897,17 +33904,24 @@ check("aa1291 verdrahtet: die Kennzahlen (Invested, Item value, Total "
       "Markt in die Tabelle kommen (Sell-Orders stehen in 'Total assets' "
       "schon als eigener Posten - sonst doppelt); ohne Inventar-Import "
       "entstehen keine Marktzeilen; beide Abrufwege merken die Stueck",
-      0 <= _rp1291.find("invested = sum(h.avg_buy * h.quantity for h in rows)")
-      < _rp1291.find("wealth = balance + value + sell_open + buy_escrow")
+      # datiert 26.12.2026 (emm1674): ohne geschaetzte Preise
+      0 <= _rp1291.find("invested = sum(h.avg_buy * h.quantity for h in rows "
+                        "if not h.jahr_preis)")
       < _rp1291.find("bestand_mit_markt(")
+      # datiert 28.12.2026 (emm1822): GESCHRIEBEN werden die Kennzahlen mit
+      # der Tabelle zusammen; `rows` bleibt bis dahin der Hangar allein.
+      and "wealth = balance + value + sell_open + buy_escrow" in _rp1291
+      and "rows = " not in _rp1291[_rp1291.find("invested = sum("):]
+      and 0 < _rp1291.find("bestand_mit_markt(")
       # datiert 12.12.2026 (emm1373): die Tabelle laeuft ueber die
       # Anzeige-Zeilen je Ort und Art (`portfolio_zeilen`).
       < _rp1291.find("for i, _zl1373 in enumerate(_anz1373):")
       # datiert 06.12.2026 (emm1293): die Marktzeilen gehen vorher durch
       # `_pf_mit_baukosten` (gebaute Items bekommen ihre Baukosten).
-      and "self._pf_mit_baukosten(self._filtered_markt())" in _rp1291
+      and "self._pf_mit_baukosten(\n            self._filtered_markt(), "
+          "jahr=True)" in _rp1291
       and "bestand_mit_markt(rows, _markt1293)" in _rp1291
-      and "if not use_assets:" in _fn_src("_recompute")
+      and "if not use_assets:" in _fn_src("_recompute_teile")
       and "sell_order_merken(_sm1291, o)" in _fn_src("_fetch_open_orders")
       and "sell_order_merken(_sm1291, o)" in _fn_src("refresh_all")
       and "self._sell_menge_je_char = {}" in _fn_src("_orders_uebernehmen"))
@@ -33067,8 +34081,8 @@ check("aa1288 verdrahtet: das Portfolio-Menue bietet es an, der Aufbau der "
       # datiert 06.12.2026 (emm1289): alle markierten Zeilen auf einmal
       and "self._pf_eigen_setzen_viele(_paare1289 or [(tid, nm)])"
       in _fn_src("_pf_menu")
-      and "h = market.ohne_items(h, _eig1288)" in _fn_src("_recompute")
-      and "self._eigen_items_pflegen(use_assets)" in _fn_src("_recompute")
+      and "h = market.ohne_items(h, _eig1288)" in _fn_src("_recompute_teile")
+      and "self._eigen_items_pflegen(use_assets)" in _fn_src("_recompute_teile")
       and "if not use_assets or not self._eigen_items():"
       in _fn_src("_eigen_items_pflegen")
       and "self.s_eigen_btn" in _fn_src("_build_settings_tab")
@@ -33132,10 +34146,11 @@ check("aa1287 verdrahtet: der Runplaner rechnet die Luecken aus denselben "
 # Nutzer 06.12.2026: "da es in Profits kein suchfenster gibt, kann ich sie
 # nicht finden".
 check("aa1286 Profits hat ein Suchfeld in der Bauweise der anderen Listen "
-      "(Lupe, 160 breit, Loeschen-Knopf), es filtert die Namens-Spalte der "
+      "(Lupe, Loeschen-Knopf; Breite seit emm1679 aus `seite_aufbauen`), es filtert die Namens-Spalte der "
       "Profits-Tabelle - und das Neuzeichnen wendet die Suche wieder an",
       "_such_feld(self.pr_search)" in _fn_src("_build_profit_tab")
-      and "self.pr_search.setFixedWidth(160)" in _fn_src("_build_profit_tab")
+      # datiert 29.12.2026 (emm1860): dahinter steht jetzt die Hoechstbreite
+      and "_lr1477, self.pr_search," in _fn_src("_build_profit_tab")
       and "self.pr_search.setClearButtonEnabled(True)"
       in _fn_src("_build_profit_tab")
       and "self.pr_table, _tx1286, 0))" in _fn_src("_build_profit_tab")
@@ -33173,9 +34188,9 @@ eq("aa1285 Profits: ein Verkauf zwischen dem ersten und dem neuen Done "
 check("aa1285 verdrahtet: die EINE Stelle setzt den frueheren Zeitpunkt, "
       "BEVOR sie merkt",
       "_akt = bau_runde_zeitpunkt(_akt, self._bau_durchgang_gemerkt())"
-      in _fn_src("_bau_eintraege_fuer_handel")
-      and _fn_src("_bau_eintraege_fuer_handel").find("bau_runde_zeitpunkt(_akt")
-      < _fn_src("_bau_eintraege_fuer_handel").find(
+      in _fn_src("_bau_eintraege_handel_rechnen")
+      and _fn_src("_bau_eintraege_handel_rechnen").find("bau_runde_zeitpunkt(_akt")
+      < _fn_src("_bau_eintraege_handel_rechnen").find(
           "self._bau_durchgaenge_merken(_akt)"))
 # ---- aa1284: ZWEITER BAU VON SELBST ERKANNT (ESI) ----
 # Nutzer 06.12.2026 zu "nach einem zweiten Bau wieder Done druecken": "mach
@@ -33216,6 +34231,38 @@ check("aa1284 verdrahtet: der Fortschritts-Lauf zaehlt ueber die EINE "
       and '_p1284["done_ts"] = _zts1284' in _fn_src("_zweiter_bau_uebernehmen")
       and "self._bau_durchgang_sofort(_p1284)" in _fn_src(
           "_zweiter_bau_uebernehmen"))
+# ---- aa1772: WIE VIELE ENDPRODUKTE SIND WIRKLICH GEBAUT? ----
+# Nutzer 28.12.2026: "will der Bauplan bsp 50 Retributions bauen ich habe aber
+# nur 45 gebaut und druecke auf done, dann werden 45 Retributions in die sell
+# list gelegt".
+_l1772 = _H1282.gebaut_je_ende(
+    [{"job_id": 1, "product_type_id": 7, "runs": 40, "end_date": "1970-01-01T01:40:00Z"},
+     {"job_id": 2, "product_type_id": 7, "runs": 5, "end_date": "1970-01-01T01:56:40Z"},
+     {"job_id": 3, "product_type_id": 7, "runs": 9, "end_date": "1970-01-01T02:46:40Z"}],
+    {7, 8}, 0.0, mit_id=True)[1]
+eq("aa1772 50 geplant: 45 bis 'Done' (9000 s) gebaut -> 45, der spaetere Job "
+   "zaehlt nicht; vom zweiten Ende keines -> 0; hoechstens die Plan-Menge; "
+   "nach dem vorigen 'Done' (6000 s) nur noch 5",
+   (_H1282.gebaut_bis_done(_l1772, {7: 50, 8: 3}, 9000.0),
+    _H1282.gebaut_bis_done(_l1772, {7: 42}, 9000.0),
+    _H1282.gebaut_bis_done(_l1772, {7: 50}, 9000.0, 6000.0)),
+   ({7: 45, 8: 0}, {7: 42}, {7: 5}))
+_t1772 = {}
+eq("aa1772 zwei erledigte Plaene bauen dasselbe: jedes Stueck zaehlt einmal",
+   [_H1282.gebaut_bis_done(_l1772, {7: _q}, 9000.0, 0.0, _t1772)
+    for _q in (30, 30)], [{7: 30}, {7: 15}])
+eq("aa1772 die gezaehlte Menge gilt nur fuer dieses 'Done'; ohne Zaehlung "
+   "bleibt die Plan-Menge, ohne einen einzigen Job auch",
+   ([_H1282.plan_gebaut(_p) for _p in (
+       {"done_manual": True, "done_ts": 5.0, "built_items": {"ts": 5.0, "je": {"7": 45}}},
+       {"done_manual": True, "done_ts": 6.0, "built_items": {"ts": 5.0, "je": {"7": 45}}},
+       {"done_manual": False, "done_ts": 5.0, "built_items": {"ts": 5.0, "je": {"7": 45}}},
+       {"done_manual": True, "done_ts": 5.0, "built_items": {"ts": 5.0, "je": None}}, {})],
+    _H1282.auf_gebaut_kappen([(7, 50, 9.0), (8, 3, 1.0)], {7: 45, 8: 0}),
+    _H1282.auf_gebaut_kappen([(7, 50, 9.0)], None),
+    _H1282.auf_gebaut_kappen([(7, 50, 9.0)], {7: 0})),
+   ([{7: 45}, None, None, None, None], [(7, 45, 9.0)], [(7, 50, 9.0)],
+    [(7, 50, 9.0)]))
 # ---- aa1283: BEFUNDE DER UNABHAENGIGEN DURCHSICHT (emm1283) ----
 # Der gemerkte Durchgang traegt den Zeitpunkt des ERSTEN Klicks (900), sein
 # Einfrieren liegt danach (1000): erst geklickt, dann eingefroren.
@@ -33334,22 +34381,115 @@ check("aa1280 verdrahtet: die EINE Bild-Stelle (_item_pixmap) fragt die "
       and "fracht_kiste_zeigen(pct, _als_isk)" in _fn_src("_fracht_kiste")
       and "_gesch1280 = self._bau_geschaetzte_items()"
       in _fn_src("_render_profit"))
-# ---- aa1279: EINEN CHARAKTER VOM HANDEL AUSSCHLIESSEN ----
-# Nutzer 05.12.2026: "Leziris LEzflow ist ein PVP charakter, er tradet
-# nicht"; eine Rollen-Zuweisung je Charakter lehnte er ab ("es gibt Leute die
-# machen mit einem charakter alles ... das lassen wir weg"), dann: "ein
-# button 'avoid from trading' oder so doch das waere cool dann geht das
-# Gesammt Profit nicht so fest nach unten gezogen".
+# ---- aa1279: EINE STELLE FUER DIE GEWINN-TRANSAKTIONEN ----
+# Bis 27.12.2026 stand hier auch der Knopf "Exclude from trading"; er ist
+# auf Wunsch weg (emm1747).
 _mw1279 = open(os.path.join("eve_trader", "ui", "main_window.py"),
                encoding="utf-8").read()
 check("aa1279 verdrahtet: Profits, die Funfact-Kachel und die Verkauft-Frage "
-      "des Order update nehmen DIESELBEN Transaktionen (ohne die "
-      "ausgeschlossenen Charaktere); der Knopf schaltet um und speichert",
+      "des Order update nehmen DIESELBEN Transaktionen",
       "txs = self._gewinn_transaktionen()" in _mw1279
       and "_txs_ff = self._gewinn_transaktionen()" in _mw1279
       and "self._gewinn_transaktionen(),        # emm1279" in _mw1279
-      and 'self.settings["gewinn_chars_aus"] = sorted(_aus)' in _mw1279
-      and "lambda *_a: self._gewinn_char_umschalten())" in _mw1279)
+      and "gewinn_chars_aus" not in _mw1279)
+# ---- aa1748: IN PROFITS ZAEHLEN NUR DIE HANDELS-CHARAKTERE ----
+# Nutzer 27.12.2026: "wenn in profits immer alle charaktere zaehlen haben wir
+# oft ISK verlust weil wir viele Dinge als eigenbedarf mit nicht trading chars
+# einkaufen" / "also in profits auch nur trading charaktere zaehlen".
+# 1 = Haendler (kauft in Jita), 2 = Haendler "nur Seller", 3 = baut nur.
+try:
+    from eve_trader import market as _m1748
+    _J1748, _ST1748 = 60003760, 1040000000001
+    _nr1748 = [0]
+
+    def _t1748(wer, tag, menge, preis, kauf, ort=_J1748, tid=1):
+        _nr1748[0] += 1
+        return {"transaction_id": _nr1748[0], "character_id": wer,
+                "type_id": tid, "quantity": menge, "unit_price": preis,
+                "is_buy": kauf, "location_id": ort,
+                "date": f"2026-12-{tag:02d}T10:00:00Z"}
+
+    def _e1748(txs, nur=None, **k):
+        _o = []
+        _ev = _m1748.realized_trades(
+            txs, hub_fuer_alle={_J1748}, klar=True, haendler={1, 2},
+            rollen={2: "seller"}, nur_char={1, 2} if nur is None else nur,
+            ohne_kauf=_o, **k)
+        return ([(_x["verkaeufer"], _x["qty"], _x["buy"], _x.get("bau_qty"))
+                 for _x in _ev], sum(_x["qty"] for _x in _o))
+    _teuer1748 = _t1748(3, 1, 1, 9000.0, 1)         # Eigenbedarf, zuerst
+    _ware1748 = _t1748(1, 2, 10, 1000.0, 1)
+    _vk1748 = _t1748(2, 5, 10, 1500.0, 0, _ST1748)
+    eq("aa1748 Eigenbedarf eines Nicht-Haendlers drueckt den Gewinn nicht: "
+       "der Verkauf nimmt die Ware des Haendlers (1000), auch wenn der "
+       "teure Einzelkauf aelter ist; reicht sie nicht, bleibt der Rest "
+       "'nicht gezaehlt'; hat KEIN Haendler das Item je gekauft, ist der "
+       "einzige Kaeufer klar und zaehlt",
+       (_e1748([_teuer1748, _ware1748, _vk1748]),
+        _e1748([_teuer1748, _ware1748, dict(_vk1748, quantity=11)]),
+        _e1748([_teuer1748, dict(_vk1748, quantity=1)])),
+       (([(2, 10, 1000.0, None)], 0), ([(2, 10, 1000.0, None)], 1),
+        ([(2, 1, 9000.0, None)], 0)))
+    _v3a1748 = _t1748(3, 6, 1, 100.0, 0)
+    eq("aa1748 der Verkauf eines Nicht-Haendlers steht nicht in Profits - "
+       "gewaehlt zeigt die Seite ihn trotzdem; verbraucht wird sein eigener "
+       "Kauf, nicht die Ware des Haendlers",
+       (_e1748([_teuer1748, _ware1748, _v3a1748]),
+        _e1748([_teuer1748, _ware1748, _v3a1748], nur=3),
+        _e1748([_teuer1748, _ware1748, _v3a1748,
+                dict(_vk1748, date="2026-12-07T10:00:00Z")])),
+       (([], 0), ([(3, 1, 9000.0, None)], 0), ([(2, 10, 1000.0, None)], 0)))
+    _priv1748 = _t1748(2, 1, 1, 7000.0, 1, _ST1748)
+    eq("aa1748 nur Seller: sein eigener Kauf kommt zuletzt - erst die Ware "
+       "des Kaeufers, erst wenn die weg ist der eigene; ohne Rollen wie "
+       "bisher der eigene zuerst",
+       (_e1748([_priv1748, _ware1748, _vk1748]),
+        _e1748([_priv1748, _ware1748, dict(_vk1748, quantity=11)])[0][0][2],
+        [_x["buy"] for _x in _m1748.realized_trades(
+            [_priv1748, _ware1748, dict(_vk1748, quantity=1)],
+            hub_fuer_alle={_J1748}, klar=True)]),
+       (([(2, 10, 1000.0, None)], 0), 17000.0 / 11, [7000.0]))
+    # GEBAUT VON EINEM NICHT-HAENDLER, VERKAUFT VOM HAENDLER (Nutzer
+    # 27.12.2026: "weiss moma dann dennoch den einzelproduktionspreis?")
+    _bau1748 = {1: [[0.0, 10, 400.0, "plan"]]}
+    eq("aa1748 gebaut und weitergegeben: der Verkauf des Haendlers rechnet "
+       "mit den Baukosten je Stueck - auch wenn ein Bau-Charakter dasselbe "
+       "Item einmal teuer fuer sich gekauft hat und der Seller selbst eins",
+       (_e1748([_vk1748], bau=_bau1748),
+        _e1748([_teuer1748, _priv1748, _vk1748], bau=_bau1748)),
+       (([(2, 10, 400.0, 10)], 0), ([(2, 10, 400.0, 10)], 0)))
+    # (Durchsicht 27.12.2026) KAUF IN EINER STRUKTUR: er kommt vor dem
+    # privaten Kauf des "nur Seller", und ein privater Kaeufer macht ihn
+    # nicht mehrdeutig
+    _strk1748 = _t1748(1, 2, 10, 1000.0, 1, _ST1748)
+    eq("aa1748 Struktur-Kauf des Haendlers: gilt vor dem eigenen Kauf des "
+       "nur Seller und trotz eines privaten Kaeufers",
+       (_e1748([dict(_priv1748, quantity=10), _strk1748, _vk1748]),
+        _e1748([dict(_teuer1748, location_id=_ST1748), _strk1748, _vk1748])),
+       (([(2, 10, 1000.0, None)], 0),) * 2)
+    _lr1748 = {7: [{"key": 1, "menge": 1}, {"key": 3, "menge": 2},
+                   {"key": "paar", "menge": 3}]}
+    eq("aa1748 Portfolio: der Hub-Kauf eines Nicht-Haendlers ist nicht die "
+       "Ware der Verkaeufer; ohne Liste zaehlen alle",
+       ([_l["menge"] for _l in _m1748.nur_haendler_lose(_lr1748, {1})[7]],
+        _m1748.nur_haendler_lose(_lr1748, set()) is _lr1748),
+       ([1, 3], True))
+    _alle1748 = [_teuer1748, _priv1748, _ware1748, _v3a1748, _vk1748]
+    eq("aa1748 keine Handels-Charaktere eingestellt = Zahl fuer Zahl das alte",
+       _m1748.realized_trades(_alle1748, hub_fuer_alle={_J1748}, klar=True,
+                              haendler=set(), rollen={}, nur_char=None),
+       _m1748.realized_trades(_alle1748, hub_fuer_alle={_J1748}, klar=True))
+    # alle Stellen nehmen dieselbe Liste
+    _q1748 = open(os.path.join("eve_trader", "ui", "main_window.py"),
+                  encoding="utf-8").read()
+    # 28.12.2026 (emm1766): 4 -> 5, die Sell list zaehlt seither ebenso
+    eq("aa1748 Profits, Funfact, Order update, Portfolio (unverkaufte "
+       "Plaene) und Sell list fragen dieselbe Stelle",
+       (_q1748.count("**self._gewinn_haendler()"),
+        _q1748.count("market.nur_haendler_lose(")), (5, 1))
+except Exception as _e1748x:
+    _fail.append(f"aa1748 Handels-Charaktere in Profits: "
+                 f"{type(_e1748x).__name__}: {_e1748x}")
 # ---- aa1277: DIE SELL LIST ZEIGT NUR, WAS AM GEWAEHLTEN HUB LIEGT ----
 # Nutzer 05.12.2026 (Sell list mit Blueprints und Baumaterial, das in KQK
 # bei Peanut Motor liegt, Einkauf von Lezaar): "es geht darum dass das keine
@@ -33558,8 +34698,6 @@ check("aa1274 verdrahtet: Profits (alle UND einzeln), die Funfact-Kachel und "
       "hub_fuer_alle=_hubs1276," in _mw1274
       and '_nur1270 = None if cid in (None, "all") else cid' in _mw1274
       and "hub_fuer_alle=self._gewinn_hubs(),\n                fracht_satz=_fs" in _mw1274
-      # datiert 05.12.2026 (emm1279): die Transaktionen kommen ohne die
-      # vom Handel ausgeschlossenen Charaktere.
       and "self._gewinn_transaktionen(),        # emm1279\n                    "
       "hub_fuer_alle=self._gewinn_hubs()," in _mw1274
       and "_gewinn_paar" not in _mw1274
@@ -33945,11 +35083,15 @@ _mw1270 = open(os.path.join("eve_trader", "ui", "main_window.py"),
 check("aa1270 verdrahtet: Profits rechnet die Einzelansicht ueber alle "
       "Transaktionen (`nur_char`), das Portfolio gibt Baukosten und Paar an "
       "den Eigenbedarf, die Plan-Karte hat den Rechtsklick zum Vergessen",
-      "nur_char=_nur1270)" in _mw1270
+      # datiert 27.12.2026 (emm1748): ohne Auswahl zaehlen die Haendler
+      "nur_char=self._gewinn_wer(_nur1270))" in _mw1270
       # datiert 05.12.2026 (emm1276): die Einzelansicht rechnet IMMER
       # ueber alle Transaktionen, nicht mehr nur mit Baukosten.
       and "_nur1270 = None if cid in (None, \"all\") else cid" in _mw1270
-      and "bau=_bl1270, paar=_paar_h)))" in _mw1270
+      # datiert 24.12.2026 (emm1611): der Hangar steht jetzt in einer
+      # eigenen Zeile, eine Klammer weniger
+      # datiert 27.12.2026 (emm1720): dieselben Zeilen fuer alle Charaktere
+      and "bau=_bl1270, paar=_paar_h, zeilen=_eig_zeilen))" in _mw1270
       and "self._plan_baukosten_menue(pid, _b, _pos))" in _mw1270
       and "store.bau_kostenbasis_loeschen(plan_id=_id)" in _mw1270)
 # ---- aa1269: STUFE 2 - GEBAUTE STUECK RECHNEN MIT DEN BAUKOSTEN ----
@@ -34153,7 +35295,8 @@ check("aa1267 Regional Trading rechnet mit den Einstellungen des "
       "_s_arb1267, _vk1267 = self._rg_verkaeufer_settings(tgt)" in _mw1266
       and "deals = hubs.arbitrage(so, to, _s_arb1267, raw_filters, mode," in _mw1266
       and '_tax = _s_arb1267["sales_tax_pct"] / 100.0' in _mw1266
-      and "               _vk1267)" in _mw1266)
+      # (datiert 26.12.2026, emm1675) dahinter stehen jetzt auch die Saetze
+      and "               _vk1267,\n" in _mw1266)
 # ---- aa1265: EIN ANDERER CHARAKTER HAT DEN JOB GEFAHREN ----
 # Nutzer 05.12.2026: "faehrt ein anderer charakter den job ist egal,
 # hauptsache job ist erledigt, kann ausgegraut werden". Zweiter Durchgang:
@@ -34183,7 +35326,9 @@ check("aa1265 der zweite Durchgang laeuft je Aktivitaet NACH den Zeilen und "
       and 0 < _bt1265.find("        _sc_fremde1265(8)")
       < _bt1265.find("            _esi5 = bool(_p5)")
       < _bt1265.find("_i_st = _abschluss(_i, _i_zust, _i_zeilen)")
-      and "fremde=True)" in _bt1265)
+      # DATIERT 28.12.2026 (emm1781): dahinter steht jetzt noch, ab wie
+      # vielen Runs je Kopie ein Kopierjob zaehlt.
+      and "fremde=True," in _bt1265)
 # ---- aa1262: GEBUEHREN JE CHARAKTER - EIGENE STANDINGS, EIN EINTRAG ----
 # Nutzer 05.12.2026 (Bild seiner Einstellungen): "warum steht da bei mir
 # eigentlich lvl 4 und lvl 3? ... Lezaar der hat alle skills auf 5".
@@ -34330,13 +35475,13 @@ check("aa1256 der Knopf haengt im Einkaufsfenster in einer eigenen Zeile",
       "_b_wagen1256.clicked.connect(lambda: _zur_liste1400())" in _mw1256
       and "_zeile1256.addWidget(_b_wagen1256)" in _mw1256
       and "v.addLayout(_zeile1256)" in _mw1256)
-_f1256 = _mw1256.find("    def _sell_liste_fragen(")
-_fe1256 = _mw1256.find("\n    def ", _f1256 + 10)
-check("aa1256 das Sell-list-Popup spricht von den Baukosten je Stueck, "
-      "nicht mehr vom Material",
-      _f1256 >= 0 and '"Note: this plan is not frozen. The build cost per '
-      'unit is "' in _mw1256[_f1256:_fe1256]
-      and "not what you paid" not in _mw1256)
+# datiert 28.12.2026 (emm1772, Nutzer: "Dass mus dann nicht mehr sein, nur
+# Bauplan hineinsaugen"): das Popup gibt es nicht mehr; der Hinweis auf die
+# Baukosten steht im Tooltip des Knopfs
+check("aa1256 kein Popup und kein Seitenwechsel nach 'Sell list'",
+      "_sell_liste_fragen(" not in _mw1256
+      and '_go_tab("sell")' not in _fn_src("_plan_in_sell_liste")
+      and '"today\'s estimate."' in _fn_src("_plan_sell_stand"))
 # ---- aa1254: BEFUNDE DER UNABHAENGIGEN DURCHSICHT (nur neuer Code) ----
 # Nutzer 04.12.2026: "versuche noch einmal moegliche fehlerquellen zu finden
 # teste den ganzen Bauplan durch". Zwei unabhaengige Durchsichten + ein
@@ -34410,7 +35555,10 @@ _bf1254 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
 check("aa1254 Run planner: eine Zeile mit Nachlauf ('+n to run') ist nicht "
       "gedeckt - Knoepfe bleiben bedienbar, der Charakter wird nicht "
       "automatisch abgehakt",
-      "_nachlauf_offen1254 = bool(_add747 > 0 and _schon_erledigt)" in _bt1254
+      # datiert 25.12.2026 (emm1650): "gedeckt" ist Haken ODER ESI-Beleg -
+      # vorher blieb eine nur von ESI belegte Zeile still.
+      "_nachlauf_offen1254 = bool(_add747 > 0 and _durch1650)" in _bt1254
+      and "_durch1650 = _schon_erledigt or _zustand is not None" in _bt1254
       and "and not _nachlauf_offen1254)" in _bt1254
       and "if not _c_nachlauf1254:" in _bt1254)
 check("aa1254 Klick auf einen automatisch gesetzten Charakter-Haken "
@@ -35098,7 +36246,11 @@ class _W492:
     _bd_open_plan_id = 77
     settings = {"bau_saved_plans": [
         {"id": 77, "frozen": {"ts": _seit492}},
-        {"id": 78, "frozen": {"ts": 1, "plan_snapshot": {"build_runs": {"6000": 1}}}}]}
+        {"id": 78, "frozen": {"ts": 1, "plan_snapshot": {"build_runs": {"6000": 1}}}}],
+        # DATIERT 23.12.2026 (emm1558, Nutzer "Ja, alle fuenf"): strittig
+        # macht nur noch ein Plan, der in "My Buildplans" VOR diesem steht -
+        # Plan 78 steht hier oben.
+        "bau_plan_reihenfolge": [78, 77]}
     _bd_invention_needs = {500: {"attempts": 40, "datacores": [(1, 80), (2, 80)],
                                  "decryptor_id": 9},
                            600: {"attempts": 20, "datacores": [(1, 60)],
@@ -35110,6 +36262,11 @@ class _W492:
 _w492 = _W492()
 eq("aa492 Fenster: Karte + ESI, 600 erfindet auch Plan 78 (baut 6000) -> zaehlt nicht",
    _MWH492._inv_verbraucht_esi(_w492), {1: 20, 2: 20, 9: 10})
+# (emm1558) GEGENFALL: steht der eigene Plan OBEN, zaehlt er die Jobs.
+_w492.settings = dict(_w492.settings, bau_plan_reihenfolge=[77, 78])
+eq("aa1558 Fenster: derselbe Fall, der eigene Plan steht aber OBEN -> die "
+   "Jobs der Blaupause 600 zaehlen fuer ihn (20 Versuche x 3 dazu)",
+   _MWH492._inv_verbraucht_esi(_w492), {1: 20 + 60, 2: 20, 9: 10})
 _w492._bd_open_plan_id = None
 eq("aa492 ungespeicherter Plan: nichts", _MWH492._inv_verbraucht_esi(_w492), {})
 _tb492 = open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
@@ -35274,8 +36431,10 @@ check("aa457 Scope-Name, Standard AN (emm316), beim Verlinken nur mit Schalter",
 # sonst traegt ihn ein neuer Nutzer nicht in seine EVE-App ein und das
 # Verlinken scheitert (emm316).
 check("aa457 der Einrichtungs-Assistent listet den Standort-Scope",
-      "config.LOCATION_SCOPE])))" in open("eve_trader/ui/setup_wizard.py",
-                                          encoding="utf-8").read())
+      # (28.12.2026, emm1820) er nennt genau die Liste der Anmeldung; b1820
+      # haelt beide gegeneinander.
+      "_frage1820() if _frage1820" in open("eve_trader/ui/setup_wizard.py",
+                                           encoding="utf-8").read())
 
 # ---------------------------------------------------------------- (aa456)
 # JOB-FRAGE GRUPPIERT (emm312, Nutzer 01.10.2026 "enorm viele Fragen"):
@@ -35301,7 +36460,6 @@ eq("aa456 nichts zu fragen -> keine Zeilen", _jfg456(None, []), [])
 # einsehen"). Abgerufen wird weiter EINMAL je Corp (abrufplan), die Zeile
 # steht aber unter allen Directors (_via_cids).
 from eve_trader import corp as _corp452
-from eve_trader.ui.mw_helpers import bp_besitzer_passt as _bp452
 _ch452 = [{"character_id": 1}, {"character_id": 2}, {"character_id": 3},
           {"character_id": 4}]
 _cv452 = {1: 900, 2: 900, 3: 900, 4: 800}
@@ -35317,13 +36475,9 @@ eq("aa452 ohne Rolle / ohne Corp / Rollen unbekannt: niemand",
    _corp452.alle_mit_rolle([{"character_id": 5}, {"character_id": 6}],
                            {5: None, 6: 700}, {5: {"Director"}, 6: None},
                            _corp452.ROLLE_ASSETS), {})
-check("aa452 Filter: Corp-Zeile unter JEDEM Director der Liste, nicht bei anderen",
-      _bp452(900, 3, [1, 3]) and _bp452(900, 1, [1, 3])
-      and not _bp452(900, 2, [1, 3]) and _bp452(900, "all", [1, 3])
-      and _bp452(2, 2, [1, 3]) and _bp452(900, 1, (1,)))
 _fb452 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
 check("aa452 Verdrahtung: _corp_rollen merkt alle Directors, jede Corp-"
-      "Blaupause traegt sie, My Blueprints gibt sie an den Filter",
+      "Blaupause traegt sie",
       'out["directors"] = _corp.alle_mit_rolle(' in _fb452
       and '_b["_via_cids"] = list(out["directors"].get(corp_id) or [cid])' in _fb452
       and 'it.setData(Qt.UserRole + 15, b.get("_via_cids"))' in _fn_src("_reload_my_blueprints"))
@@ -35360,6 +36514,8 @@ def _rollen451(client_id, cid):
 class _F451:
     _corp_rollen = MW._corp_rollen
     _corp_rollen_holen = MW._corp_rollen_holen
+    # (24.12.2026, emm1617) ein Fehlschlag geht ueber diese Stelle
+    _corp_unbekannt_merken = staticmethod(MW._corp_unbekannt_merken)
 
     def _log_exception(self, *a):
         pass
@@ -35626,16 +36782,11 @@ check("aa431 die Endprodukte-Karte merkt vor dem Neurechnen",
 # Corp-Hangar). Reine Helfer: Filter (Corp ODER Charakter, Nutzer: "man
 # waehlt Corp oder Charakter"), Ort-Text (Corp + Hangar statt "#<Buero>"), Statuszusatz (nennt
 # Corp und beim Namen, warum eine fehlt).
-from eve_trader.ui.mw_helpers import (bp_besitzer_passt as _bp430,
-                                      corp_bp_ort as _ort430,
+from eve_trader.ui.mw_helpers import (corp_bp_ort as _ort430,
                                       corp_bp_hinweis as _hw430)
-# SEIT emm301: keine Corp im Dropdown; die Corp-Zeile steht beim Director,
-# ueber den sie geladen wurde (via), und unter "All".
-check("aa430 Filter: alle sehen alles, sonst der Besitzer; Corp-Zeile beim Director",
-      _bp430(900, "all") and _bp430(11, None)
-      and _bp430(11, 11) and _bp430(900, 11, 11)
-      and not _bp430(900, 11) and not _bp430(900, 12, 11)
-      and not _bp430(12, 11, None))
+# datiert 26.12.2026 (emm1692, Nutzer: "Das cahrakter Dropdown kann in Filter
+# von mir aus raus, wir nehmen eh alle Blueprints von jedem charakter"): der
+# Filter nach Besitzer und seine Pruefungen (aa430, aa452) sind weg.
 check("aa430 Ort: Corp + Hangar, gemischt 'several', Charakter-Blaupause None",
       "Test Corp" in (_ort430({"_corp_name": "Test Corp", "division": 3}) or "")
       and "3" in (_ort430({"_corp_name": "Test Corp", "division": 3}) or "")
@@ -35662,13 +36813,9 @@ check("aa430 _corp_bau_daten und _corp_blaupausen teilen _corp_rollen",
 check("aa430 Bauplan-Cache haengt die Corp-Blaupausen an",
       "self._corp_blaupausen(client_id, chars," in
       _fn_src("_bd_fetch_all_owned_blueprints"))
-check("aa430 My Blueprints: Corp-Blaupausen mit Jobs markiert, Filter ueber Besitzer",
+check("aa430 My Blueprints: Corp-Blaupausen mit Jobs markiert",
       "self._corp_blaupausen(client_id, chars, mit_belegten=True)" in
-      _fn_src("_reload_my_blueprints")
-      and "bp_besitzer_passt(" in _fn_src("_apply_bp_filter"))
-check("aa430 der Filter bekommt die Directors (UserRole+15, aus _via_cids)",
-      "cell.data(Qt.UserRole + 15)" in _fn_src("_apply_bp_filter")
-      and '_b["_via_cids"] = ' in _fb430)
+      _fn_src("_reload_my_blueprints"))
 check("aa430 My Blueprints Rechtsklick heisst 'New build plan' (oeffnet frisch)",
       'a_plan = menu.addAction(" " + t("New build plan"))' in _src_txt
       and 't("Add to build plan")' not in _src_txt)
@@ -35749,11 +36896,12 @@ check("aa427 ... der Optimierer holt die Enden-Namen aus _bd_names_ref",
 # Rot ab, BEVOR committet wird; eigener Starter per Doppelklick. CRLF.
 # (11.12.2026, emm1369) Anker auf die .bat des Releases 1.1.8 nachgezogen.
 # (18.12.2026, emm1495) ... und auf die des Releases 1.1.9.
-_rel426b = open("release/veroeffentliche_1.1.9.bat", "rb").read()
+# (30.12.2026, emm1883) ... und auf die des Releases 1.2.0.
+_rel426b = open("release/veroeffentliche_1.2.0.bat", "rb").read()
 _rel426 = _rel426b.replace(b"\r\n", b"\n")      # Logik unabhaengig vom Zeilenende
 _p426 = _rel426.find(b"python pruefe.py < nul\n")
 _f426 = _rel426.find(b"if errorlevel 1 (\n  echo ROT: pruefe.py", _p426)
-check("aa426 veroeffentliche_1.1.9.bat prueft ZUERST und bricht bei Rot ab",
+check("aa426 veroeffentliche_1.2.0.bat prueft ZUERST und bricht bei Rot ab",
       0 < _p426 < _f426 < _rel426.find(b"git commit")
       and 0 < _rel426.find(b"  goto ende\n)\necho gruen", _f426))
 check("aa426 ... und hat Windows-Zeilenenden (CRLF)",
@@ -35883,7 +37031,10 @@ try:
             return self.c.__exit__(*a)
 
         def execute(self, q, *a):
-            if "SELECT * FROM market_snapshot" in q or "FROM type_names" in q:
+            # datiert 27.12.2026 (emm1718): `_zeilen` fragt vorher mit
+            # "LIMIT 0" nach den Spaltennamen - das liest keine Zeile
+            if ("SELECT * FROM market_snapshot" in q
+                    or "FROM type_names" in q) and "LIMIT 0" not in q:
                 _les1470.append(q[:30])
             return self.c.execute(q, *a)
 
@@ -35919,6 +37070,30 @@ try:
        "was die Gewinn-Uebersicht braucht)",
        (_d1470, sorted(_cf1470.bauplan_archiv_kurz()[0])),
        ([0, 1, 1, 3, 3], ["gewinn_fest", "id", "quellen"]))
+    # (emm1825) NACH EINEM NEUSTART wird nicht neu gezaehlt, solange die Datei
+    # dieselbe ist - und eine falsche Merk-Datei gilt nie
+    _jl1825 = _cf1470.json.load
+    _gr1825 = []
+    try:
+        _cf1470.json.load = lambda f, *a, **k: (
+            _gr1825.append(os.path.basename(f.name)), _jl1825(f, *a, **k))[1]
+        _cf1470._ARCHIV_ANZAHL["sig"] = None
+        _n1825 = [_cf1470.bauplan_archiv_anzahl()]
+        _st1825 = os.stat(_ar1470)
+        with open(_ar1470 + ".count", "w", encoding="utf-8") as _f1470:
+            _js1470.dump([_st1825.st_size + 1, _st1825.st_mtime_ns, 99], _f1470)
+        _cf1470._ARCHIV_ANZAHL["sig"] = None
+        _n1825.append(_cf1470.bauplan_archiv_anzahl())
+        with open(_ar1470 + ".count", "w", encoding="utf-8") as _f1470:
+            _f1470.write("kaputt")
+        _cf1470._ARCHIV_ANZAHL["sig"] = None
+        _n1825.append(_cf1470.bauplan_archiv_anzahl())
+    finally:
+        _cf1470.json.load = _jl1825
+    eq("aa1825 Archiv-Zahl ueber den Neustart gemerkt; passt die Merk-Datei "
+       "nicht, wird gezaehlt",
+       (_n1825, _gr1825.count("archiv.json"), _gr1825[0]),
+       ([3, 3, 3], 2, "archiv.json.count"))
     # SPIELDATEN
     _ip1470 = os.path.join(_w1470, "industry.db")
     _k1470 = _sq1470.connect(_ip1470)
@@ -35967,7 +37142,7 @@ try:
                   for _m1470 in I._SDE_MERKER.values()))
     I._sde_caches_verwerfen()                         # = "Load recipes"
     eq("aa1470 Volumen, ungepackte Schiffe und Gruppen: gemerkt gleich wie "
-       "gelesen, nicht verfaelschbar, nach 'Load recipes' sofort neu",
+       "gelesen, nicht verfaelschbar, nach 'Load SDE' sofort neu",
        (_v1470, _alles1470()[:2]),
        ([_soll1470] * 3, ({1: 2500.0, 2: 0.01, 3: 10.5}, set())))
     with I._conn() as _c1470:
@@ -36763,7 +37938,10 @@ try:
               int(_thm533.ZELL_POLSTER_V) >= _poz533)
     _bp533 = _fn_src("_fill_blueprint_tab")
     check("aa533 die Pillen-Zeile wird auf die sizeHint der Pille angehoben",
-          "_pill.sizeHint().height() + theme.ZELL_POLSTER_V" in _bp533
+          # (emm1821, 28.12.2026) die Hoehe reist mit der Pille mit: eine
+          # unveraenderte Pille bleibt stehen und wird nicht neu gemessen.
+          'setProperty("emm_hoehe", _pill.sizeHint().height())' in _bp533
+          and 'int(_pw.property("emm_hoehe")) + theme.ZELL_POLSTER_V' in _bp533
           and "tbl.setRowHeight(i, _noetig515)" in _bp533)
     check("aa533 ... nur angehoben, nie gesenkt (fremde Hoehen bleiben)",
           "if tbl.rowHeight(i) < _noetig515:" in _bp533)
@@ -36920,8 +38098,15 @@ try:
           "den Rest)",
           "_n_lauf = max(0, _n_lauf - _nimm)" in _tb536
           and "_job_pool[_key] = [_n_lauf, _n_fertig]" in _tb536)
-    check("aa536 die Invention-Zeile verbraucht ihre eigene Job-Zahl",
-          "_punkt(bp, 8, _cnames.get(int(cid)), n_jobs)" in _tb536)
+    # DATIERT 23.12.2026 (emm1555, Nutzer: "am ende muessen ja die Runs in
+    # der Summe stimmen"): die Zeile verbraucht jetzt ihre RUNS (Jobs x Runs
+    # je Job) aus dem Topf der Blaupause, nicht mehr ihre Job-Zahl - zwei
+    # kleine Jobs galten sonst als die zwei geplanten grossen.
+    check("aa536 die Invention-Zeile verbraucht ihre eigenen RUNS",
+          # DATIERT 24.12.2026 (emm1576): der letzte Job traegt den Rest -
+          # die Zeile verbraucht `_rr1576` = genau ihre Versuche.
+          "z, bp, 8, _cnames.get(int(cid)), cid,\n"
+          "                    _rr1576, _rpk)" in _tb536)
     check("aa536 der Zustand zieht NICHT ein zweites Mal aus dem Pool",
           # 05.12.2026 (emm1264): dazu `gel` - die Liefer-Entscheidung der
           # Zeile wird ebenso DURCHGEREICHT statt neu gezogen.
@@ -36930,7 +38115,11 @@ try:
           # 29.11.2026 (emm1123): der Haken-Schluessel steht jetzt in
           # `_hk1123` (Zusatzkopien haben einen eigenen) - der Punkt wird
           # weiter DURCHGEREICHT, nur darum geht es hier.
-          and '_hk1123, _pk519, gel=_gz1264)' in _tb536)
+          # DATIERT 23.12.2026 (emm1555): `or ""` - die Zeile hat ihre
+          # Runs schon aus dem Topf genommen; "" heisst "entschieden, kein
+          # Punkt" und verhindert den zweiten Blick in den alten Job-Pool
+          # (der kennt die verbrauchten Runs nicht).
+          and '_hk1123, _pk519 or "", gel=_gz1264)' in _tb536)
 except Exception as _e536:                               # pragma: no cover
     _fail.append(f"aa536 Science-Punkt: {type(_e536).__name__}: {_e536}")
 
@@ -37064,7 +38253,7 @@ try:
     _mh540 = open("eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
     check("aa540 es gibt nur EINE Stelle dafuer",
           _mh540.count("def plan_anspruch_mitlaufend") == 1
-          and _mh540.count("plan_anspruch_mitlaufend(p)") == 3)
+          and _mh540.count("plan_anspruch_mitlaufend(p)") == 5)  # emm1862
 except Exception as _e540:                               # pragma: no cover
     _fail.append(f"aa540 Ueberreservation: {type(_e540).__name__}: {_e540}")
 
@@ -37246,7 +38435,9 @@ try:
           # DATIERT 03.12.2026 (emm1209): 2 -> 3. Der dritte Leser
           # (`eigenbau_offen_der_halter`, fuer die Ueberbuchungs-Warnung)
           # benutzt DIESELBE Filterschleife - genau das ist die Zusage.
-          and _mh542.count("MainWindowHelpers._reservierende_plaene(") == 3)
+          # DATIERT 25.12.2026 (emm1639): 3 -> 5. `_fest_aufteilen` fragt
+          # dieselbe Schleife zweimal (Plaene VOR und HINTER diesem).
+          and _mh542.count("MainWindowHelpers._reservierende_plaene(") == 5)
     # REINE ANZEIGE: die Funktion aendert keine Menge.
     _vor542 = dict(_s542["bau_saved_plans"][1]["reserve_map"])
     _MH542.reservierung_je_item(_s542, "hc")
@@ -37596,7 +38787,7 @@ try:
     eq("aa1209 ein Plan ohne Schnappschuss entlastet nichts (alte Warnung)",
        _H1209.eigenbau_offen(_kauf1209), {})
 
-    class _W1209:
+    class _W1209(_Einf1817):
         settings = _set1209
         _bd_open_plan_id = "aa1209ich"
         _bd_frozen = None
@@ -37699,6 +38890,9 @@ try:
                    "eve_trader/ui/mw_bauplan_tabs.py",
                    "eve_trader/ui/mw_multi_bauplan.py",
                    "eve_trader/ui/mw_market_stocks.py",
+                   "eve_trader/ui/seiten_aufbau.py",
+                   "eve_trader/ui/bauplan_seite.py",
+                   "eve_trader/ui/cockpit.py",
                    "eve_trader/ui/mw_optimizer.py"):
         _zl1212 = open(_d1212, encoding="utf-8").read().splitlines()
         for _n1212, _z1212 in enumerate(_zl1212):
@@ -37750,7 +38944,9 @@ try:
     check("aa1215 die Karten-Schaetzung wechselt auf die Leih-Sicht, BEVOR "
           "sie den ersten Wert setzt",
           0 < _qe1215.find("if not isinstance(self, Leihsicht):")
-          < _qe1215.find("Leihsicht(self), p, recipes, pm, adj)")
+          # datiert 25.12.2026 (emm1657): der Merker geht mit
+          < _qe1215.find("Leihsicht(self), p, recipes, pm, adj, "
+                         "mod_merk=mod_merk)")
           < _qe1215.find("setattr(self, k, v)"))
 
     # ---- aa1217: MULTI-HUB - PREIS FUER DIE GANZE MENGE (emm1217) ----
@@ -38033,7 +39229,9 @@ try:
        # DERSELBEN Preisliste (Kauf-Hub des Plans), keine eigene Quelle.
        (_mw1194.count("self._bau_plan_snapshot("),
         '_pm_je1194.get(p.get("id")) or pm' in _mw1194,
-        _fe1194.count("self._bau_plan_snapshot(")), (4, True, 2))
+        # datiert 25.12.2026 (emm1653): 4 -> 5 - "Zusatz-Runs kaufen oder
+        # bauen" nimmt den heutigen Preis aus DERSELBEN Preisliste.
+        _fe1194.count("self._bau_plan_snapshot(")), (5, True, 2))
 
     # ---- aa1193: AUTO-DISTRIBUTE NACH FRIST, JE BLAUPAUSE ----
     # Nutzer 02.12.2026: Kopieren + 24 h + Invention muss fertig sein, bevor
@@ -38443,7 +39641,9 @@ try:
        "(3x Fenster, Fehlbedarf, Stock locations)",
        (_mw1185.count('plan.get("mengen_regel"))'),
         'regel=plan.get("mengen_regel"))' in _mw1185,
-        _lo1185.count('plan.get("mengen_regel"))')), (4, True, 1))
+        # datiert 25.12.2026 (emm1653): 4 -> 5 - die Zutaten der Zusatz-Runs.
+        # datiert 29.12.2026 (emm1863): 1 -> 2 - dieselben in Stock locations.
+        _lo1185.count('plan.get("mengen_regel"))')), (5, True, 2))
 
     # ---- aa1184: VORSCHAU VERGLEICHT DEN BEDARF, NICHT NUR DEN KAUF ----
     # Nutzer-Bild 02.12.2026: "209'812'554 ISK less (0 materials)" mit leerer
@@ -38500,61 +39700,14 @@ try:
     # einer Zuteilung muessen ihre Runs ergeben, und keine Kopie darf mehr
     # Runs bekommen, als sie hat. Fester Seed, 80 Plaene x 6 Stellungen
     # (im Original am 02.12. mit 400 Plaenen gefahren: 2'400 Faelle, 0 Fehler).
-    import random as _rnd1174
-    from eve_trader import industry as _I1174
-    from eve_trader.ui import mw_helpers as _H1174
-    _zz1174 = _rnd1174.Random(1171)
-    _n1174, _f1174 = 0, []
-    for _runde1174 in range(80):
-        _ch = [{"id": _c + 1, "name": f"C{_c + 1}",
-                "mfg_slots": _zz1174.randint(1, 10),
-                "react_slots": _zz1174.randint(1, 10),
-                "mfg_time": _zz1174.choice([0.6, 0.66, 0.75, 0.88, 1.0]),
-                "react_time": _zz1174.choice([0.8, 0.9, 1.0])}
-               for _c in range(_zz1174.randint(1, 6))]
-        _jb, _tid = [], 100
-        for _act, _end, _fuel in ((_I1174.MANUFACTURING, False, True),
-                                  (_I1174.REACTION, False, False),
-                                  (_I1174.MANUFACTURING, False, False),
-                                  (_I1174.MANUFACTURING, True, False)):
-            for _k in range(_zz1174.randint(0, 5)):
-                _tid += 1
-                _jb.append({"tid": _tid, "name": f"I{_tid}",
-                            "runs": _zz1174.randint(1, 3000),
-                            "base_time": float(_zz1174.choice(
-                                [60, 600, 1800, 3600, 10800])),
-                            "activity": _act, "is_end": _end, "is_fuel": _fuel,
-                            "reaction_tier": (1 if _act == _I1174.REACTION
-                                              else None)})
-        if not _jb:
-            continue
-        _rc = {_j["tid"]: _zz1174.choice([1, 2, 4, 10, 16]) for _j in _jb
-               if _zz1174.random() < 0.25}
-        _bc = {_t: _zz1174.randint(1, 30) for _t in _rc}
-        _fu = {_j["tid"] for _j in _jb if _j.get("is_fuel")}
-        _pl = lambda _z, _jb=_jb, _ch=_ch, _fu=_fu, _bc=_bc, _rc=_rc: (
-            _I1174.schedule_build(_jb, _ch, te_factor=1.0, mfg_bp=20,
-                                  react_bp=20, end_bp=20, stage_ziel=_z,
-                                  fuel_ids=_fu, per_item_cap=_bc,
-                                  per_item_runs_cap=_rc))
-        _r0 = _pl(None)
-        _soll = {_j["tid"]: _j["runs"] for _j in _jb}
-        for _pct in (0, 10, 35, 60, 85, 100):
-            _z = _H1174.regler_ziel_sekunden(
-                {_st: _pct for _st in _H1174.REGLER_STUFEN},
-                _r0["stage_min_times"], _r0["stage_max_times"])
-            _r = _pl(_z) if _z else _r0
-            _n1174 += 1
-            _ist = {}
-            for _a in _r["assignments"]:
-                _ist[_a["tid"]] = _ist.get(_a["tid"], 0) + int(_a["runs"])
-                if _a.get("parts") and (
-                        sum(_a["parts"]) != int(_a["runs"])
-                        or (_a["tid"] in _rc
-                            and max(_a["parts"]) > _rc[_a["tid"]])):
-                    _f1174.append(("Teile", _runde1174, _pct, _a["tid"]))
-            if _ist != _soll:
-                _f1174.append(("Runs", _runde1174, _pct))
+    # (emm1786) GERECHNET WIRD NEBENHER in `tests/aa_zufall_regler.py` -
+    # dieselben Faelle, derselbe Seed; hier kostete das 55 s Warten.
+    import json as _js1174
+    _aus1174, _err1174 = _zufall1174.communicate(timeout=300)
+    try:
+        _n1174, _f1174 = _js1174.loads(_aus1174.strip().splitlines()[-1])
+    except Exception:
+        _n1174, _f1174 = 0, [str(_err1174)[-300:] or "kein Ergebnis"]
     check(f"aa1174 Zufallsprobe: {_n1174} Reglerstellungen, jede verteilt "
           f"exakt die Runs des Plans, keine Kopie ueberfuellt "
           f"({_f1174[:3]})", _n1174 >= 400 and not _f1174)
@@ -38716,7 +39869,13 @@ try:
           "Corp), der Bauplan reicht sie durch, die Kopier-Zeile fragt exakt",
           _es1168.count('"licensed_runs": j.get("licensed_runs"),') >= 2
           and _bf1168.count('"licensed_runs": j.get("licensed_runs"),') == 2
-          and 'genau=(a["kopien"], a["runs_je_kopie"]))' in _tb1168)
+          # DATIERT 23.12.2026 (emm1555, Nutzer: "dann nehme ich viele
+          # kleine einzelne um auf die 60 Runs zu kommen" / "Ja, alle
+          # Charaktere"): die Kopier-Zeile fragt nicht mehr nach EINEM
+          # exakt gleichen Job, sondern nach der SUMME der Runs (Kopien x
+          # Runs je Kopie) - dafuer braucht sie dieselben zwei ESI-Zahlen.
+          and '_soll1555 = int(a["kopien"]) * int(a["runs_je_kopie"])'
+          in _tb1168)
 
     # ---- aa1167: HAKEN SIND NUR NOCH ANZEIGE - ALLE DREI RECHEN-STELLEN ----
     from eve_trader import lagerorte as _L1167
@@ -38865,7 +40024,11 @@ try:
           "des Run planners rechnen je zugewiesenem Charakter",
           _tb1161.count('_sek1161(bp, cid, "copy")') == 1
           and _tb1161.count('_sek1161(bp, cid, "inv")') == 1
-          and _tb1161.count('_sek1161(_b, _c, "copy")') == 1
+          # DATIERT 29.12.2026: 1 -> 2, emm1847 prueft damit die 30-Tage-
+          # Grenze eines zusammengelegten Kopierjobs; die Stufen-Dauer
+          # selbst steht in der eigenen Zeile darunter.
+          and _tb1161.count('_sek1161(_b, _c, "copy")') == 2
+          and _tb1161.count('lambda _b, _c: (_sek1161(_b, _c, "copy")') == 1
           and _tb1161.count('_sek1161(_b, _c, "inv")') == 1
           and _tb1161.count("mit_char=True") == 2
           and '"zeit_skills": [int(zeit_skills1161[0] or 0)' in _tb1161)
@@ -39048,11 +40211,10 @@ try:
           "zweizeilige 15-px-Block ist weg",
           "base = transport_zeile(base, warn_lines, theme.AMBER)" in _bf1144
           and "font-size:15px;\">{w}</span>" not in _bf1144)
-    check("aa1144 die Bestandszeile sitzt in der Zeile des Details-Knopfs "
-          "und nicht mehr allein im Kopf",
-          "st_break_row.addWidget(self._bd_esi_stand_lbl, 0, Qt.AlignVCenter)"
-          in _bf1144
-          and "hv.addWidget(self._bd_esi_stand_lbl)" not in _bf1144)
+    # datiert 28.12.2026 (emm1789): sie steht jetzt oben zwischen "End
+    # products" und "Tools" - gemessen in b1789
+    check("aa1144 die Bestandszeile haengt nicht allein im Kopf",
+          "hv.addWidget(self._bd_esi_stand_lbl)" not in _bf1144)
 
     # ---- aa1136: "OWN TRIP" IST AUSGEBAUT ----
     from eve_trader import config as _C1136
@@ -39326,7 +40488,31 @@ try:
     eq("aa1466 Planer-Ergebnis auf 400 festen Stufen unveraendert (Summe aus "
        "der Fassung vor dem Umbau)",
        summe1466(__import__("eve_trader.industry", fromlist=["x"]).schedule_build, 400),
-       "2edaf52a1258d3629da75712")
+       # (24.12.2026, emm1619) vorher 2edaf52a1258d3629da75712. Gegen die alte
+       # Fassung gemessen: 126 von 400 Stufen anders (Jobs ueber 30 Tage
+       # geteilt, dichter gepackt), 7 kuerzer, KEINE laenger, alle Runs gleich.
+       # (28.12.2026, emm1808) vorher 1cfbae078c45f0778f3e5357. Gemessen: 137
+       # von 400 anders, alle mit Runs-Deckel (Mindestdauer ohne die nicht
+       # vorhandenen Runs der letzten Kopie), 7 Stufen kuerzer, KEINE
+       # laenger, alle Runs gleich.
+       "c9c9f3a7be395e13b3020111")
+
+    # ---- aa1808: MINDESTDAUER MIT ANGEBROCHENER KOPIE ----
+    def _min1808(runs, kopien, cap):
+        _r = __import__("eve_trader.industry", fromlist=["x"]).schedule_build(
+            [{"tid": 1, "name": "a", "runs": runs, "activity": 1,
+              "base_time": 100, "is_end": False}],
+            [{"id": 1, "name": "x", "mfg_slots": 10, "reaction_slots": 1}],
+            per_item_cap={1: kopien}, per_item_runs_cap={1: cap})
+        return (_r["stage_min_times"]["component"],
+                _r["stage_times"]["component"])
+    eq("aa1808 die letzte Kopie ist nur angebrochen: 3 Runs auf einer "
+       "10er-Kopie dauern 3 Runs, 23 Runs auf einem Slot 23, auf zwei Slots "
+       "13, 11 Runs auf zwei Slots 10 - Mindestdauer = wirkliche Dauer",
+       (_min1808(3, 1, 10), _min1808(23, 1, 10), _min1808(23, 2, 10),
+        _min1808(11, 2, 10), _min1808(20, 2, 10)),
+       ((300.0, 300.0), (2300.0, 2300.0), (1300.0, 1300.0),
+        (1000.0, 1000.0), (1000.0, 1000.0)))
 
     # ---- aa1195: DIE ZUSATZKOPIEN-SUCHE BLOCKIERT NICHT MEHR ----
     # Nutzer 02.12.2026: "wollte gerade fuel slider verstellen, wieder
@@ -39594,7 +40780,9 @@ try:
             self._bd_plan_ref = {"plan": {"build_runs": {1875: 210, 34: 50}}}
             self._bd_owned_bp_cache = [
                 {"type_id": 9001, "is_bpo": True},
-                {"type_id": 9001, "is_bpo": False, "runs": 10},
+                # (24.12.2026, emm1620) 10 -> 150 Runs: neben einem Original
+                # zaehlt eine Kopie nur, wenn sie ihren Teil (105) schafft
+                {"type_id": 9001, "is_bpo": False, "runs": 150},
                 {"type_id": 9003, "is_bpo": False, "runs": 7}]
             self._t1 = t1
 
@@ -39606,7 +40794,7 @@ try:
        "bisher die kleinste Kopie",
        (MW._resolve_per_item_runs_cap(_NS1113({9001})),
         MW._resolve_per_item_runs_cap(_NS1113(set()))),
-       ({34: 7}, {1875: 10, 34: 7}))
+       ({34: 7}, {1875: 150, 34: 7}))
     check("aa1113 Verdrahtung: Runplaner und Build in parallel filtern den "
           "festgehaltenen Deckel",
           "_rcap_item = _rc1113(" in open(
@@ -39795,9 +40983,15 @@ try:
     # separat ueber `_bpc_runs_by_tid`/`_resolve_per_item_runs_cap` bestehen
     # (s. aa624 unten) - kein Job bekommt mehr Runs, als seine Blaupause
     # kann, aber keine Kopie wird mehr komplett ignoriert.
+    # (24.12.2026, emm1620) ... aber nur Kopien, die ihren Teil schaffen:
+    # 10 Runs auf 4 Slots sind 3 je Slot - 1-Run-Kopien sind nach einem Start
+    # leer, der Rest liefe allein auf dem Original. Mit 3-Run-Kopien sind es 4.
     check("aa548 Original UND Kopien zaehlen als eigene Slots (1+3=4, "
-          "seit emm624)",
-          _ohne.get(2454) == 4)
+          "seit emm624), leere Kopien nicht (emm1620)",
+          _ohne.get(2454) == 1
+          and _MH548._bp_copies_by_tid(
+              [dict(_b, runs=(3 if _b["runs"] == 1 else _b["runs"]))
+               for _b in _cache548], _runs548, _p2b548).get(2454) == 4)
     _mit = _MH548._bp_copies_by_tid(_cache548, _runs548, _p2b548,
                                     nur_bpo={2455})
     check("aa548 mit Invention-Filter bleibt nur das Original (Deckel 1)",
@@ -40031,8 +41225,13 @@ try:
     _p2b551 = {70: (7, 1, 1)}
     _ign551 = {}
     _cap551 = _MH551._bp_copies_by_tid(
-        [_bpo551, _kop551, dict(_kop551)], {70: 20}, _p2b551,
+        # (24.12.2026, emm1620) 20 -> 9 Runs: die Kopien (3 Runs) muessen
+        # ihren Teil schaffen; bei 20 bleibt es beim Original (Pruefung unten)
+        [_bpo551, _kop551, dict(_kop551)], {70: 9}, _p2b551,
         ignoriert=_ign551)
+    check("aa551 20 Runs, 1 Original + 2 Kopien a 3: ein Job auf dem Original",
+          _MH551._bp_copies_by_tid([_bpo551, _kop551, dict(_kop551)],
+                                   {70: 20}, _p2b551) == {70: 1})
     check("aa551 der Deckel zaehlt Original + Kopien (3), nichts gemeldet",
           _cap551.get(70) == 3 and _ign551 == {})
     check("aa551 ohne Original wird nichts gemeldet",
@@ -40080,22 +41279,26 @@ try:
     _tabs552 = open(os.path.join(_ROOT, "eve_trader", "ui",
                                  "mw_bauplan_tabs.py"), encoding="utf-8").read()
     _i552 = _tabs552.find("    def _lager_seite_bauen(self):")
-    _blk552 = _tabs552[_i552:_i552 + 6000] if _i552 > 0 else ""
+    _blk552 = _tabs552[_i552:_tabs552.find("\n    def ", _i552 + 10)] if _i552 > 0 else ""
     check("aa552 die Statuszeile ist ein KurzLabel (kuerzt mit '...')",
           "self._lager_stand_lbl = KurzLabel(" in _blk552)
     check("aa552 ... und steht NICHT in der Knopf-Zeile",
+          # datiert 26.12.2026 (emm1683): unter der Liste, wie ueberall
           "kopf.addWidget(self._lager_stand_lbl)" not in _blk552
-          and "v.addWidget(self._lager_stand_lbl)" in _blk552)
+          and "spalte.stand(self._lager_stand_lbl)" in _blk552)
     # Reihenfolge: erst die Knopf-Zeile ins Layout, dann die Statuszeile
     # darunter - sonst stuende sie ueber dem Titel.
-    _ik552 = _blk552.find("v.addLayout(kopf)")
-    _is552 = _blk552.find("v.addWidget(self._lager_stand_lbl)")
+    # datiert 28.12.2026 (emm1770): der Kopf steht jetzt rechts
+    _ik552 = _blk552.find('self, v, "ind_stock", None')
+    _is552 = _blk552.find("spalte.stand(self._lager_stand_lbl)")
     check("aa552 sie steht UNTER der Knopf-Zeile",
           0 < _ik552 < _is552)
-    # Die drei Knoepfe duerfen weiter schrumpfen (emm501, b66 auf seinem
-    # Windows): volle Breite, solange Platz ist.
-    check("aa552 die drei Kopf-Knoepfe behalten ihre Untergrenze von 40 px",
-          _blk552.count("setMinimumWidth(40)") >= 3)
+    # Die Knoepfe duerfen die Seite nicht verbreitern (emm501, b66 auf seinem
+    # Windows). datiert 26.12.2026 (emm1683): sie fuellen jetzt die Spalte
+    # (`voll_breit` nimmt ihnen die eigene Mindestbreite).
+    check("aa552 die Knoepfe der Seite verbreitern sie nicht",
+          "voll_breit(self._lager_kauf_btn, self._lager_auf_btn)" in _blk552
+          and "voll_breit(self._lager_alle_btn, self._lager_struct_btn," in _blk552)
 except Exception as _e552:                               # pragma: no cover
     _fail.append(f"aa552 Lager-Kopfzeile: {type(_e552).__name__}: {_e552}")
 
@@ -40126,6 +41329,12 @@ try:
         except Exception as _e553x:
             return "EXCEPTION: " + type(_e553x).__name__
 
+    def r_zahl553(x):
+        try:
+            return int(x)
+        except (TypeError, ValueError):
+            return 0
+
     _BP553, _T553 = 2455, 2456          # Hobgoblin I Blueprint / Hobgoblin I
     # SEIN FALL (emm534/535, Blaupausen-Bericht Fassung 3): 1 Original +
     # 3 Kopien a 1 Run bei Banana Motor. SEIT emm624 sind das 4 parallele
@@ -40150,8 +41359,13 @@ try:
     # einem Original (Regel 3: lieber ein Job zu viel als einer, der
     # nicht startet; das Original faehrt seinen eigenen Slot unbegrenzt).
     _p2b553 = {_T553: (_BP553, _I553.MANUFACTURING, 1)}
-    eq("aa553 Runs-Deckel: kleinste Kopie deckelt auch neben dem Original",
-       _H553._bpc_runs_by_tid(_hob553, {_T553: 10}, _p2b553), {_T553: 1})
+    # (24.12.2026, emm1620) 10 Runs: 1-Run-Kopien zaehlen neben dem Original
+    # nicht mehr, also auch kein Deckel; 4 Runs auf 4 Blaupausen passen.
+    eq("aa553 Runs-Deckel: kleinste Kopie deckelt auch neben dem Original, "
+       "solange sie ihren Teil schafft",
+       (_H553._bpc_runs_by_tid(_hob553, {_T553: 4}, _p2b553),
+        _H553._bpc_runs_by_tid(_hob553, {_T553: 10}, _p2b553)),
+       ({_T553: 1}, {}))
     eq("aa553 Runs-Deckel: nur Kopien -> die kleinste entscheidet",
        _H553._bpc_runs_by_tid(
            [{"type_id": _BP553, "quantity": 1, "runs": 4},
@@ -40316,6 +41530,18 @@ try:
                         bad("aa553 _bp_copies_by_tid: Eintrag ohne Runs "
                             "oder ohne Besitz", seed, t, deckel.get(t))
                     continue
+                # (24.12.2026, emm1620) neben einem Original nur Kopien, die
+                # ihren Teil schaffen - geprueft wird die Zusage selbst
+                _hat_o = any(e.get("is_bpo") for e in eintraege)
+                eintraege = H.bp_kopien_tragen(eintraege, r_zahl553(build_runs[t]))
+                _je = [int(e.get("runs") or 0) for e in eintraege
+                       if not e.get("is_bpo")]
+                if _hat_o and _je and not kaputt:
+                    _alle_sl = sum(int(e.get("quantity") or 1)
+                                   for e in eintraege)
+                    if min(_je) < -(-r_zahl553(build_runs[t]) // _alle_sl):
+                        bad("aa553 bp_kopien_tragen: eine Kopie schafft "
+                            "ihren Teil nicht", seed, t, _je, _alle_sl)
                 soll, soll_aus = H.bp_parallel_slots(eintraege,
                                                      nur_bpo=bp in nur_bpo)
                 if soll:
@@ -40337,7 +41563,9 @@ try:
                 continue
             for t, m in caps.items():
                 bp = p2b[t][0]
-                eintraege = [e for e in owned if e.get("type_id") == bp]
+                eintraege = H.bp_kopien_tragen(      # (24.12.2026, emm1620)
+                    [e for e in owned if e.get("type_id") == bp],
+                    r_zahl553(build_runs[t]))
                 # emm624: der Deckel kommt von den KOPIEN und gilt auch
                 # neben einem Original - "Deckel trotz Original" war die
                 # ueberholte emm538-Eigenschaft.
@@ -40932,7 +42160,9 @@ try:
     check("aa556 es gibt die eine Stelle", bool(_ej556))
     # EINE WAHRHEIT: der Kopier-Knopf rechnet nicht mehr selbst.
     check("aa556 der Kopier-Knopf liest sie",
-          "_ej = self._einkauf_jetzt()" in _cm556
+          # datiert 30.12.2026 (emm1871): dieselbe Stelle, jetzt mit EINEM
+          # Bestand fuer die ganze Liste (`mit_bestand_merker`)
+          "_ej = _mbm1871(self, lambda: self._einkauf_jetzt())()" in _cm556
           and '_rest_kaufmenge = _ej["rest_kaufmenge"]' in _cm556
           and '_rest_da = bool(_ej["rest_da"])' in _cm556)
     check("aa556 und rechnet den Restbedarf nicht mehr selbst",
@@ -41117,6 +42347,25 @@ try:
           "stock data 51 min old (ESI caches ~1 h)" in _k560)
     check("aa560 ... die letzte Aenderung bleibt stehen",
           "last detected change" in _k560)
+    # (emm1789) DIE KURZE ZEILE: feste Uhr, beide Zeiten; der Stand kommt vom
+    # aeltesten Charakter (`daten_ts`), ein anderer Tag nennt sein Datum.
+    import re as _re1789
+    import time as _t1789
+
+    def _kurz1789(info, ts=None):
+        return _re1789.findall(r"\d\d\.\d\d\. \d\d:\d\d|\d\d:\d\d|\u2013",
+                               _H560.bestand_kurz_text(info, jetzt=_mi1789,
+                                                       daten_ts=ts))
+    _mi1789 = _t1789.mktime((2026, 12, 28, 13, 40, 0, 0, 0, -1))
+    _in1789 = {"checked_at": _mi1789 - 600, "changed_at": _mi1789 - 60,
+               "erstaufzeichnung": False}
+    eq("aa1789 kurze Zeile: letzte Aenderung zuerst, dann der Stand der "
+       "Daten; Erstaufzeichnung behauptet keine Aenderung; kein Abruf = Strich",
+       [_kurz1789(_in1789), _kurz1789(_in1789, _mi1789 - 3240),
+        _kurz1789(dict(_in1789, changed_at=_mi1789 - 86400)),
+        _kurz1789(dict(_in1789, erstaufzeichnung=True)), _kurz1789(None)],
+       [["13:39", "13:30"], ["13:39", "12:46"], ["27.12. 13:40", "13:30"],
+        ["13:30"], ["\u2013"]])
     # 3. Gegenproben: ohne Datenstand / frische Daten -> Kopf wie bisher.
     _o560 = _H560.bestand_stand_text(_info560, jetzt=_j560)
     check("aa560 ohne Datenstand: Kopf unveraendert, kein Zusatz",
@@ -41483,7 +42732,10 @@ try:
     check("aa575 Funfact-Handel rechnet die Fracht wie der Profits-Tab",
           "self._gewinn_fracht(_txs_ff)" in _src573
           and "fracht_satz=_fs" in _src573
-          and "self._gewinn_fracht(txs)" in _fn_src("_render_profit"))
+          # datiert 27.12.2026 (emm1717): die Rechnung zog aus
+          # `_render_profit` nach `_gewinn_ereignisse` um (eine Stelle auch
+          # fuer den Gewinn seit dem letzten Start).
+          and "self._gewinn_fracht(txs)" in _fn_src("_gewinn_ereignisse"))
     eq("aa573 deutsche Eintraege",
        sum(1 for k in ("Build profit",) if k in __import__("eve_trader.sprache", fromlist=["x"]).KATALOG["de"]), 1)
 except Exception as _e573:                               # pragma: no cover
@@ -42044,7 +43296,11 @@ try:
          "sell_qty": 20000, "buy_qty": 20000, "sell_orders": 10, "buy_orders": 10,
          "sell_best_qty": 1000, "buy_best_qty": 1000},
     ]
-    _settings594 = {"sales_tax_pct": 7.5, "broker_fee_pct": 3.0}
+    # datiert 27.12.2026 (emm1727): Gebuehren eines Haendlers statt der
+    # Anfaenger-Saetze 7,5/3,0 - mit denen blieb bei der ueblichen
+    # Tagesspanne kein Gewinn, und so ein Treffer faellt jetzt weg. Geprueft
+    # wird hier die Schwelle des Presets, nicht die Gebuehr.
+    _settings594 = {"sales_tax_pct": 3.375, "broker_fee_pct": 1.0}
     _echt594 = _sc594.history_cached
     _sc594.history_cached = _hist594
     try:
@@ -42333,7 +43589,11 @@ try:
          "sell_qty": 300, "buy_qty": 300, "sell_orders": 2, "buy_orders": 2,
          "sell_best_qty": 50, "buy_best_qty": 50},
     ]
-    _settings599 = {"sales_tax_pct": 7.5, "broker_fee_pct": 3.0}
+    # datiert 27.12.2026 (emm1727): Gebuehren eines Haendlers statt der
+    # Anfaenger-Saetze 7,5/3,0 - mit denen blieb bei der ueblichen
+    # Tagesspanne kein Gewinn, und so ein Treffer faellt jetzt weg. Geprueft
+    # wird hier die Schwelle des Presets, nicht die Gebuehr.
+    _settings599 = {"sales_tax_pct": 3.375, "broker_fee_pct": 1.0}
     # Die FINALEN Schwellen (vol:20 - 1:1 wie im echten "many quick
     # flips"-Preset seit emm599; trade/twosided ebenfalls auf die neuen
     # Werte).
@@ -42440,45 +43700,26 @@ try:
                    encoding="utf-8").read()
     import re as _re600
 
-    # 1) Daytrade: "deals = ranked" steht jetzt UNBEDINGT (nicht mehr hinter
-    #    "if highlight:") direkt nach der Top-15-Berechnung.
+    # 1) Daytrade: die Sortierung steht UNBEDINGT da. datiert 26.12.2026 (emm1687):
+    #    ohne den Umweg ueber "ranked"/"top_ids", der Schalter ist weg.
     check("aa600 Daytrade (_render_deals) sortiert IMMER nach der "
-          "kombinierten Qualitaet, nicht nur wenn 'Top 15' aktiv ist",
-          # EINDEUTIG WIRD DER ANKER durch die Tabelle in der Zeile
-          # darunter: "deals = ranked" allein kommt bei Daytrade UND
-          # Swing identisch vor (siehe unten). Seit emm904 steht dort
-          # der Zellton-Zeichner, davor duerfen Kommentare stehen.
-          _re600.search(
-              r'top_ids = \{d\["type_id"\] for d in ranked\[:15\]\}\n'
-              r'        deals = ranked\n'
-              r'        tint = QColor\(theme\.AMBER\); tint\.setAlpha\(28\)\n'
-              r'(?:        #[^\n]*\n)*'
-              r'        self\._ton_delegate904\(self\.deals_table\)',
-              _src600) is not None)
-    # (eindeutiger Kontext bis zum naechsten Code noetig - "deals = ranked"
-    # allein kommt bei Daytrade UND Swing identisch vor, siehe oben)
+          "kombinierten Qualitaet",
+          "\n        deals = sorted(deals, key=lambda d: self._deal_quality(d, mode), reverse=True)\n"
+          in _src600)
     check("aa600 Daytrade-Tabelle haelt die Qualitaets-Reihenfolge per "
-          "sortByColumn(-1, ...) auch bei eingeschaltetem Klick-Sortieren",
-          "self.deals_table.sortByColumn(-1, Qt.AscendingOrder)" in _src600)
+          "der Spalte Rating auch bei eingeschaltetem Klick-Sortieren",
+          # datiert 27.12.2026 (emm1730): nach dem Laden Rating gross->klein
+          "self.deals_table.sortByColumn(19, Qt.DescendingOrder)" in _src600)
 
     # 2) Swing: dieselbe Umstellung.
     check("aa600 Swing (_render_hold) sortiert IMMER nach der kombinierten "
-          "Qualitaet (_swing_quality), nicht nur wenn 'Top 15' aktiv ist",
-          _re600.search(
-              # hinter tint.setAlpha steht seit emm814 die kurze
-              # Statuszeile und seit emm904 der Zellton-Zeichner - der
-              # Kern der Zusage bleibt: "deals = ranked" UNBEDINGT nach
-              # Top-15. Die Tabelle in der letzten Zeile macht den Anker
-              # eindeutig gegen Daytrade.
-              r'top_ids = \{d\["type_id"\] for d in ranked\[:15\]\}\n'
-              r'        deals = ranked\n'
-              r'        tint = QColor\(theme\.AMBER\); tint\.setAlpha\(28\)\n'
-              r'(?:        #[^\n]*\n)*'
-              r'        self\._ton_delegate904\(self\.hold_table\)',
-              _src600) is not None)
+          "Qualitaet (_swing_quality)",
+          "\n        deals = sorted(deals, key=self._swing_quality, reverse=True)\n"
+          in _src600)
     check("aa600 Swing-Tabelle haelt die Qualitaets-Reihenfolge per "
-          "sortByColumn(-1, ...)",
-          "self.hold_table.sortByColumn(-1, Qt.AscendingOrder)" in _src600)
+          "der Spalte Rating",
+          # datiert 27.12.2026 (emm1730): nach dem Laden Rating gross->klein
+          "self.hold_table.sortByColumn(12, Qt.DescendingOrder)" in _src600)
 
     # 3) Regional: neue _arb_quality-Methode existiert und ist jetzt die
     #    GRUNDSORTIERUNG (nicht nur innerhalb des highlight-Zweigs).
@@ -42489,12 +43730,17 @@ try:
     check("aa600 Regional (_render_arbitrage) sortiert IMMER nach "
           "_arb_quality, nicht mehr nur nach rohem profit_m3",
           _re600.search(
-              r'deals = sorted\(deals, key=lambda d: self\._arb_quality\(d, _sofort_rg\),\n'
-              r'                       reverse=True\)\n        top_ids = set\(\)',
+              # datiert 27.12.2026 (emm1726): die Stufe steht davor, siehe
+              # `_arb_stufe` (am Ziel nie Verkauftes stand ganz oben)
+              r'deals = sorted\(deals, key=lambda d: \(\n'
+              r'            self\._arb_stufe\(d, _sofort_rg\), '
+              r'self\._arb_quality\(d, _sofort_rg\)\),\n'
+              r'            reverse=True\)\n        self\._rg_deals = deals',
               _src600) is not None)
     check("aa600 Regional-Tabelle haelt die Qualitaets-Reihenfolge per "
-          "sortByColumn(-1, ...)",
-          "self.rg_table.sortByColumn(-1, Qt.AscendingOrder)" in _src600)
+          "der Spalte Rating",
+          # datiert 27.12.2026 (emm1730): nach dem Laden Rating gross->klein
+          "self.rg_table.sortByColumn(11, Qt.DescendingOrder)" in _src600)
     # (aa600b, Nutzer-Rueckfrage "swing trade und regional trade ...
     # buy orders keine rolle spielen"): _sofort_rg wird VOR der Sortierung
     # ermittelt und an _arb_quality durchgereicht - sonst wuerde der
@@ -42513,7 +43759,7 @@ try:
           'reach_f = 0.5 + 0.5 * min(1.0, dem / 50.0)' in _src600)
     _i_sofort600 = _src600.find('_sofort_rg = (getattr(self, "_arb_modus", None) or')
     _i_sort600 = _src600.find(
-        'deals = sorted(deals, key=lambda d: self._arb_quality(d, _sofort_rg),')
+        'self._arb_stufe(d, _sofort_rg), self._arb_quality(d, _sofort_rg)),')
     check("aa600b _sofort_rg wird vor der _arb_quality-Sortierung berechnet, "
           "nicht erst bei der Spaltenkopf-Beschriftung danach",
           _i_sofort600 != -1 and _i_sort600 != -1 and _i_sofort600 < _i_sort600)
@@ -42527,7 +43773,8 @@ try:
     def _arb_quality600(d, instant=False):
         pm3 = max(0.0, d.get("profit_m3", 0) or 0)
         tvol = d.get("target_vol", None)
-        liq = 0.7 if tvol is None else 0.15 + 0.85 * min(1.0, tvol / 50.0)
+        # datiert 27.12.2026 (emm1726): ohne die Untergrenze 0,15
+        liq = 0.7 if tvol is None else min(1.0, tvol / 50.0)
         if instant:
             dem = d.get("target_demand", 0) or 0
             reach_f = 0.5 + 0.5 * min(1.0, dem / 50.0)
@@ -43504,7 +44751,9 @@ try:
           "checkbare QAction wuerde das QMenu bei jedem Klick schliessen)",
           "QWidgetAction as _QWAF" in _fmk612_body
           and "cb = QCheckBox(label, menu)" in _fmk612_body
-          and "wa.setDefaultWidget(cb)" in _fmk612_body
+          # datiert 26.12.2026 (emm1666): mit eigener Zeile um das Kaestchen
+          and "wa.setDefaultWidget(cb if zeile is None else zeile(key, cb))"
+          in _fmk612_body
           and "menu.addAction(wa)" in _fmk612_body)
     check("aa612 Rechtsklick-Kontextmenue (CustomContextMenu) pro Eintrag "
           "verdrahtet", 'cb.setContextMenuPolicy(Qt.CustomContextMenu)' in _fmk612_body
@@ -43677,13 +44926,12 @@ try:
           and "faktor = " in _asq613_body)
     check("aa613 jede Zeile behaelt nach der Skalierung mindestens 1 Stueck",
           "max(1, int(round(sq * faktor)))" in _asq613_body)
-    check("aa613 Budget-Feld haengt als Widget-Aktion VOR der "
-          "'Suggested quantity'-Aktion im Tools-Menue (Klick ins Feld darf "
-          "das Menue nicht schliessen)",
-          "_sh_tools_menu.addAction(_sh_budget_wa)" in _src613
-          and _src613.index("_sh_tools_menu.addAction(_sh_budget_wa)") <
-          _src613.index('_sh_sugg_act = _sh_tools_menu.addAction(\n'
-                         '            icons.icon("target"), t("Suggested quantity"))'))
+    # (emm1678, 26.12.2026) Tools-Menue weg; (emm1679) hochkant: Budget-Zeile,
+    # direkt darunter der Knopf
+    _kas613 = _fn_src("_sh_kasten_bauen")
+    check("aa613 Budget-Feld steht direkt VOR 'Suggested quantity' im Kasten",
+          0 < _kas613.find("self.sh_budget)")
+          < _kas613.find("v.addWidget(sugg_btn)"))
 
     # --- deutsche Uebersetzungen vorhanden ---
     _spr613 = open(os.path.join(_ROOT, "eve_trader", "sprache.py"),
@@ -44022,12 +45270,15 @@ try:
           "sq = self._sh_tiefen_deckel(r[\"type_id\"], sq)" in _asq618_body)
     check("aa618 Budget-Deckelung (fest_kosten/skalierbar_kosten) rechnet "
           "jetzt mit _sh_kosten_fuer_menge() statt flachem Stueckpreis",
-          "self._sh_kosten_fuer_menge(r[\"type_id\"], r.get(\"qty\") or 0)"
+          # (emm1678) + die Kaufart: Buy-Order-Zeilen zum Order-Preis
+          "self._sh_kosten_fuer_menge(r[\"type_id\"], r.get(\"qty\") or 0,"
           in _asq618_body
-          and "self._sh_kosten_fuer_menge(tid, sq)" in _asq618_body)
+          and "self._sh_kosten_fuer_menge(tid, sq, tid in _order1678)"
+          in _asq618_body)
     check("aa618 Daytrade-Mengen (Buy-Order, kein Sofortkauf) werden NICHT "
           "tiefengedeckelt - nur der Tagesvolumen-Zweig",
-          _asq618_body.index("sq = self._deal_default_qty(d)")
+          # (emm1678) entschieden wird nach der Kaufart der Zeile
+          0 < _asq618_body.find('(r.get("source") or "") != "daytrade":')
           < _asq618_body.index("sq = self._sh_tiefen_deckel("))
 
     # Logik-Nachbau: dieselbe Deckel-Regel 1:1 ohne Qt/DB.
@@ -44133,24 +45384,33 @@ try:
     check("aa620 baum() zieht `lag` (ESI-Verzug) vom Bestand ab, BEVOR "
           "gegen den Bedarf verglichen wird (seit emm789 zusammen mit den "
           "fremden Anspruechen, datiert 31.10.2026)",
-          '_basis789 = it_menge - int(lag.get(tid, 0) or 0)' in _bm620_body
-          and ('_verfuegbar = max(0, max(_basis789 - _fr789, '
-               'min(_ei789, _basis789)))') in _bm620_body
+          # 29.12.2026 (emm1848): die Formel steht jetzt in
+          # `lagerorte.verfuegbar`, weil die Erz-Umrechnung DIESELBE braucht -
+          # `baum` ruft sie mit `lag`, fremdem und eigenem Anspruch auf.
+          '_verfuegbar = verfuegbar(it_menge, lag.get(tid), (fremd_abzug or'
+          in _bm620_body
+          and 'basis = int(menge or 0) - int(lag or 0)' in _bm620_body
+          and 'return max(0, max(basis - int(fremd or 0), min(int(eigen or 0), '
+          'basis)))' in _bm620_body
           and 'max(0, ges - _verfuegbar) if bd else 0' in _bm620_body)
     check("aa620 karten() reicht `lag` an baum() durch",
           "bedarf=bedarf, nur_tids=nur_tids, begriffe=begriffe, lag=lag,"
           in _src620lo
-          and "fremd_abzug=fremd_abzug, eigen_schutz=eigen_schutz)"
+          and "fremd_abzug=fremd_abzug, eigen_schutz=eigen_schutz,"
           in _src620lo)
 
     _src620bt = open(os.path.join(_ROOT, "eve_trader", "ui",
                                    "mw_bauplan_tabs.py"), encoding="utf-8").read()
+    # datiert 29.12.2026 (emm1849): `lag_verbrauch` zaehlte die Basismenge
+    # (ohne ME) gegen den AELTESTEN Hangar; seit emm1849 dieselbe Regel wie im
+    # Bauplan (`_verbrauch_nach_stand`): Mengen des Plans, je Besitzer sein
+    # Hangar-Stand. Die Rechnung selbst prueft aa1849.
     check("aa620 _lager_laden() berechnet den ESI-Verzug ueber "
-          "mw_helpers.lag_verbrauch() - dieselbe Rechnung wie der "
-          "Bauplan-Materials-Reiter (emm424)",
-          "from .mw_helpers import lag_verbrauch" in _src620bt
-          and "_lag = lag_verbrauch(_jobs_by_tid620, _esi_stock_ts620, "
-              "_mats_620)" in _src620bt)
+          "lagerorte.verbrauch_nach_hangar() mit dem Hangar-Stand je "
+          "Besitzer (emm1849, vorher lag_verbrauch)",
+          "_lag = lagerorte.verbrauch_nach_hangar(" in _src620bt
+          and "plaene, _jobs_alle, jobs_nach_stand(" in _src620bt
+          and "_jobs_je1831, dict(esi._assets_meta)," in _src620bt)
     check("aa620 Verzugs-Zeitpunkt ist das AELTESTE Asset-Alter ueber alle "
           "Charaktere (konservativ, Regel 3 - lieber zu viel abgezogen)",
           "_esi_stock_ts620 = (_t.time() - max(_asset_alter)) \\" in _src620bt)
@@ -44160,7 +45420,7 @@ try:
           "weiter und meldet ihn in der Statuszeile (seit emm789 mit "
           "fremd_abzug/eigen_schutz, datiert 31.10.2026)",
           "nur_orte=aktiv, lag=res.get(\"lag\")," in _src620bt
-          and "fremd_abzug=_fremd789, eigen_schutz=_eigen789)" in _src620bt
+          and "fremd_abzug=_fremd789, eigen_schutz=_eigen789," in _src620bt
           and '_n_lag = len(res.get("lag") or {})' in _src620bt)
 
     # Logik-Nachbau: dieselbe short-Formel wie in baum(), 1:1.
@@ -44340,10 +45600,14 @@ try:
     _owned624 = [{"type_id": 500, "is_bpo": True, "quantity": 1},
                  {"type_id": 500, "is_bpo": False, "quantity": 1, "runs": 100},
                  {"type_id": 500, "is_bpo": False, "quantity": 1, "runs": 80}]
-    _runs624 = {1: 500}
+    # (24.12.2026, emm1620) 500 -> 240 Runs: auf drei Blaupausen sind das 80
+    # je Job, beide Kopien schaffen ihren Teil. Bei 500 (167 je Job) nicht.
+    _runs624 = {1: 240}
     _p2b624 = {1: (500, 1)}
     eq("aa624 Runs-je-Job-Deckel bleibt bei Original+Kopien aktiv (80)",
        _MH624._bpc_runs_by_tid(_owned624, _runs624, _p2b624), {1: 80})
+    eq("aa624 ... und bei 500 Runs traegt nur das Original (kein Deckel)",
+       _MH624._bpc_runs_by_tid(_owned624, {1: 500}, _p2b624), {})
     eq("aa624 nur Original, keine Kopien -> weiter kein Deckel "
        "(keine Regression)",
        _MH624._bpc_runs_by_tid(
@@ -45258,14 +46522,18 @@ try:
           "bestand_gesehen_bis" in _fn_src("_belegt_fuer_plan"))
 
     # Das Maximum selbst, ohne Speicher (store liefert dann None).
+    # (angepasst 24.12.2026, emm1604) "ohne Speicher" wird jetzt hergestellt:
+    # laeuft die b-Suite gleichzeitig, schreibt sie ihren Stand in dieselbe
+    # Pruef-Datenbank (.smoke_home), und die Pruefung las deren Uhrzeit.
+    import eve_trader.store as _st638
+    _echt638 = _st638.asset_snapshot_info
+    _st638.asset_snapshot_info = lambda: {"checked_at": None}
     eq("aa638 ohne Plan-Stempel und ohne Speicher: kein Stand",
        _MH638.bestand_gesehen_bis({}), None)
     eq("aa638 der plan-eigene Stempel zaehlt weiter",
        _MH638.bestand_gesehen_bis({"frozen": {"stock_seen_ts": 4242.0}}),
        4242.0)
     # Globalen Stand vortaeuschen: das Maximum muss gewinnen.
-    import eve_trader.store as _st638
-    _echt638 = _st638.asset_snapshot_info
     try:
         _st638.asset_snapshot_info = lambda: {"checked_at": 9999.0}
         eq("aa638 ein juengerer GLOBALER Abruf gewinnt",
@@ -45696,7 +46964,10 @@ try:
     # Haken ohne Item-Zaehler dazubekommen; gemessener Abstand 8'515.
     # 9400 -> 10400 (01.12.2026, emm1167): Begruendungs-Kommentar dazu;
     # gemessener Abstand 9'467.
-    _ab647 = _mt647.split("_mwh_nachlauf_runs(")[0][-10400:]
+    # 10400 -> 12200 (29.12.2026, emm1842): der Merker "dieselbe Frage nur
+    # einmal" steht jetzt dazwischen; gemessener Abstand 11'177. Die Zeile
+    # selbst ist unveraendert.
+    _ab647 = _mt647.split("_mwh_nachlauf_runs(")[0][-12200:]
     check("aa647 die Ausbringung je Run kommt aus `build_made`/`build_runs`",
           '_made_n.get(_t, 0) // _br_n[_t]' in _ab647)
     check("aa647 ... und NICHT aus dem SDE-Rezept (_out_je_run)",
@@ -45710,7 +46981,9 @@ try:
           and "return {}, {}" in _mt647)
     check("aa647 EINE Stelle fuer beide Reiter (Arbeitsregel 9)",
           _mt647.count("_mwh_nachlauf_runs(") == 1
-          and _mt647.count("self._nachlauf_fuer_plan(") == 2)
+          # datiert 30.12.2026 (emm1891): 2 -> 3, `_nachlauf_wartet` fragt
+          # dieselbe Funktion noch einmal ("waeren alle Hangare gelesen").
+          and _mt647.count("self._nachlauf_fuer_plan(") == 3)
     check("aa647 der Runplaner markiert die Nachlauf-Zeile",
           '_txt("+{n} to run").format(n=_nl_rp)' in _mt647)
     # Der Status muss die Sackgasse auch ANZEIGEN - sonst rechnet er
@@ -45791,7 +47064,8 @@ try:
     check("aa649 `nachlauf_runs` benutzt dieselbe Zaehlung",
           # datiert 02.12.2026 (emm1187): der Aufruf reicht zusaetzlich die
           # Mengenregel des Plans durch - weiter DIESELBE Zaehlung.
-          "return offener_bedarf(_br, build_mats, _erl2, regel)"
+          # datiert 29.12.2026 (emm1869): plus Merker, aendert keine Zahl
+          "return offener_bedarf(_br, build_mats, _erl2, regel, _merk1869)"
           in open("eve_trader/ui/mw_helpers.py", encoding="utf-8").read())
 
     # --- Zusammenlegen: Verdrahtung ------------------------------------
@@ -45973,29 +47247,38 @@ except Exception as _e651:
 # stehen in den Assets ohnehin nie. Ich habe das dem Nutzer zugesagt -
 # also wird es hier festgenagelt und nicht bloss behauptet.
 try:
-    _fz652 = open("eve_trader/ui/mw_bauplan_fenster.py",
-                  encoding="utf-8").read()
-    # Fenster bis zum `return` dieser Funktion - NICHT grosszuegiger:
-    # sonst koennte fremder Code die Anker erfuellen (dieselbe Falle wie
-    # bei aa322, nur umgekehrt).
-    _vs652 = _fz652.split("def _virtual_stock():")[1].split(
-        "return virt, n_ready, n_fresh, n_running, units")[0]
+    # datiert 29.12.2026 (emm1869): die Zaehlung steht jetzt in
+    # `mw_helpers.job_ware` (Fenster UND stiller Plan rufen sie) - die fuenf
+    # Zusagen werden deshalb AUSGEFUEHRT statt als Quelltext gesucht.
+    from eve_trader.ui.mw_helpers import job_ware as _jw652
+    _iso652 = lambda s: float(s) if s else None
+
+    def _w652(cid=1, meta=None, **kw):
+        _j = dict({"job_id": 5, "product_type_id": 7, "runs": 3}, **kw)
+        return _jw652({cid: [_j]}, {7: (70, 1, 10)},
+                      {1: 1000.0, 2: 3000.0} if meta is None else meta, {},
+                      _iso652, lambda j: float(j.get("end_date") or 9e9) < 1500)
     check("aa652 der Asset-Zeitstempel wird je Charakter geholt",
-          "asset_ts = esi._assets_meta.get(int(cid))" in _vs652)
+          (_w652(1, status="delivered", completed_date="2000")[0],
+           _w652(2, status="delivered", completed_date="2000")[0])
+          == ({7: 30}, {}))
     check("aa652 abgeliefert + schon im Hangar -> NICHT nochmal zaehlen",
-          "if not asset_ts or cd_ts <= asset_ts:" in _vs652
-          and _vs652.split("if not asset_ts or cd_ts <= asset_ts:"
-                           )[1].lstrip().startswith("continue"))
+          _w652(status="delivered", completed_date="1000")[0] == {}
+          and _w652(status="delivered", completed_date="2000",
+                    meta={})[0] == {})
     check("aa652 ... und der Riegel haengt wirklich an 'delivered'",
-          _vs652.find('if st == "delivered":')
-          < _vs652.find("if not asset_ts or cd_ts <= asset_ts:"))
+          _w652(status="ready", completed_date="900")[0] == {7: 30})
     check("aa652 'paused' zaehlt nicht mit (kann ewig stehen)",
-          'st not in ("ready", "delivered", "active")' in _vs652)
+          _w652(status="paused")[0] == {})
     # Gegenprobe: der laufende Job wird bewusst mitgezaehlt - genau das
     # loest das ESI-Nachhinken beim Nutzer (Haken sofort, ESI Minuten
     # spaeter). Faellt diese Zeile, ist emm652 inhaltlich gekippt.
     check("aa652 laufende Jobs zaehlen als Pipeline-Bestand",
-          'elif st == "active":' in _vs652 and "n_running += 1" in _vs652)
+          _w652(status="active")[0] == {7: 30}
+          and _w652(status="active")[4] == 1
+          and _w652(status="active", end_date="1200")[2] == 1
+          and "_jw1869(" in open("eve_trader/ui/mw_bauplan_fenster.py",
+                                 encoding="utf-8").read())
 except Exception as _e652:
     _fail.append(f"aa652: {type(_e652).__name__}: {_e652}")
 
@@ -46626,7 +47909,8 @@ try:
           "_cap_item, _rcap_item = self._bp_stand_fuer_plan(plan, type_id)"
           in _mt663
           and "per_item_cap=_cap_item," in _mt663
-          and "per_item_runs_cap=_rcap_item)" in _mt663)
+          # (30.12.2026, emm1872: dahinter steht jetzt `ganz_stufen`)
+          and "per_item_runs_cap=_rcap_item, ganz_stufen=" in _mt663)
     _bs663 = _mt663.split("def _bp_stand_fuer_plan(")[1].split("\n    def ")[0]
     check("aa663 der OFFENE Plan rechnet weiter live",
           'if not _ts:' in _bs663
@@ -46647,6 +47931,14 @@ try:
     check("aa663 Bremse 4: Gueltigkeit haengt am Einfrier-Zeitpunkt",
           "_mwh_bp_stand_lesen(" in _bs663 and "_runs, _ts)" in _bs663)
     # DER AUSWEG, und er darf den Einfrier-Bestand nicht anfassen.
+    from eve_trader.ui.mw_helpers import bp_cap_behalten as _bcb1886
+    eq("aa1886 Blaupausen nur kurz weg (Corp-Hangar ohne Director): die "
+       "Zahl der ORIGINALE bleibt (24 statt 0, 25 statt 15, auch mit EVEs "
+       "eigener Runs-Grenze), mehr als vorher gewinnt; verbrauchte KOPIEN "
+       "kommen nicht zurueck",
+       _bcb1886({2: 15, 3: 30, 4: 1}, {1: 24, 2: 25, 3: 20, 4: 6, 5: 8, 6: 9},
+                {4: 382, 5: 10, 6: 10}, {6: [10, 10]}, {4: 382, 6: 10}),
+       {1: 24, 2: 25, 4: 6})
     check("aa663 'Blaupausen laden' wirft den gehaltenen Stand weg",
           "def _bp_stand_verwerfen(self):" in _mt663)
     _fz663 = open("eve_trader/ui/mw_bauplan_fenster.py",
@@ -47035,7 +48327,8 @@ try:
           # haelt dabei fest, ob der NACHLAUF-Anteil dabei ist; nur
           # dann heisst der Text "add n runs".
           "_add747 = _nl_z747 + _hk_off_zeile" in _sc669
-          and "if _add747 > 0 and _schon_erledigt:" in _sc669)
+          # datiert 25.12.2026 (emm1650): `_durch1650` = Haken oder ESI.
+          and "if _add747 > 0 and _durch1650:" in _sc669)
     # Der Merker entsteht GENAU dort, wo auch der Marker "+n to run"
     # entsteht - also hoechstens einmal je Item.
     check("aa669 der Merker haengt am Marker, nicht an der Item-Karte",
@@ -47048,7 +48341,7 @@ try:
     # nachlegen" als erledigt - das Gegenteil ihrer Aussage.
     check("aa669 die Umstellung kommt NACH dem Haken-Strich",
           _sc669.index("if _ckey_item in _checked_set:")
-          < _sc669.index("if _add747 > 0 and _schon_erledigt:"))
+          < _sc669.index("if _add747 > 0 and _durch1650:"))
     check("aa669 ... und entstreicht ihre beiden Spalten wieder",
           "_f_nl.setStrikeOut(False)" in _sc669
           and "for _c_nl in (2, 3):" in _sc669)
@@ -47072,7 +48365,7 @@ try:
     # Runs, beschreiben die Spalten echte Arbeit - die darf der Nachlauf
     # nicht ueberschreiben, sonst verschwindet sie aus der Anzeige.
     # Fenster am Blockende verankert, nicht an einer Zeichenzahl.
-    _nl669 = _sc669.split("if _add747 > 0 and _schon_erledigt:")[1].split(
+    _nl669 = _sc669.split("if _add747 > 0 and _durch1650:")[1].split(
         "_cname_here = ")[0]
     # ANKER NACHGEZOGEN (emm747): der Knopf traegt jetzt Nachlauf UND
     # offene Haken-Differenz, die Aufteilung rechnet mit der Summe.
@@ -47647,7 +48940,8 @@ try:
     # ---- Der Dialog-Rechenweg reicht den Override durch ----
     _obd720 = _fn_src("open_build_detail") or ""
     check("aa720 open_build_detail reicht die Plan-Wahl als Parameter",
-          'opts.update(self._bau_jobcost_opts(override=_ov720))' in _obd720
+          # 24.12.2026 (emm1586): dazu der Kosten-Index des Plans
+          "override=_ov720, cost_idx=self._bd_plan_cost_idx()))" in _obd720
           and "self._bau_struct_opts_anwenden(" in _obd720
           and '_bd_struct_override", None) or None)' in _obd720)
     check("aa720 ein frischer Plan erbt keine Struktur-Wahl",
@@ -47693,7 +48987,7 @@ try:
     import types as _ty721
     _E721, _X721, _M721 = 100, 200, 300
 
-    class _D721:
+    class _D721(_Einf1817):
         _fehlbedarf_jetzt = MW._fehlbedarf_jetzt
         _rest_geliefert_jetzt = MW._rest_geliefert_jetzt
         _bd_echter_bestand = MW._bd_echter_bestand
@@ -47784,6 +49078,33 @@ try:
                           "ts": 2.0})
     eq("aa721 fremde Pipeline zaehlt auch beim GEFRORENEN Plan nicht",
        _fehlt721(_d721), {_X721: 10})
+    # (emm1806) E: der fremde Job gehoert nachweislich dem Fremdplan. Er
+    # braucht davon noch 18 von 25 -> nur 7 decken diesen Plan (Kauf 3);
+    # braucht er nichts mehr -> alles gedeckt; ohne Zuordnung, beim nicht
+    # eingefrorenen Plan nichts. (Ein abgeschlossener Fremdplan macht das
+    # Teil nicht mehr strittig - dann deckt sein Job wie immer.)
+    from eve_trader import store as _st1806
+    from eve_trader.ui.mw_helpers import MainWindowHelpers as _H1806
+    _alt1806 = (_st1806.job_zuordnung_alle, _H1806.plan_anspruch_mitlaufend)
+
+    def _e1806(rest, zu, frozen=True, **fp):
+        _st1806.job_zuordnung_alle = lambda: dict(zu)
+        _H1806.plan_anspruch_mitlaufend = staticmethod(lambda p: {_X721: rest})
+        try:
+            return _fehlt721(_D721(
+                {_E721: 1}, {_E721: [(_X721, 10)]}, {_X721: 25},
+                {} if frozen else _job721, jobs_alle=_job721,
+                saved_plans=[dict(_fp721, **fp)], open_plan_id=555,
+                frozen={"plan_snapshot": {"build_runs": {_E721: 1}},
+                        "ts": 2.0} if frozen else None))
+        finally:
+            _st1806.job_zuordnung_alle = _alt1806[0]
+            _H1806.plan_anspruch_mitlaufend = staticmethod(_alt1806[1])
+    eq("aa1806 laufender Job eines anderen Plans: es deckt nur, was jener "
+       "selbst nicht mehr braucht",
+       (_e1806(18, {42: 777}), _e1806(0, {42: 777}), _e1806(0, {}),
+        _e1806(0, {42: 777}, frozen=False)),
+       ({_X721: 3}, {}, {_X721: 10}, {_X721: 10}))
     # Verdrahtung: beide Leser derselben Fehlerklasse sind gebunden.
     _fb721 = _fn_src("_fehlbedarf_jetzt") or ""
     check("aa721 im_bestand ueberspringt umstrittene Items bei "
@@ -47911,10 +49232,18 @@ try:
           "self._bd_buy_hub_a = None" in _fn_src("open_build_detail")
           and "self._bd_mh_stand = {}" in _fn_src("open_build_detail")
           and "self._bd_multi_hub_an = False" in _fn_src("open_build_detail"))
+    # datiert 25.12.2026 (emm1645): das Laden steht jetzt an EINER Stelle
+    # (`plan_multi_hub`, auch fuer "Shopping for") - hier ausgefuehrt statt
+    # als Quelltextzeile gesucht.
+    from eve_trader.ui.mw_helpers import plan_multi_hub as _pmh722
     check("aa722 der Schalter gehoert zum Plan (speichern + laden, "
           "Alt-Plaene mit Hub A gelten als AN)",
           '"multi_hub_an": bool(getattr(' in _fen722
-          and '"multi_hub_an", bool(p.get("buy_hub_a"))' in _mw722)
+          and "self._bd_multi_hub_an = plan_multi_hub(p)" in _mw722
+          and [_pmh722(_p) for _p in (
+              {"buy_hub_a": "jita"}, {}, {"multi_hub_an": True},
+              {"multi_hub_an": False, "buy_hub_a": "jita"})]
+          == [True, False, True, False])
 except Exception as _e722:
     _fail.append(f"aa722: {type(_e722).__name__}: {_e722}")
 
@@ -48027,9 +49356,11 @@ except Exception as _e723:
 try:
     _fen724 = open("eve_trader/ui/mw_bauplan_fenster.py",
                    encoding="utf-8").read()
+    # 28.12.2026 (emm1815): der Rest ohne Angebot zaehlt jetzt mit - deshalb
+    # multihub_split_ganz (ruft selbst multihub_split, siehe aa1815).
     check("aa724 die Hub-Fracht entsteht aus dem Split (dieselben "
           "Bausteine wie Preisrechnung und Kopier-Knoepfe)",
-          "_sp_fr, _rest_fr = industry.multihub_split(" in _fen724
+          "_sp_fr = industry.multihub_split_ganz(" in _fen724
           and "_e_fr[1] += _n_fr * _v_fr * _rate_h" in _fen724)
     check("aa724 Posten ohne Hub-Order behalten den globalen Satz",
           '_hub_fr["_scanhub"] = [_fb_vol_mh, _fb_fr_mh]' in _fen724)
@@ -48092,7 +49423,9 @@ try:
           set(_b725) == {"a"} and _b725["a"] == {7: [(1.0, 5)]})
     check("aa725 Kopier-Knopf eines ungescannten Hubs warnt und kopiert "
           "nichts (statt alter Zwischenablage zu vertrauen)",
-          "if hub_key not in _books_h:" in _mw725
+          # DATIERT 25.12.2026 (emm1643): gefragt werden ALLE gescannten
+          # Buecher - ein Hub unter der Fracht-Pauschale ist gescannt.
+          "if hub_key not in self._bd_multihub_books(alle=True):" in _mw725
           and "{hub} has no scanned prices yet" in _mw725)
     check("aa725 Scan: zweiter Versuch, None = keine Antwort (nicht "
           "'keine Orders'), Ausfaelle gezaehlt",
@@ -48705,14 +50038,17 @@ try:
           "_alter_je_name[name] = float(_ag)" in _tb745
           and '"asset_alter_je_char": _alter_je_name' in _tb745)
     check("aa745 die Schrumpf-Meldung nennt die Uebergabe und das Alter",
-          "did you just " in _tb745
-          and "hand items to another character?" in _tb745
-          and "Stock data of the others is up to {min} min old." in _tb745
+          # DATIERT 24.12.2026 (emm1579): kuerzer, und statt des Alters
+          # der anderen steht da, wann es sich klaert.
+          # Kein erfundener Grund mehr: das Verschieben ist EIN Beispiel.
+          "Items handed to another character show up there in " in _tb745
+          and "Normal if you moved, sold, stacked or used items." in _tb745
           and "ESI only sent {jetzt} of {vor} stacks" not in _tb745)
     _k745 = __import__("eve_trader.sprache",
                        fromlist=["KATALOG"]).KATALOG["de"]
     check("aa745 beide Saetze sind zweisprachig, der alte ist raus",
-          "Stock data of the others is up to {min} min old." in _k745
+          "Items handed to another character show up there in about "
+          "{min} min." in _k745
           and "{name}: ESI only sent {jetzt} of {vor} stacks - press "
               "Refresh." not in _k745)
 except Exception as _e745:                               # pragma: no cover
@@ -49277,7 +50613,10 @@ try:
     _blk756 = _tb756.split("def _fill_bauplan_schedule(")[1].split(
         "\n    def ")[0]
     check("aa756 die Lauf-Zahl steht an der teilgestarteten Zeile",
-          "if R > 0 and _tid_a not in _lauf_gezeigt:" in _blk756
+          # datiert 24.12.2026 (emm1583): nur in Ruhe - eine Zeile in
+          # Arbeit sagt "started" (b1583), "running" war dort doppeldeutig.
+          "if (R > 0 and _bild1572 is None\n                            "
+          "and _tid_a not in _lauf_gezeigt):" in _blk756
           and '_txt("{r} \\u00b7 {n} running")' in _blk756)
     check("aa756 ... nur echte laufende Jobs, 'ready' zaehlt nicht",
           '_j.get("status") != "ready"' in _blk756.split(
@@ -49812,10 +51151,14 @@ try:
     # bei der Rotprobe zu emm765 - aa509 schlug an, dieser Anker nicht).
     _m765 = _bt764[_bt764.index("    def _jobs_seite_bauen(self):"):
                    _bt764.index("    def _jobs_seite_gezeigt(self):")]
-    _vor765 = _m765.index("self._jobs_vertrag_box = QFrame()")
+    # datiert 27.12.2026 (emm1759): Karte im neuen Rahmen
+    _vor765 = _m765.index("self._jobs_vertrag_box = PlanKarte()")
     _nach765 = _m765.index("self._jobs_raster = KartenRaster(")
-    _kachel765 = _m765.index("v.addWidget(self._jobs_summe_box)")
-    _hinw768 = _m765.index("v.addWidget(hinweis)")
+    # datiert 26.12.2026 (emm1683): der Hinweistext ist der Tooltip des
+    # Titels, die Zeile sitzt oben in der linken Haelfte.
+    _kachel765 = _m765.index("links.addWidget(self._jobs_summe_box)")
+    # datiert 28.12.2026 (emm1770): er haengt an der Lade-Karte rechts
+    _hinw768 = _m765.index('spalte, t("INDUSTRY JOBS")')
     # DATIERT AUF emm768: erst sass die Zeile zwischen Kacheln und
     # Raster, jetzt GANZ OBEN - Nutzer 30.10.2026: "bitte dann Open
     # Contracts KArte ganz oben anfügen". Die Zusicherung bleibt, dass
@@ -50097,12 +51440,14 @@ try:
               "class RasterSortierer")[1])
     check("aa775 das Raster kann umhaengen, ohne neu zu bauen",
           "def ordne_gruppen(self, gruppen):" in _bt775)
-    check("aa775 der Anordnen-Knopf ist ein Umschalter zum Anlassen",
-          "self._jobs_order_btn.setCheckable(True)" in _bt775
-          and "def _jobs_handsortierung_umschalten(self, an):" in _bt775)
-    check("aa775 die Anordnung wird nach dem Ablegen gespeichert",
-          "def _jobs_anordnung_merken(self, spalten):" in _bt775
-          and 'self.settings["jobs_karten_anordnung"] = _sp' in _bt775)
+    # UMGEDREHT 27.12.2026 (emm1712, Nutzer: "industry Jobs, der button
+    # arrange yourself, kann weg. brauche ich nichtmehr"). Vorher verlangten
+    # zwei Pruefungen hier Knopf und Speichern. Eine Anordnung von frueher
+    # gilt weiter (b1712).
+    check("aa1712 Industry jobs: kein Anordnen-Knopf, kein Ziehen mehr",
+          "_jobs_order_btn" not in _bt775 and "_jobs_sortierer" not in _bt775
+          and "jobs_karten_manuell" not in _bt775
+          and 'self.settings.get("jobs_karten_anordnung")' in _bt775)
     check("aa775 hoechstens 5 Spalten werden angefragt",
           "max_spalten=5" in _bt775)
 except Exception as _e775:                               # pragma: no cover
@@ -50468,10 +51813,11 @@ try:
           "sortIndicatorChanged.connect(self._deal_bars_sort_slot)" in _rd812)
     check("aa812 _deal_apply_bars nutzt den gemeinsamen Kern auf Spalte 19",
           "self._haenge_balken(self.deals_table," in _mw812)
-    # 6. Feinfilter-Raster: feste 4 je Reihe (560-px-Seitenspalte).
-    _af812 = _mw812[_mw812.index("def _apply_deal_filters"):]
-    _af812 = _af812[:_af812.index("def _preset_to_custom")]
-    check("aa812 Feinfilter packen fest 4 je Reihe", "cols = 4" in _af812)
+    # 6. Feinfilter: datiert 26.12.2026 (emm1687) zwei je Reihe in der Karte rechts.
+    _hs812 = _mw812[_mw812.index("def _handels_seite"):]
+    _hs812 = _hs812[:_hs812.index("\n    def ", 10)]
+    check("aa812 Feinfilter packen fest 2 je Reihe",
+          "for i in range(0, len(fein), 2)]" in _hs812)
 except Exception as _e812:                               # pragma: no cover
     _fail.append(f"aa812 Daytrade-Kur: {type(_e812).__name__}: {_e812}")
 
@@ -50492,7 +51838,7 @@ try:
           _bew814.index('t("still falling")')
           < _bew814.index('t("clearly worth it")'))
     check("aa814 Dump-Verdacht ist ebenfalls Vorbehalt",
-          _bew814.index('t("suspected dump (volume spike)")')
+          _bew814.index('t("suspected dump")')
           < _bew814.index('t("clearly worth it")'))
     _m814 = __import__("re").search(r"_SWING_STD\s*=\s*(\[[^\]]*\])", _mw814)
     check("aa814 Rating (12) steht in der Swing-Vorgabe",
@@ -50512,8 +51858,8 @@ try:
     _bh814 = _mw814[_mw814.index("def _build_hold_tab"):]
     _bh814 = _bh814[:_bh814.index("def _build_build_tab")
                     if "def _build_build_tab" in _bh814 else len(_bh814)]
-    check("aa814 Feinfilter packen fest 4 je Reihe",
-          "r = (i // 4) * 2" in _bh814)
+    check("aa814 (emm1687) Swing gibt seine Feinfilter in die gemeinsame Karte",
+          "fein=hcontrols" in _bh814)
     check("aa814 der Order-Tiefe-Kasten ist fuer Swing versteckt "
           "(Nutzer: 'ja unsichtbar machen')",
           'or key == "swing"' in _mw814)
@@ -50539,10 +51885,10 @@ try:
     check("aa815 die Bewertung liest arb_ziel_ueber (keine zweite Formel)",
           "self.arb_ziel_ueber(d)" in _bew815)
     check("aa815 unrealistischer Zielpreis steht VOR der Guete-Stufe",
-          _bew815.index('t("destination price unrealistic")')
+          _bew815.index('t("price unrealistic")')
           < _bew815.index('t("clearly worth it")'))
     check("aa815 duennes Ziel-Volumen steht VOR der Guete-Stufe",
-          _bew815.index('t("destination hardly traded")')
+          _bew815.index('t("hardly traded there")')
           < _bew815.index('t("clearly worth it")'))
     # 2. Geschaetzter Zielpreis gibt None - sonst bestaetigte der
     #    Vergleich nur sich selbst (der Preis IST der Historien-Schnitt).
@@ -50583,8 +51929,8 @@ try:
     check("aa815 _rg_apply_bars nutzt den gemeinsamen Kern auf Spalte 11",
           "self._haenge_balken(self.rg_table," in _mw815)
     _br815 = _mw815[_mw815.index("def _build_region_tab"):]
-    check("aa815 Feinfilter packen fest 3 je Reihe",
-          "r = (i // 3) * 2" in _br815[:_br815.index("def ", 100)])
+    check("aa815 (emm1687) Regional gibt seine Feinfilter in die gemeinsame Karte",
+          "fein=controls" in _br815[:_br815.index("def ", 100)])
 except Exception as _e815:                               # pragma: no cover
     _fail.append(f"aa815 Regional-Kur: {type(_e815).__name__}: {_e815}")
 
@@ -50709,8 +52055,20 @@ try:
     _pos9 = next(p for p in _de824["positionen"] if p["tid"] == 9)
     eq("aa824 geteilte Position addiert ueber die Fits (2+3 je Schiff)",
        _pos9["je_fit"], 5)
-    eq("aa824 Doctrine-Deckung: das schwaechste Fit entscheidet",
-       _de824["fits"], min(f["fits"] for f in _de824["je_fit"]))
+    # (28.12.2026, emm1809) vorher: das schwaechste Fit fuer sich = 10. Beide
+    # Fits zusammen brauchen 5 Munition je Satz, da liegen 49.
+    eq("aa1809 Doctrine-Deckung: komplette Saetze, ein geteiltes Teil zaehlt "
+       "nur einmal", (_de824["fits"], _de824["pct"],
+                      [f["fits"] for f in _de824["je_fit"]]),
+       (9, 90.0, [10, 10]))
+    _dg824 = _md824.doctrine_deckung(
+        {"name": "D", "ziel": 10, "fits": [
+            {"schiff": "A", "name": "", "posten": [[7, 1]]},
+            {"schiff": "B", "name": "", "posten": [[8, 1]]}]},
+        {7: {"sell": [(1.0, 100)]}, 8: {"sell": [(1.0, 4)]}},
+        {7: 1.0, 8: 1.0})
+    eq("aa1809 ... ohne geteilte Teile entscheidet das schwaechste Fit",
+       (_dg824["fits"], _dg824["pct"]), (4, 40.0))
     check("aa824 Reichweite erfindet ohne Volumen keine Zahl",
           _md824.reichweite_tage(100, None) is None
           and _md824.reichweite_tage(100, 0) is None
@@ -51161,6 +52519,10 @@ try:
     class _FakeMW828:
         _bd_recipes = None                  # voriger Dialog: nichts da
         _bd_invention_skills_map = {890: {"encryption": 1, "science": [2]}}
+
+        @staticmethod
+        def _inv_pflicht_skills(_t1):       # 28.12.2026: gefragt seit emm1821
+            return {}
 
         @staticmethod
         def _bau_invention_skill_modifier(_t1):
@@ -52222,7 +53584,7 @@ try:
     check("aa838 die Spalte steht im Tabellenkopf",
           't("Jita sell")' in _mw838)
     check("aa838 und ist von Haus aus eingeschaltet",
-          "_BP_STD = {6, 8, 10, 11, 16, 17, 18, 22}" in _mw838)
+          "_BP_STD = {6, 8, 10, 11, 14, 16, 17, 18, 22}" in _mw838)   # emm1692: + Ort
     # Am Jita-Hub waere sie eine Verdoppelung - dann aus. Aber NUR aus:
     # wer hier auch einblendet, ueberschreibt die Spaltenwahl des Nutzers
     # bei jedem Neuladen.
@@ -52386,8 +53748,12 @@ try:
     eq("aa839 kein Engpass, wenn es genau aufgeht",
        _k839c["short_materials"], [])
     # Markt-Absorption: 30 Tage mit Volumen 101..130 -> 115,5 am Tag.
-    _hist839 = [{"date": f"2026-10-{_d:02d}", "volume": 100 + _d}
-                for _d in range(1, 31)]
+    # (24.12.2026, emm1625) gezaehlt werden die letzten 30 KALENDERTAGE -
+    # feste Oktober-Daten waeren je nach Testtag zu alt.
+    import datetime as _dt839
+    _heute839 = _dt839.datetime.now(_dt839.timezone.utc).date()
+    _hist839 = [{"date": (_heute839 - _dt839.timedelta(days=31 - _d)).isoformat(),
+                 "volume": 100 + _d} for _d in range(1, 31)]
     _abs839 = _I839.market_absorption(_hist839)
     eq("aa839 die Markt-Absorption mittelt richtig",
        round(_abs839["avg_daily"], 1), 115.5)
@@ -52524,6 +53890,9 @@ try:
     # war der obere Bereich ein schmaler Streifen - Stretch-Faktoren
     # wirken erst beim Ziehen, die Anfangsverteilung kommt aus den
     # sizeHints, und eine zugeklappte Karte ist winzig.
+    # (21.12.2026: emm1504 hatte die Teilung entfernt, emm1518 hat sie am
+    # selben Tag auf Wunsch des Nutzers zurueckgebracht - die beiden
+    # Pruefungen stehen wieder wie vorher.)
     check("aa841 beide Splitter-Seiten sind unkollabierbar",
           "split.setCollapsible(0, False)" in _ms841
           and "split.setCollapsible(1, False)" in _ms841)
@@ -52543,7 +53912,9 @@ try:
     # (3) FEHLENDE ICONS WERDEN EINMAL NACHGEHOLT - _table_icon merkt
     # nur vor; ohne den Nachtrag blieben die Zellen fuer immer leer.
     check("aa841 der Icon-Nachtrag haengt am Render",
-          "self._icon_prefetch_pending(self._ms_render)" in _ms841)
+          # 29.12.2026 (emm1830): ueber `_ms_bilder_nach` - solange niemand
+          # auf die Seite schaut, wird erst beim Oeffnen gezeichnet
+          "self._icon_prefetch_pending(self._ms_bilder_nach)" in _ms841)
     # (4) ZWEISPRACHIG (Arbeitsregel 6).
     from eve_trader import sprache as _spr841
     _kat841 = _spr841.KATALOG.get("de", {})
@@ -52900,8 +54271,12 @@ try:
           'd.get("zuletzt_handel_tage")' in _fn_src("_render_hold"))
     check("aa849 Regional liest die Ziel-Frische",
           'd.get("target_frisch")' in _src_txt)
-    check("aa849 eingeschlafene Ziele (>14 T) sind keine Top-Picks",
-          'd["target_frisch"] > 14' in _src_txt)
+    # datiert 26.12.2026 (emm1688): "eingeschlafene Ziele sind keine
+    # Top-Picks" entfaellt - "Top 15" (und das kurze Cockpit) gibt es nicht
+    # mehr; die Frische-Ampel an der Zeile bleibt.
+    check("aa849 (emm1688) die vier Handels-Reiter haben KEIN Cockpit",
+          ".cockpit()" not in _fn_src("_handels_seite")
+          and "_handel_cockpit" not in _src_txt)
     from eve_trader import sprache as _spr849
     _kat849 = _spr849.KATALOG.get("de", {})
     check("aa849 beide Ampel-Texte im Katalog",
@@ -53056,6 +54431,28 @@ except Exception as _e861:                               # pragma: no cover
     _fail.append(f"aa861 Knopfbreiten: {type(_e861).__name__}: {_e861}")
 
 
+# ---------------------------------------------------------------- (aa1891)
+# WO EVE MOMA ZUSATZ-RUNS VERLANGT, FRAGT ES VORHER, OB NUR EIN HANGAR-STAND
+# FEHLT (Nutzer 30.12.2026). Gegen das MUSTER (Regel 9b): jede Datei-Stelle
+# mit "more run(s) needed" / "+n to run" steht hinter der Frage `_wartet`
+# (der Stufenkopf zaehlt `_stage_nachlauf1650`: nur Zeilen, die sie verneint).
+try:
+    _fehl1891 = []
+    for _d1891 in ("main_window.py", "mw_bauplan_tabs.py"):
+        _z1891 = open(os.path.join("eve_trader", "ui", _d1891),
+                      encoding="utf-8").read().split("\n")
+        for _i1891, _x1891 in enumerate(_z1891):
+            if (("more run(s) needed\")" in _x1891
+                 or "\"+{n} to run\")" in _x1891)
+                    and not any(_w in "\n".join(
+                        _z1891[max(0, _i1891 - 130):_i1891 + 3])
+                        for _w in ("_wartet", "_stage_nachlauf1650"))):
+                _fehl1891.append((_d1891, _i1891 + 1))
+    eq("aa1891 keine Stelle verlangt Zusatz-Runs, ohne vorher nach dem "
+       "Hangar-Stand zu fragen", _fehl1891, [])
+except Exception as _e1891:                               # pragma: no cover
+    _fail.append(f"aa1891: {type(_e1891).__name__}: {_e1891}")
+
 # ---------------------------------------------------------------- (aa863)
 # Assets-Reiter (Nutzer 08.11.2026): "alle Stationen/Strukturen der
 # charaktere und was darin fuer Items sind" + Live-Suche ("Retribution"
@@ -53096,6 +54493,33 @@ try:
           and _ca863.suche_filter(_je863, _nm863, "freight retri") == {})
     check("aa863 suche_filter: leerer Text laesst alles durch",
           _ca863.suche_filter(_je863, _nm863, "   ") == _je863)
+    # (emm1890) WORIN es liegt - Container im Flottenhangar eines Capitals,
+    # Module je Schiff EIN Platz, Summe der Plaetze = Menge am Ort
+    _a1890 = _assets863 + [
+        {"item_id": 10, "type_id": 23911, "quantity": 1,
+         "location_id": 60003760, "location_flag": "Hangar"},
+        {"item_id": 11, "type_id": 33003, "quantity": 1,
+         "location_id": 10, "location_flag": "FleetHangar"},
+        {"item_id": 12, "type_id": 34, "quantity": 9,
+         "location_id": 11, "location_flag": "AutoFit"},
+        {"item_id": 13, "type_id": 2281, "quantity": 1,
+         "location_id": 10, "location_flag": "MedSlot0"},
+        {"item_id": 14, "type_id": 2281, "quantity": 1,
+         "location_id": 10, "location_flag": "MedSlot3"},
+        {"item_id": 15, "type_id": 2281, "quantity": 5,
+         "location_id": 60003760, "location_flag": "AssetSafety"}]
+    _p1890 = _ca863.orte_plaetze(_a1890)
+    check("aa1890 Tritanium: im Container und im Container im Flottenhangar",
+          _p1890[60003760][34] == {((2, 33003, ""),): 50,
+                                   ((11, 33003, ""), (10, 23911, "fleet")): 9})
+    check("aa1890 Module eines Schiffs sind EIN Platz, Asset Safety heisst so",
+          _p1890[60003760][2281] == {((10, 23911, "fitted"),): 2,
+                                     ((0, 0, "safety"),): 5})
+    check("aa1890 die Plaetze ergeben zusammen genau die Menge am Ort",
+          {o: {t_: sum(w.values()) for t_, w in je.items()}
+           for o, je in _p1890.items()} == _ca863.orte_mengen(_a1890))
+    check("aa1890 gefragt wird nur nach Containern und Schiffen",
+          _ca863.behaelter_ids(_p1890) == {2, 10, 11})
 except Exception as _e863:                               # pragma: no cover
     _fail.append(f"aa863 Assets-Rechnung: {type(_e863).__name__}: {_e863}")
 
@@ -53362,9 +54786,12 @@ try:
     check("aa870 der Hub-Scan reicht frische Preise sofort ans "
           "Portfolio weiter (nur fuer die Portfolio-Quelle)",
           "store.hub_source(hub_id) == store.get_hub_source()" in _ds870
-          and "self._prices = self._hub_preise()" in _ds870
-          and _ds870.split("store.hub_source(hub_id)")[1]
-              .count("self._recompute()") >= 1)
+          # 27.12.2026 (emm1720): die Preise liest der Scan-Job schon
+          # selbst, und gerechnet wird in Teilen - das Fenster stand 3 s.
+          and 'self._prices = vorab.get("preise") or self._hub_preise()'
+          in _ds870
+          and _ds870.split("self._prices = vorab")[1]
+              .count("self._recompute_sanft()") >= 1)
 except Exception as _e870:                               # pragma: no cover
     _fail.append(f"aa870 Portfolio ohne Preise: {type(_e870).__name__}: {_e870}")
 
@@ -53454,9 +54881,12 @@ except Exception as _e872:                               # pragma: no cover
 try:
     # (1) Stammdaten werden durchgereicht, nicht je Zeile neu geholt.
     _pq873 = _fn_src("_pf_price_source_ok")
-    check("aa873 die Preisquelle nimmt ein fertiges Scan-Label an",
-          "def _pf_price_source_ok(self, lbl=None):" in _pq873
-          and "if lbl is None:" in _pq873)
+    # datiert 24.12.2026 (emm1607): kein Label mehr - gemerkt wird jetzt der
+    # Preisstand des Hubs, damit nicht jede Zeile die Datenbank fragt.
+    check("aa873 der Preisstand des Hubs wird gemerkt, nicht je Zeile gelesen",
+          "self._hub_preis_stand()" in _pq873
+          and "return _m[2]" in _fn_src("_hub_preis_stand").split(
+              "store.get_hub_source()")[0])
     _sr873 = _fn_src("_sell_ready")
     check("aa873 _sell_ready nimmt die geprueften Quelle entgegen",
           "def _sell_ready(self, h, quelle_ok=None):" in _sr873
@@ -53467,7 +54897,7 @@ try:
           and "if chars is None:" in _of873)
     _rp873 = _fn_src("_render_portfolio")
     check("aa873 der Render holt beides EINMAL und reicht es durch",
-          "_lbl873 = store.get_scan_label()" in _rp873
+          "_quelle_ok873 = self._pf_price_source_ok()" in _rp873
           and "_chars873 = store.list_characters()" in _rp873
           and "self._sell_ready(h, _quelle_ok873)" in _rp873
           and "_chars873)" in _rp873
@@ -53720,7 +55150,9 @@ try:
     import time as _t878
     _nl878 = _fn_src("refresh_all")
     check("aa878 die Mediane kommen aus EINER Sammelabfrage",
-          "store.get_histories(held_ids, config.FORGE_REGION)" in _nl878
+          # datiert 25.12.2026 (emm1657): dieselbe EINE Abfrage, nur noch
+          # ueber das Fenster, das `trend_stats` rechnet (`ab=`)
+          "store.get_histories(held_ids, config.FORGE_REGION," in _nl878
           and "store.fresh_history_type_ids(" in _nl878)
     # emm900 geht weiter als emm878: diese Phase loest JETZT GAR KEINEN
     # Abruf mehr aus, auch nicht fuer veraltete Items. Sie sammelt sie
@@ -53894,7 +55326,10 @@ try:
               # (die drei Vergleiche unten) Zeichen fuer Zeichen gleich
               # bleiben. Der Block wird echt ausgefuehrt, also muessen beide
               # Namen da sein.
-              "_sm_je1291": _sm882, "sell_order_merken": _som882}
+              "_sm_je1291": _sm882, "sell_order_merken": _som882,
+              # datiert 28.12.2026 (emm1769): der Block merkt sich, bei wem
+              # EVE aussetzte; dessen letzter Stand gilt danach weiter.
+              "_ausfall1769": {}}
     exec(_src882, _ns882)                                     # noqa: S102
 
     # --- ALTER Weg als Referenz (Stand vor emm882, unveraendert) -------
@@ -54188,7 +55623,9 @@ try:
     _spr883 = open("eve_trader/sprache.py", encoding="utf-8").read()
     check("aa883 beide neuen Texte stehen zweisprachig im Katalog (Regel 6)",
           '" (?)": " (?)",' in _spr883
-          and "NICHT BEST\\u00c4TIGT." in _spr883)
+          # datiert 28.12.2026 (emm1769): der Text steht dort jetzt mit
+          # echten Umlauten
+          and "NICHT BEST\u00c4TIGT." in _spr883)
 except Exception as _e883:                               # pragma: no cover
     _fail.append(f"aa883 unbestaetigte Intervall-Uhr: "
                  f"{type(_e883).__name__}: {_e883}")
@@ -54371,7 +55808,9 @@ try:
           "aus (dieselbe Regel wie bei jeder Zeile ohne Nachbesserung)",
           '"flag": False, "newp": 0.0, "best_sell": 0.0,' in _mw884)
     check("aa884 'Next' laeuft nie auf eine erledigte Order zu",
-          'if r["flag"] and not r.get("loss")]' in _mw884)
+          # (24.12.2026, emm1629) dazu: "Fees eat the profit" ueberspringen
+          'if r["flag"] and not r.get("loss")\n' in _mw884
+          and 'and not r.get("fee_wiped_out")]' in _mw884)
     check("aa884 erledigte Zeilen stehen IMMER unten - vor dem Sortieren "
           "abgetrennt, danach angehaengt",
           '_erl884 = [r for r in rows if r.get("erledigt884")]' in _mw884
@@ -54538,37 +55977,23 @@ except Exception as _e885:                               # pragma: no cover
 # Einstellungen.
 try:
     _fs886 = _fn_src("_build_firesales_tab")
-    check("aa886 Firesales hat das zweispaltige Geruest wie die anderen",
-          "outer = QHBoxLayout(w)" in _fs886
-          and "content = QWidget()" in _fs886
-          and "root = QVBoxLayout(content)" in _fs886)
-    check("aa886 und haengt eine Werkzeugleiste an - dieselbe Funktion, "
-          "die Daytrade, Swing Trade und Regional benutzen",
-          "self._build_tool_rail([" in _fs886)
-    check("aa886 der Scan-Knopf steht in der Leiste unter DEALS",
-          't("DEALS"), theme.AMBER, [self.fs_go]' in _fs886)
-    check("aa886 ... und NICHT mehr in der Kopfzeile",
-          "kopf.addWidget(self.fs_go)" not in _fs886)
-    check("aa886 der Inhalt bekommt den Platz, die Leiste nur ihre Breite",
-          "outer.addWidget(content, 1)" in _fs886)
-    check("aa886 der Knopf sieht aus wie die Scan-Knoepfe der anderen "
-          "Reiter (gleiche Hoehe, gleiche Schrift)",
-          "self.fs_go.setMinimumHeight(40)" in _fs886
-          and 'self.fs_go.setStyleSheet(\n            "font-size:15px; '
-              'font-weight:800; padding:8px 12px;")' in _fs886)
-    # DIE GRUPPEN-GRAMMATIK ist bei allen vier Reitern dieselbe.
-    for _name886, _fn886 in (("Daytrade", "_build_deals_tab"),
+    # datiert 26.12.2026 (emm1687): das Geruest ist jetzt `_handels_seite`, der
+    # Scan-Knopf steht wie "Load deals" oben (Nutzer: "Load deals soll auch
+    # natuerlich oben sein").
+    for _name886, _fn886 in (("Firesales", "_build_firesales_tab"),
+                             ("Daytrade", "_build_deals_tab"),
+                             ("Swing", "_build_hold_tab"),
                              ("Regional", "_build_region_tab")):
-        _q886 = _fn_src(_fn886)
-        if _q886:
-            check(f"aa886 Vergleich {_name886}: benutzt dieselbe Leiste",
-                  "self._build_tool_rail([" in _q886)
+        check(f"aa886 {_name886}: dasselbe Geruest wie die anderen",
+              "self._handels_seite(" in _fn_src(_fn886))
+    check("aa886 der Scan-Knopf ist der Lade-Knopf der Seite",
+          "self.fs_hilfe_btn, self.fs_go, self.fs_search" in _fs886)
     # KEIN EINKAUFSWAGEN: Firesales kauft ganze Contracts, keine
     # Einzelposten. Ein leerer Wagen waere Gleichheit im Aussehen und
     # eine Luege in der Sache (Regel 1).
     check("aa886 Firesales bekommt KEINEN Einkaufswagen - dort kauft man "
           "ganze Contracts, keine Einzelposten",
-          "_wagen_block" not in _fs886)
+          "_wagen_block" not in _fs886 and "wagen=" not in _fs886)
 except Exception as _e886:                               # pragma: no cover
     _fail.append(f"aa886 Firesales-Leiste: {type(_e886).__name__}: {_e886}")
 
@@ -54900,16 +56325,20 @@ try:
     eq("aa908 der Skill Advanced Broker Relations ist bekannt",
        _esi908.SKILL_ADV_BROKER_RELATIONS, 16597)
     eq("aa908 Relist-Rabatt ohne Skill: 50 %", _cfg908.relist_rabatt(0), 0.50)
-    eq("aa908 ... auf Level V: 75 %", _cfg908.relist_rabatt(5), 0.75)
-    eq("aa908 ... Level 3 dazwischen", _cfg908.relist_rabatt(3), 0.65)
+    # datiert 23.12.2026 (emm1543): 6 statt 5 Punkte je Level - an seinem
+    # Wallet gemessen (45 Buchungen genau 0,20 x volle Broker Fee auf
+    # Level V). Vorher: 0.75 / 0.65 / 0.75.
+    eq("aa908 ... auf Level V: 80 %", _cfg908.relist_rabatt(5), 0.80)
+    eq("aa908 ... Level 3 dazwischen", _cfg908.relist_rabatt(3), 0.68)
     check("aa908 unsinnige Level werden gekappt",
-          _cfg908.relist_rabatt(-2) == 0.50 and _cfg908.relist_rabatt(99) == 0.75)
+          _cfg908.relist_rabatt(-2) == 0.50 and _cfg908.relist_rabatt(99) == 0.80)
     # PREISSENKUNG: nur der rabattierte Relist-Teil.
     # 10 Mio -> 9,5 Mio, Broker 3 %, ABR 0: 0.5 * 0.03 * 9'500'000
     eq("aa908 Senkung ABR 0 = (1-0,5)*3%*9,5 Mio",
        round(_cfg908.relist_gebuehr(10e6, 9.5e6, 3.0, 0), 2), 142500.0)
-    eq("aa908 Senkung ABR 5 = (1-0,75)*3%*9,5 Mio",
-       round(_cfg908.relist_gebuehr(10e6, 9.5e6, 3.0, 5), 2), 71250.0)
+    # datiert 23.12.2026 (emm1543): vorher (1-0,75) = 71'250.
+    eq("aa908 Senkung ABR 5 = (1-0,80)*3%*9,5 Mio",
+       round(_cfg908.relist_gebuehr(10e6, 9.5e6, 3.0, 5), 2), 57000.0)
     # ERHOEHUNG: zusaetzlich der VOLLE Satz auf die Differenz.
     # 10 -> 11 Mio: 0.03*1 Mio + 0.5*0.03*11 Mio = 30'000 + 165'000
     eq("aa908 Erhoehung kostet zusaetzlich den vollen Satz auf die Differenz",
@@ -54935,7 +56364,7 @@ try:
                    encoding="utf-8").read()
     check("aa908 Rabatt und Untergrenze stehen als Konstanten da",
           "RELIST_RABATT_BASIS = 0.50" in _src908
-          and "RELIST_RABATT_JE_LEVEL = 0.05" in _src908
+          and "RELIST_RABATT_JE_LEVEL = 0.06" in _src908   # emm1543
           and "GEBUEHR_MINIMUM_ISK = 100.0" in _src908)
 
     # ---- DER ZAEHLER, AN EINER ECHTEN DATENBANK ----------------------
@@ -54999,6 +56428,15 @@ try:
             [(111, 80.001, 10)], broker_pct=3.0)
         eq("aa907 ein Tausendstel ISK ist keine Aenderung",
            _r7[111]["mod_count"], 2)
+        # (7b) (emm1803) PREIS GERADE UNBEKANNT (Orderbuch ausgefallen).
+        _r7b = _sto907.order_preise_abgleichen(
+            [(111, None, 10), (777, None, 5)], broker_pct=3.0)
+        _r7c = _sto907.order_preise_abgleichen(
+            [(111, 80.0, 10), (777, 5.0, 5)], broker_pct=3.0)
+        eq("aa1803 ohne Preis zaehlt nichts, und der naechste gleiche Preis "
+           "auch nicht", [(_x[111]["mod_count"], _x[777]["mod_count"],
+                           _x[777]["gebuehr"]) for _x in (_r7b, _r7c)],
+           [(2, 0, 0.0), (2, 0, 0.0)])
         # (8) DER SKILL WIRKT WIRKLICH.
         _sto907.order_preise_abgleichen([(444, 1e6, 100)], broker_pct=3.0)
         _o907 = _sto907.order_preise_abgleichen(
@@ -55164,12 +56602,17 @@ try:
     _st918 = open(os.path.join(_ROOT, "eve_trader", "ui",
                                "mw_bauplan_tabs.py"), encoding="utf-8").read()
     check("aa918 der Seitentitel STOCK LOCATIONS ist Amber",
-          'titel = QLabel(t("STOCK LOCATIONS"))\n'
-          '        # AMBER WIE JEDE ANDERE UEBERSCHRIFT' in _st918
-          and 'f"color:{theme.AMBER};")' in _st918)
+          # datiert 26.12.2026 (emm1683): alle Seitentitel kommen aus
+          # EINER Stelle, und die ist Amber - seit 28.12.2026 (emm1770) die
+          # Lade-Karte rechts wie in den Handels-Reitern.
+          _re51.search(r'self\._lade_karte\(spalte, t\(\s*"STOCK LOCATIONS"\)',
+                    _st918) is not None
+          and "HoloKarte(titel, amber=True)" in _fn_src("_lade_karte"))
     check("aa918 die Ortsnamen der Karten stehen in Textfarbe",
-          "theme.RED if fehlt else theme.TEXT" in _st918
-          and "theme.RED if fehlt else theme.CYAN" not in _st918)
+          # datiert 27.12.2026 (emm1759): der NAME bleibt in Textfarbe; nur
+          # die Winkel des neuen Rahmens sind cyan (Bild vom Nutzer bestaetigt)
+          "titel_stil(name, QColor(theme.RED if fehlt else theme.TEXT))"
+          in _st918)
 except Exception as _e918:                               # pragma: no cover
     _fail.append(f"aa918 Cyan ruhiger: {type(_e918).__name__}: {_e918}")
 
@@ -55346,9 +56789,15 @@ try:
           '_ob914.setData(Qt.UserRole + 1, int(tx["type_id"]))' in _rt914
           and '_ob914.setData(Qt.UserRole + 2, tx.get("character_id"))'
           in _rt914)
-    check("aa914 die Zelle ist cyan und sitzt in Spalte 7",
-          "_ob914.setForeground(QColor(theme.CYAN))" in _rt914
-          and "self.tx_table.setItem(i, 7, _ob914)" in _rt914)
+    # datiert 26.12.2026 (emm1659): die Zelle ist nicht mehr cyaner Text,
+    # sondern wird als Knopf GEMALT (Nutzer: "lass es so aussehen wie alle
+    # andere market openers"). Das Aussehen misst b1659 am Bildpunkt.
+    check("aa914 die Zelle sitzt in Spalte 7 und wird als Knopf gemalt",
+          # datiert 28.12.2026 (emm1822): erst gesammelt, dann eingesetzt
+          "_fertig1822.append((i, 7, _ob914))" in _rt914
+          and "self.tx_table.setItem(i, col, it)" in _rt914
+          and "self.tx_table.setItemDelegateForColumn(7, self._tx_open1659)"
+          in _fn_src("_build_transactions_tab"))
     _bt914 = _fn_src("_build_transactions_tab")
     eq("aa914 EINE cellClicked-Verbindung an der Tabelle",
        _bt914.count("self.tx_table.cellClicked.connect("), 1)
@@ -55554,6 +57003,21 @@ try:
         eq("aa905 ... merkt sich aber alle Orte",
            _w1.settings.get("lager_orte_bekannt"), ["1234", "60003760"])
 
+        # (emm1820) EIN LEERER ODER UNVOLLSTAENDIGER ERSTER ABRUF ZAEHLT
+        # NICHT als erste Begegnung - sonst waeren danach alle Orte "neu".
+        _w1820 = _Fake905({})
+        _f905(_w1820, [])
+        _w1820._lager_daten = {"failed": ["X"]}
+        _f905(_w1820, _orte905[:1])
+        _w1820._lager_daten = {"failed": []}
+        eq("aa1820 Stock locations: war der erste Abruf leer oder "
+           "unvollstaendig, bleibt beim naechsten trotzdem alles an",
+           (_f905(_w1820, _orte905), _w1820.settings.get("lager_orte_aus")),
+           (([], []), None))
+        eq("aa1820 ... gemerkt (und gespeichert) erst beim vollstaendigen",
+           len(_gespeichert905), 2)
+        _gespeichert905.pop()            # zaehlt unten in (6) nicht mit
+
         # (2) NICHTS NEU: nichts passiert.
         eq("aa905 bekannte Orte aendern nichts", _f905(_w1, _orte905), ([], []))
 
@@ -55659,7 +57123,11 @@ try:
     # DIE ZEILE WIRD UEBER DIE type_id GEFUNDEN, nicht ueber den Index:
     # die Tabelle laesst sich sortieren.
     check("aa902 der Delegate erkennt die Zeile an der type_id",
-          "index.sibling(index.row(), 0).data(self.ROLLE)" in _src902d)
+          # datiert 28.12.2026 (emm1769): dieselbe Zelle nennt auch die
+          # Order - zwei Orders auf ein Item leuchteten beide
+          "_i0 = index.sibling(index.row(), 0)" in _src902d
+          and "_q = _i0.data(self.ROLLE)" in _src902d
+          and "_i0.data(self.ROLLE + 1) != self.oid" in _src902d)
     check("aa902 ... und malt nur, wenn eine gesetzt ist",
           "if self.tid is not None:" in _src902d)
     check("aa902 der Text wird danach normal gezeichnet",
@@ -55679,7 +57147,8 @@ try:
     check("aa902 alle anderen Tabellen werden zuerst geloescht",
           "_d903.tid = None" in _hl902
           and 0 <= _hl902.find("_d903.tid = None")
-          < _hl902.find("self._aktiv_delegate903(table).tid = tid"))
+          # datiert 28.12.2026 (emm1769): Item UND Order werden gesetzt
+          < _hl902.find("_dg1769.tid, _dg1769.oid = tid, oid"))
     check("aa902 der Delegate wird nur einmal je Tabelle gesetzt",
           "isinstance(_d, AktiveZeileDelegate)" in _dg902)
 except Exception as _e902:                               # pragma: no cover
@@ -55724,11 +57193,14 @@ try:
     # Je Tabelle: der Zeichner muss gesetzt sein UND der Ton ueber die
     # Rolle gehen. Fehlt eines von beidem, bleibt die Zeile grau - genau
     # der Zustand, den der Nutzer gemeldet hat.
+    # datiert 26.12.2026 (emm1687): die drei Handels-Tabellen toenen keine Zeile mehr,
+    # "Top 15" ist weg - uebrig ist die Blaupausen-Tabelle.
+    check("aa904 (emm1687) die Handels-Tabellen toenen keine Zeile mehr",
+          not any("TON_ROLLE" in _fn_src(_f) or ".setBackground(" in _fn_src(_f)
+                  for _f in ("_render_deals", "_render_hold",
+                             "_render_arbitrage")))
     for _fn904, _tb904, _ton904 in (
-            ("_render_deals", "self.deals_table", "tint"),
-            ("_reload_my_blueprints", "_tbl", "_inv_tint"),
-            ("_render_hold", "self.hold_table", "tint"),
-            ("_render_arbitrage", "self.rg_table", "tint")):
+            ("_reload_my_blueprints", "_tbl", "_inv_tint"),):
         _q904 = _fn_src(_fn904)
         check(f"aa904 {_fn904}: der Zellton-Zeichner wird gesetzt",
               f"self._ton_delegate904({_tb904})" in _q904)
@@ -56050,7 +57522,8 @@ try:
     check("aa900 ... und startet dort auch keinen Thread-Pool mehr",
           "ThreadPoolExecutor" not in _phase900)
     check("aa900 ... sie rechnet nur aus EINER Sammelabfrage",
-          "store.get_histories(held_ids, config.FORGE_REGION)" in _phase900)
+          # datiert 25.12.2026 (emm1657): mit Datumsgrenze (`ab=`)
+          "store.get_histories(held_ids, config.FORGE_REGION," in _phase900)
     # NORMALPREIS AUCH AUS VERALTETEN ZEILEN: vorher bekamen nur
     # `_frisch`-Items einen Normalpreis, der Rest wartete auf den Abruf.
     # Jetzt rechnet jedes Item mit Zeilen sofort - ein Tag Alter bewegt
@@ -56068,7 +57541,8 @@ try:
           'self._normals_nachladen900(res.get("nachholen") or [])' in _ra900)
     # ERST RENDERN, DANN NACHLADEN - andernfalls waere nichts gewonnen.
     check("aa900 ... und zwar NACH _recompute()",
-          0 <= _ra900.find("self._recompute()")
+          # 27.12.2026 (emm1720): `_recompute_sanft(lambda: rest(res))`
+          0 <= _ra900.find("self._recompute_sanft(lambda: rest(res))")
           < _ra900.find("self._normals_nachladen900("))
 
     # (2) DER ZAEHLER SAGT DIE WAHRHEIT. `hist-fetched` hiesse jetzt die
@@ -56087,7 +57561,7 @@ try:
     # ein zweites Mal rund 3 s an).
     check("aa900 er traegt nur nach und zeichnet neu",
           "self._normal_levels.update(erg)" in _nn900
-          and "self._render_portfolio()" in _nn900
+          and "self._render_portfolio_sanft()" in _nn900      # emm1822
           and "self._recompute()" not in _nn900)
     # EIN NEUER LADEVORGANG GEWINNT: sonst schriebe ein alter Job dem
     # neuen seine Zahlen in die Tabelle.
@@ -56611,6 +58085,45 @@ try:
        _eob1001([{"tid": 9, "bp_id": 109, "erfunden": False, "quelle": 0,
                   "urteil": "ungeladen"}], [9]), ([], [], True))
     eq("aa1001 leere Eingaben", _eob1001(None, None), ([], [], False))
+    # (emm1750, Nutzer 27.12.2026: "mindestens ein Endprodukt sollte entfernt
+    # werden da ich kein Capital Jump drive Blueprint besitze"): AUCH DIE
+    # BAUTEILE. 1 = Panther (erfunden, Original da) -> 11 = Capital Jump
+    # Drive ohne Blaupause; 2 = Teil 12 wird GEKAUFT; 3 = Teil 13 -> 14 ohne
+    # Blaupause, zwei Stufen tief; 4 = Teil 15 nicht lesbar; 5 = alles da.
+    _z1750 = [{"tid": _t, "bp_id": 1000 + _t, "erfunden": _t == 1,
+               "quelle": 900 if _t == 1 else 0, "noetig": _n, "urteil": _u,
+               "quelle_urteil": "ok" if _t == 1 else None}
+              for _t, _n, _u in (
+                  (1, True, "ok"), (2, True, "ok"), (3, True, "ok"),
+                  (4, True, "ok"), (5, True, "ok"), (11, True, "missing"),
+                  (12, False, "missing"), (13, True, "ok"),
+                  (14, True, "missing"), (15, True, "unklar"),
+                  (16, True, "ok"))]
+    _m1750 = {1: [11, 16], 2: [12], 3: [13], 13: [14, 3], 4: [15],
+              5: [16, 99]}
+    _g1750 = {}
+    eq("aa1750 ein Endprodukt geht auch, wenn einem Bauteil die Blaupause "
+       "fehlt - mit Grund; gekaufte Teile zaehlen nicht, Unlesbares ist unklar",
+       (_eob1001(_z1750, [1, 2, 3, 4, 5], lambda _t: _m1750.get(_t), _g1750),
+        _g1750), (([1, 3], [4], False), {1: [11], 3: [14], 4: [15]}))
+    # Durchsicht 27.12.2026: die eigene T2-Kopie reicht (dann erfindet
+    # niemand), und ein T2-TEIL ohne T1-Original fehlt wie ein T2-Ende
+    _t2_1750 = [{"tid": 1, "bp_id": 101, "erfunden": True, "quelle": 900,
+                 "quelle_urteil": "missing", "noetig": True, "urteil": "ok"},
+                {"tid": 2, "bp_id": 102, "erfunden": False, "quelle": 0,
+                 "noetig": True, "urteil": "ok"}]
+    eq("aa1750 T2-Ende mit eigener T2-Kopie bleibt, auch ohne T1-Original; "
+       "ein selbst gebautes T2-Teil ohne T1-Original zaehlt als fehlend",
+       (_eob1001(_t2_1750, [1])[0],
+        _eob1001([dict(_t2_1750[0], kopie_da=True)], [1])[0],
+        _eob1001(_t2_1750, [2], lambda _t: {2: [1]}.get(_t))[0]),
+       ([1], [], [2]))
+    _mq1750 = open(os.path.join("eve_trader", "ui", "main_window.py"),
+                   encoding="utf-8").read()
+    check("aa1750 T3: ein Relikt ist keine Blaupause, die fehlen kann",
+          'if (not _q1002 or _q1002 in\n                    (getattr('
+          'recipes, "relic_quellen", None) or ())):' in _mq1750
+          and '_qu1002 = "ok" if _q1002 else None' in _mq1750)
     # (emm1002) T2-RIG: das T1-Original hat KEINE eigene Zeile (das T1-Item
     # ist keine Zutat) - es zaehlt der direkt gemerkte Besitz des Originals.
     _rig1002 = [
@@ -56742,6 +58255,3831 @@ try:
        ({9: {222: [1, 20.0]}}, 1, 20.0))
 except Exception as _e1426:                              # pragma: no cover
     _fail.append(f"aa1426 Kauf am Ort: {type(_e1426).__name__}: {_e1426}")
+
+# ---- aa1573: COPYING/INVENTION - DER STAND BLEIBT IN ARBEIT STEHEN (emm1573)
+try:
+    _sb1573 = _fn_src("_science_block")
+    check("aa1573 Verdrahtung: gelesen wird der Stand des VORIGEN Aufbaus "
+          "(Kopie), festgehalten nur bei gleichem Soll, nicht gesunkener "
+          "Deckung und einer NICHT ganz gedeckten Zeile; 'in Arbeit' kommt "
+          "aus einem eigenen, ungekuerzten Topf",
+          "_sb_alt1573 = dict(_sb_neu1573)" in _sb1573
+          and "if (_ged < _soll and _alt1573 is not None" in _sb1573
+          and "_alt1573[0] == _soll and _alt1573[1] <= _ged" in _sb1573
+          and "if _k not in _sb_arbeit1573:" in _sb1573
+          and "for _e in _topf1555(" in _sb1573)
+    check("aa1574 die Knoepfe einer angefangenen Zeile zeigen den Rest - "
+          "aus dem GEZEIGTEN Stand (also festgehalten wie die Zeile), in "
+          "beiden Durchgaengen; Kopien aufgerundet",
+          "_fn((_so - _ga) if 0 < _ga < _so else None)" in _sb1573
+          and 0 < _sb1573.find("_fest1573 = _ged_anz1573 != _ged")
+          < _sb1573.find("            _knopf_stand1574(z)\n"
+                         "            # der Lauf-Punkt")
+          and "_sb_knopf1574[id(z)] = _rest_inv1574" in _sb1573
+          and "_sb_knopf1574[id(z)] = _rest_copy1574" in _sb1573
+          and "else max(1, -(-int(offen) // _r)))" in _sb1573)
+except Exception as _x1573:
+    check("aa1573 Science in Arbeit: " + type(_x1573).__name__ + ": "
+          + str(_x1573), False)
+
+# ---- aa1571: "MEHR ALS GEPLANT" AUCH AN CHARAKTER-ZEILE UND STUFEN-KOPF ----
+try:
+    _fs1571 = _fn_src("_fill_bauplan_schedule")
+    check("aa1571 Verdrahtung: die Runs ueber Plan werden je Charakter und "
+          "je Stufe gezaehlt und an beiden Zeilen gezeigt; die Item-Zeile "
+          "wird NACH dem Dimmen wieder lesbar gemacht",
+          "_c_mehr1570 += _mehr1570" in _fs1571
+          and "_stage_mehr1570 += _mehr1570" in _fs1571
+          and "self._mehr_marke1571(citem, _c_mehr1570)" in _fs1571
+          and "self._mehr_marke1571(stage_item, _stage_mehr1570)" in _fs1571
+          and 0 < _fs1571.find("iit.setForeground(_c_z, _dim)")
+          < _fs1571.find("self._mehr_marke1571(iit, None)"))
+except Exception as _x1571:
+    check("aa1571 mehr als geplant sichtbar: " + type(_x1571).__name__ + ": "
+          + str(_x1571), False)
+
+# ---- aa1570: MEHR GESTARTET ALS GEPLANT - AM SCHLUSS GESAGT (emm1570) ----
+try:
+    _fs1570 = _fn_src("_fill_bauplan_schedule")
+    _zm1570 = _fn_src("_zeile_mehr1570")
+    check("aa1570 Verdrahtung: die Angabe haengt an der GEDECKTEN Zeile "
+          "(einmal je Item), kommt nicht waehrend der Arbeit, nicht bei "
+          "einem Item, das ein anderer Plan mitbaut, und nicht ohne "
+          "eingefrorenen Plan",
+          0 < _fs1570.find("if _zustand is not None:")
+          < _fs1570.find("_mehr1570 = self._zeile_mehr1570(")
+          and "_mehr_gezeigt1570 = set()" in _fs1570
+          and "if arbeits_beginn(starts, _zeit.time()) is not None:\n"
+              "                return 0" in _zm1570
+          and "if int(tid) in (self._umstrittene_items(self.settings, _pid)"
+          in _zm1570
+          and "if seit is None:\n                return 0" in _zm1570)
+except Exception as _x1570:
+    check("aa1570 mehr als geplant: " + type(_x1570).__name__ + ": "
+          + str(_x1570), False)
+
+# ---- aa1569: EINE ZEILE, AN DER GEARBEITET WIRD, BLEIBT UNVERAENDERT (emm1569)
+# Nutzer 23.12.2026: "mittem im job ablauf irgendwas zu aendern oder eine
+# kleine Warnung und selber anfangen zusammen zu zaehlen, ist keine Option".
+try:
+    from eve_trader.ui import mw_helpers as _H1569
+    _j1569 = 1_800_000_000.0
+    eq("aa1569 Beginn der Arbeit: juengster Job-Start vor 10 Minuten -> "
+       "seitdem; vor 61 Minuten -> Ruhe (None); eine KETTE mit Abstaenden "
+       "unter einer Stunde ist EINE Arbeit, auch wenn sie laenger dauert; "
+       "was davor mit einer Stunde Abstand liegt, gehoert nicht dazu; ein "
+       "Klick zaehlt wie ein Start; nichts bekannt -> None",
+       (_H1569.arbeits_beginn([_j1569 - 600, None], _j1569),
+        _H1569.arbeits_beginn([_j1569 - 3660], _j1569),
+        _H1569.arbeits_beginn([_j1569 - 300, _j1569 - 3000, _j1569 - 5700,
+                               _j1569 - 20000], _j1569),
+        _H1569.arbeits_beginn([_j1569 - 9000, _j1569 - 120], _j1569),
+        _H1569.arbeits_beginn([], _j1569), _H1569.ZEILE_RUHE_S),
+       (_j1569 - 600, None, _j1569 - 5700, _j1569 - 120, None, 3600))
+    _fs1569 = _fn_src("_fill_bauplan_schedule")
+    # datiert 23.12.2026 (emm1572): die Rueckrechnung `_zeile_arbeit1569`
+    # ist ersetzt - in Arbeit zeigt die Zeile ihr GEMERKTES Bild
+    # (`_zeile_bild1572`). Die Zusage (Zeile in Arbeit bleibt unveraendert)
+    # ist dieselbe, der Weg ein anderer: die Durchsicht fand in der
+    # Rueckrechnung vier Luecken.
+    check("aa1569 Verdrahtung (seit emm1572): in Arbeit zeigt die Zeile "
+          "ihr gemerktes Bild (Runs-Spalte, Aufteilung, Slot-Hinweis, "
+          "Nachlauf); frisch gerechnet wird nur ohne Bild, und jedes "
+          "frische Bild einer offenen Zeile wird gemerkt; der Klick auf "
+          "eine Zahl wird gemerkt",
+          "_bild1572 = (self._zeile_bild1572(" in _fs1569
+          and "parts = list(_bild1572[\"parts\"])" in _fs1569
+          and "_r_anz1569 = int(_bild1572[\"r\"])" in _fs1569
+          and "_slot1566 = _bild1572[\"slot\"]" in _fs1569
+          and "_bb1572[_bkey1572] = {" in _fs1569
+          and 'f"{_r_anz1569:,}".replace(",", "\'"),' in _fs1569
+          and _fn_src("_zeile_arbeit1569") == ""
+          and "_kz1569[int(tid)] = _zeit1569.time()"
+          in _fn_src("_run_klick_merken"))
+    _zm1572 = _fn_src("_zeile_mehr1570")
+    check("aa1572 mehr als geplant: Jobs, die das Adressbuch einem anderen "
+          "Plan zuschreibt, zaehlen nicht; der Nachlauf zaehlt zum Soll; "
+          "Tooltip Spalte 1 wird in Arbeit nicht ueberschrieben; ein "
+          "Corp-Job belegt den Slot seines Starters",
+          "if _fremd1572(j):\n                    continue" in _zm1572
+          and "mehr = summe - soll" in _zm1572
+          and "soll = int(plan_runs) + _nlm1572[_nk1572]" in _zm1572
+          and "                        if _tip_arbeit1572:\n"
+              "                            pass" in _fs1569
+          and 'aus.setdefault(j.get("installer") or j["char"],'
+          in _fn_src("slots_belegt")
+          and '"installer": _inst1572,' in _src_txt)
+except Exception as _x1569:
+    check("aa1569 Zeile in Arbeit: " + type(_x1569).__name__ + ": "
+          + str(_x1569), False)
+
+# ---- aa1568: DIE GEPLANTEN JOB-GROESSEN BLEIBEN, NUR DIE ANZAHL SINKT (emm1568)
+# Nutzer 23.12.2026: "es kann sich veraendern waehrend ich tippe?" / "gibts
+# evt eine bessere Loesung?" / "testest du das durch bevor du es baust".
+try:
+    import random as _rnd1568
+    import collections as _co1568
+    from eve_trader.ui import mw_helpers as _H1568
+    _bt1568 = _H1568.MainWindowHelpers._bp_teile
+    _rf1568 = _H1568.rest_teile_fest
+
+    def _z1568(_t):
+        return sorted(_co1568.Counter(_t or ()).items(), reverse=True)
+    eq("aa1568 SEINE FAELLE, mitten im Starten: Sulfuric Acid 6x98 + 4x97, "
+       "EVE sieht erst vier 98er -> 2x98 + 4x97 (vorher 4x59 + 6x58); "
+       "Fernite Alloy 3x99 + 3x98 nach 2x99 + 1x98 -> 1x99 + 2x98; "
+       "Crystallite Alloy 11x103, 9 gestartet -> 2x103; Ceramic Powder "
+       "6x102 + 5x101, je fuenf gestartet -> 1x102",
+       (_z1568(_rf1568(_bt1568(976, 10)[1], [98] * 4, 392)),
+        _z1568(_rf1568(_bt1568(591, 6)[1], [99, 99, 98], 296)),
+        _z1568(_rf1568(_bt1568(1133, 11)[1], [103] * 9 + [102] * 4, 927)),
+        _z1568(_rf1568(_bt1568(1117, 11)[1], [102] * 5 + [101] * 16, 1015))),
+       ([(98, 2), (97, 4)], [(99, 1), (98, 2)], [(103, 2)], [(102, 1)]))
+    eq("aa1568 ein Job mit ANDERER Zahl passt nicht zum Plan -> None (dann "
+       "zeigt die Zeile den Rest als ein Stueck): seine vier Verklicker; "
+       "und geplante Groessen OHNE passenden Job gelten nicht als "
+       "gestartet (297 gedeckt, aber nur 98er-Jobs)",
+       (_rf1568(_bt1568(591, 6)[1], [99] * 2 + [98] * 13, 590),
+        _rf1568(_bt1568(955, 10)[1], [96] * 4 + [95] * 6, 954),
+        _rf1568(_bt1568(976, 10)[1], [98] * 4 + [97] * 6, 974),
+        _rf1568(_bt1568(955, 9)[1], [106] * 9, 954),
+        _rf1568(_bt1568(591, 6)[1], [98] * 3, 297)),
+       (None, None, None, None, None))
+    eq("aa1568 Raender: nichts gedeckt -> alle geplanten Teile; mehr "
+       "gedeckt als geplant oder Unlesbares -> None",
+       (_z1568(_rf1568([99, 98, 98], [], 0)), _rf1568([99, 98], [99, 98], 300),
+        _rf1568([], [1], 0), _rf1568([99, 98], [99], "x")),
+       ([(99, 1), (98, 2)], None, None, None))
+    # SIMULATION (die Probe vor dem Einbau, hier als Dauerpruefung): der
+    # Nutzer startet nach der ANZEIGE, EVE sieht bei einem Abruf einen
+    # zufaelligen Anfang der gestarteten Jobs. Ohne Verklicker: nie eine
+    # fremde Zahl, immer die richtige Anzahl, Summe am Ende exakt. Mit
+    # Verklickern: die Anzeige nennt nach jedem Abruf den wahren Rest.
+    _bef1568 = {"summe_falsch": 0, "fremde_zahl": 0, "anzahl_falsch": 0,
+                "ende_falsch": 0, "rueckfall_ohne_fehler": 0}
+    _sch1568 = 0
+    for _seed in range(400):
+        _r = _rnd1568.Random(_seed)
+        _R, _nj = _r.randint(1, 3000), _r.randint(1, 11)
+        _k, _pt = _bt1568(_R, _nj)
+        _fp = 0.0 if _seed % 2 == 0 else 0.15
+        _gst, _ges, _eig, _fehl = [], [], 0, False
+
+        def _anz1568(_ges=None, _pt=_pt, _R=_R, _k=_k):
+            _gd = min(_R, sum(_ges))
+            if _R - _gd <= 0:
+                return [], "fertig"
+            _f = _rf1568(_pt, _ges, _gd)
+            if _f is not None:
+                return _f, "fest"
+            return _bt1568(_R - _gd, _H1568.rest_jobs(
+                _R - _gd, _k, 1.0, float(max(_pt))))[1], "rest"
+        _gz, _art = _anz1568(_ges)
+        for _schritt in range(200):
+            _sch1568 += 1
+            if sum(_gz) != max(0, _R - sum(_ges)):
+                _bef1568["summe_falsch"] += 1
+            if not _fehl:
+                if _art == "rest" and _gz:
+                    _bef1568["rueckfall_ohne_fehler"] += 1
+                if not set(_gz) <= set(_pt):
+                    _bef1568["fremde_zahl"] += 1
+                if sorted(_gz) != sorted((_co1568.Counter(_pt)
+                                          - _co1568.Counter(_ges)).elements()):
+                    _bef1568["anzahl_falsch"] += 1
+            _rl = list(_gz)[_eig:]
+            if not _rl:
+                if len(_ges) == len(_gst):
+                    break
+            else:
+                _n = _rl[0]
+                if _r.random() < _fp:
+                    _fehl = True
+                    _n = _r.choice([_x for _x in (
+                        _n - 1, _n + 1, min(_pt), max(_pt),
+                        _r.randint(1, max(2, _n))) if _x >= 1])
+                _gst.append(_n)
+                _eig += 1
+            if _r.random() < 0.35 or not _rl:
+                _si = _r.randint(len(_ges), len(_gst))
+                _ges = _gst[:_si]
+                _eig = len(_gst) - _si
+                _gz, _art = _anz1568(_ges)
+        if not _fehl and sum(_gst) != _R:
+            _bef1568["ende_falsch"] += 1
+        if _fehl and sum(_gst) < _R:
+            _bef1568["ende_falsch"] += 1
+    eq(f"aa1568 Simulation, 400 Ablaeufe / {_sch1568} Schritte mit Abrufen "
+       f"mitten im Starten: die Anzeige nennt immer den wahren Rest; ohne "
+       f"Verklicker nie eine fremde Zahl, immer die richtige Anzahl, nie "
+       f"der Rueckfall, Summe am Ende exakt; mit Verklickern am Ende nie "
+       f"zu wenig",
+       _bef1568, {"summe_falsch": 0, "fremde_zahl": 0, "anzahl_falsch": 0,
+                  "ende_falsch": 0, "rueckfall_ohne_fehler": 0})
+    _fs1568 = _fn_src("_fill_bauplan_schedule")
+    check("aa1568 Verdrahtung: erst die festen Groessen, dann die "
+          "Rest-Regel; mit Nachlauf keine festen Groessen (die Summe "
+          "passte nicht); `_bp_teile` bekommt die festen Teile",
+          0 < _fs1568.find("_fest1568 = self._rest_fest1568(")
+          < _fs1568.find("if _fest1568 is None and self._item_jobs1568("
+                         "_tid_a):\n"
+                         "                            njobs = _nj1566")
+          and "if not _nl_knopf740:\n                            "
+              "_fest1568 = self._rest_fest1568(" in _fs1568
+          and "(_fest1568\n" in _fs1568)
+except Exception as _x1568:
+    check("aa1568 feste Groessen: " + type(_x1568).__name__ + ": "
+          + str(_x1568), False)
+
+# ---- aa1578: SYMBOL IN DER TASKLEISTE BEIM START AUS DEM QUELLTEXT ----
+try:
+    from eve_trader.ui import taskleiste as _T1578
+    _an1578 = _T1578.angaben("C:/x/python3.exe", "C:/moma/main.py",
+                             "C:/moma/logo.ico", "EVE Motor Market")
+    eq("aa1578 vier Angaben am Fenster: Startbefehl, Name, Symbol-Datei - und "
+       "die eigene ID ZULETZT (erst mit ihr liest Windows die anderen)",
+       _an1578, [(2, '"C:/x/python3.exe" "C:/moma/main.py"'),
+                 (4, "EVE Motor Market"), (3, "C:/moma/logo.ico,0"),
+                 (5, "PeanutMotor.EVEMotorMarket.Source")])
+    _m1578 = open("eve_trader/__main__.py", encoding="utf-8").read()
+    check("aa1578 gesetzt NACH dem Aufbau und VOR dem Zeigen des Fensters, "
+          "abgesichert; die EXE bleibt unberuehrt",
+          0 < _m1578.find("win = MainWindow()")
+          < _m1578.find("_tl1578.symbol_setzen(int(win.winId())")
+          < _m1578.find("win.show()")
+          and 'getattr(sys, "frozen", False)' in open(
+              "eve_trader/ui/taskleiste.py", encoding="utf-8").read())
+except Exception as _x1578:
+    check("aa1578 Taskleiste: " + type(_x1578).__name__ + ": "
+          + str(_x1578), False)
+
+# ---- aa1577: ERZ-AUSWAHL WEICHT AUS, WENN DIE BILLIGE MENGE LEER IST ----
+# Nutzer 24.12.2026: "wenn die markttiefe den Preis nicht mehr hergibt soll
+# er ausweichen auf andere Varianten". Buecher verkuerzt aus Jita, 24.12.
+try:
+    from eve_trader import reprocess as _R1577
+    _k1577 = {1: {"portion": 100, "out": {35: 90, 37: 75}},      # Omber
+              3: {"portion": 100, "out": {35: 99, 37: 83}},      # III-Grade
+              4: {"portion": 100, "out": {35: 104, 37: 86}}}     # IV-Grade
+    _b1577 = {1: [(147.6, 437837), (147.9, 1555371), (154.0, 7000000)],
+              3: [(165.0, 26244), (167.4, 404749), (172.0, 1459824)],
+              4: [(160.0, 452218), (184.3, 2776610)]}
+    _p1577 = {35: 14.52, 37: 232.6, 1: 147.6, 3: 165.0, 4: 160.0}
+    _v1577 = {_e: sum(_q for _p, _q in _o) for _e, _o in _b1577.items()}
+    _need1577 = {35: 1100000, 37: 950000}
+    _af1577 = lambda _e: (0.85, 7)
+
+    def _echt1577(_res):
+        return sum(_s["ersetzt"] for _s in _res["schritte"]) - sum(
+            _R1577._Leiter(_b1577[_s["erz"]]).kosten(0, _s["menge"])
+            for _s in _res["schritte"])
+    _alt1577 = _R1577.plane_erz_einkauf(_need1577, _p1577.get, _k1577,
+                                        _af1577, vorrat=_v1577)
+    _neu1577 = _R1577.plane_erz_mit_tiefe(_need1577, _p1577.get, _k1577,
+                                          _af1577, vorrat=_v1577,
+                                          buecher=_b1577)
+    _m1577 = {_s["erz"]: _s["menge"] for _s in _neu1577["schritte"]}
+    check(f"aa1577 SEIN FALL: die alte Auswahl kauft alles von EINER Sorte "
+          f"({[(s['erz'], s['menge']) for s in _alt1577['schritte']]}), die "
+          f"neue nimmt die billigen Stuecke der IV-Grade und weicht dann auf "
+          f"normales Omber aus ({_m1577}); echte Ersparnis "
+          f"{_echt1577(_alt1577):,.0f} -> {_echt1577(_neu1577):,.0f}",
+          [s["erz"] for s in _alt1577["schritte"]] == [4]
+          and set(_m1577) == {1, 4} and 440000 <= _m1577[4] <= 452218
+          and _echt1577(_neu1577) > _echt1577(_alt1577) + 10_000_000)
+    check("aa1577 Bilanz: jedes Mineral gekauft oder gedeckt; das Feld "
+          "`ersparnis_tief` ist die echte Zahl; `ersparnis` bleibt flach "
+          "(sonst zaehlte die Tiefe doppelt)",
+          all(_neu1577["buy"].get(_m, 0) + sum(
+              _s["deckt"].get(_m, 0) for _s in _neu1577["schritte"]) == _q
+              for _m, _q in _need1577.items())
+          and abs(_neu1577["ersparnis_tief"] - _echt1577(_neu1577)) < 1
+          and _neu1577["ersparnis"] > _neu1577["ersparnis_tief"])
+    eq("aa1577 ohne Buecher (Buy-Modus, eingefroren, mehrere Hubs): genau "
+       "die bisherige Auswahl",
+       (_R1577.plane_erz_mit_tiefe(_need1577, _p1577.get, _k1577, _af1577,
+                                   vorrat=_v1577),
+        _R1577.plane_erz_mit_tiefe(_need1577, _p1577.get, _k1577, _af1577,
+                                   vorrat=_v1577, buecher={})),
+       (_alt1577, _alt1577))
+    import random as _rnd1577
+    _rnd1577.seed(1577)
+    _schl1577, _zuviel1577 = [], []
+    for _i1577 in range(150):
+        _nd = {_m: int(10 ** _rnd1577.uniform(3, 7)) for _m in (35, 37)}
+        _bb = {_e: [(_p * _rnd1577.uniform(0.7, 1.6), int(
+            10 ** _rnd1577.uniform(3, 6.5))) for _p in (150,) * 5]
+            for _e in (1, 3, 4)}
+        _b1577 = _bb
+        _pp = {**_p1577, **{_e: min(_o)[0] for _e, _o in _bb.items()}}
+        _vv = {_e: sum(_q for _p, _q in _o) for _e, _o in _bb.items()}
+        _a = _R1577.plane_erz_einkauf(_nd, _pp.get, _k1577, _af1577, vorrat=_vv)
+        _n = _R1577.plane_erz_mit_tiefe(_nd, _pp.get, _k1577, _af1577,
+                                        vorrat=_vv, buecher=_bb)
+        if _echt1577(_n) < _echt1577(_a) * (0.99 if _echt1577(_a) > 0
+                                            else 1) - 1:
+            _schl1577.append(_i1577)
+        if any(_s["menge"] > _vv[_s["erz"]] for _s in _n["schritte"]):
+            _zuviel1577.append(_i1577)
+    eq("aa1577 150 Zufalls-Maerkte: nie schlechter als die alte Auswahl "
+       "(bis auf weggelassene Kleinstposten unter 1 %), nie mehr als im "
+       "Buch steht", (_schl1577, _zuviel1577), ([], []))
+except Exception as _x1577:
+    check("aa1577 Erz-Auswahl: " + type(_x1577).__name__ + ": "
+          + str(_x1577), False)
+
+# ---- aa1576: DER RUN PLANNER VERLANGT GENAU DIE EINGEKAUFTEN VERSUCHE ----
+try:
+    from eve_trader import industry as _I1576
+    from eve_trader.ui import mw_helpers as _H1576
+    eq("aa1576 SEIN FALL Nemesis: 31 Versuche, 2 Kopien a 16 -> 2 Jobs, der "
+       "letzte 1 Run kleiner = 16 + 15; Buzzard 111 auf 7 x 16 -> 6 x 16 + "
+       "15; glatt aufgehend unveraendert; 10 auf 7 Kopien a 2 -> 5 Jobs",
+       (_H1576.inv_jobs_exakt(31, 2, 16), _H1576.inv_job_teile(31, 16),
+        _H1576.inv_jobs_exakt(111, 7, 16), _H1576.inv_job_teile(111, 16),
+        _H1576.inv_jobs_exakt(30, 2, 15), _H1576.inv_job_teile(30, 15),
+        _H1576.inv_jobs_exakt(10, 7, 2), _H1576.inv_jobs_exakt(0, 3, 4)),
+       ((2, 1), [(1, 16), (1, 15)], (7, 1), [(6, 16), (1, 15)],
+        (2, 0), [(2, 15)], (5, 0), (3, 0)))
+    _f1576 = []
+    for _v in range(1, 260):
+        for _k in range(1, 12):
+            _a = _I1576.kopien_aufteilung(_v, 1, slots=11, kopien=_k)
+            _j, _kz = _H1576.inv_jobs_exakt(_v, _a["kopien"],
+                                            _a["runs_je_kopie"])
+            if (_j * _a["runs_je_kopie"] - _kz != _v or _j > _a["kopien"]
+                    or not 0 <= _kz < _a["runs_je_kopie"]):
+                _f1576.append((_v, _k))
+    eq("aa1576 fuer 259 x 11 Aufteilungen der Produktfunktion: die Jobs "
+       "ergeben zusammen IMMER genau die Versuche, nie mehr Jobs als Kopien, "
+       "der letzte Job hat mindestens 1 Run", _f1576, [])
+except Exception as _x1576:
+    check("aa1576 genaue Versuche: " + type(_x1576).__name__ + ": "
+          + str(_x1576), False)
+
+# ---- aa1575: INVENTION-MATERIAL AUS DER KARTE (emm1575) ----
+# Nutzer 23.12.2026: "aber warum sagt dann die Einkaufsliste nicht dass ich
+# das brauche?" - seine Zahlen: Nemesis 2 und Wolf 1 noch zu starten.
+try:
+    from eve_trader.ui import mw_helpers as _H1575
+    _je1575 = {1: {24: 2, 11: 2}, 2: {24: 2, 12: 2}, 3: {30: 2}}
+    eq("aa1575 SEIN FALL: Nemesis 2 + Wolf 1 offen -> 6 Mechanical "
+       "Engineering, nichts fuer die fertige Blaupause",
+       _H1575.inv_rest_aus_karte({1, 2, 3}, {1: 2, 2: 1, 3: 0}, _je1575,
+                                 {24, 11, 12, 30}),
+       ({1: 2, 2: 1, 3: 0}, {24: 6, 11: 4, 12: 2, 30: 0}))
+    eq("aa1575 unsicher -> None (alter Weg): Blaupause ohne Mass; ohne "
+       "Material je Versuch; Material, das der Plan nicht fuehrt",
+       (_H1575.inv_rest_aus_karte({1, 2}, {1: 2}, _je1575, {24, 11, 12}),
+        _H1575.inv_rest_aus_karte({9}, {9: 2}, _je1575, {24}),
+        _H1575.inv_rest_aus_karte({1}, {1: 2}, _je1575, {11})),
+       (None, None, None))
+except Exception as _x1575:
+    check("aa1575 Material aus der Karte: " + type(_x1575).__name__ + ": "
+          + str(_x1575), False)
+
+# ---- aa1567: DER STAND GILT AUCH OHNE BEKANNTE PLAN-VERSUCHE (emm1567) ----
+# Gemessen an seinem Plan "All 4 Mainfaction Ships" (invention_stand.txt,
+# 23.12.2026 17:06): "remaining-need calculation: not active".
+try:
+    from eve_trader.ui import mw_helpers as _H1567
+    eq("aa1567 ohne Plan-Versuche ist die Karte das Mass: Karte 111, 98 "
+       "unterwegs -> 13 zu starten; mehr unterwegs als die Karte will -> 0; "
+       "Blaupause ohne Mass (Bau laeuft, nicht berichtigt) fehlt",
+       _H1567.inv_zu_starten_ohne_plan({1, 2, 3}, {1: 111, 2: 58, 3: 20},
+                                       {1: 98, 2: 64}, {3}),
+       {1: 13, 2: 0})
+
+    class _W1567:
+        _inv_runde_pflegen = _H1567.MainWindowHelpers._inv_runde_pflegen     # emm1782
+        _iso_job_ts = staticmethod(_H1567.MainWindowHelpers._iso_job_ts)
+        _bd_open_plan_id = 77
+        _bd_inv_plan1381 = None              # der Plan gibt sie nicht her
+        settings = {"bau_saved_plans": [
+            {"id": 77, "frozen": {"ts": 1000.0}}]}
+        _bd_invention_needs = {600: {"attempts": 111}, 601: {"attempts": 7}}
+        _bd_recipes = None
+        _bd_active_jobs_alle = {600: [
+            {"job_id": 1, "activity_id": 8, "product_type_id": 600,
+             "runs": 98, "status": "active",
+             "start_date": "2026-12-22T10:00:00Z",
+             "end_date": "2099-01-01T00:00:00Z"}]}
+        _bd_delivered_jobs = []
+    _w1567 = _W1567()
+    _rg1567 = _H1567.MainWindowHelpers._inv_rest_esi(_w1567)
+    _st1567 = _w1567._bd_inv_rest_stand or {}
+    # datiert 23.12.2026 (emm1575): None gilt nur noch, solange auch das
+    # Material je Versuch unbekannt ist (`_bd_inv_je1575` fehlt hier).
+    eq("aa1567 `_inv_rest_esi` ohne Plan-Versuche: fuer das MATERIAL "
+       "weiter None (alter Weg), der Stand fuer den Run planner steht "
+       "trotzdem - 98 schwebend, 13 bzw. 7 zu starten, Plan unbekannt",
+       (_rg1567, _st1567.get("pending"), _st1567.get("to_start"),
+        _st1567.get("plan_known"), _w1567._bd_inv_rest_versuche),
+       (None, {600: 98}, {600: 13, 601: 7}, False, {}))
+    _w1567._bd_inv_plan1381 = {"je": {600: {5: 2}}, "versuche": {600: 111}}
+    _rg1567b = _H1567.MainWindowHelpers._inv_rest_esi(_w1567)
+    eq("aa1567 Gegenprobe MIT Plan-Versuchen: Material-Rest wie bisher "
+       "(13 Versuche x 2), Plan bekannt",
+       (_rg1567b, (_w1567._bd_inv_rest_stand or {}).get("plan_known"),
+        (_w1567._bd_inv_rest_stand or {}).get("to_start")),
+       ({5: 26}, True, {600: 13}))
+    check("aa1567 Verdrahtung: Deckel und Karte-nach-Bau lesen den STAND, "
+          "nicht die Rueckgabe",
+          "if self._inv_rest_esi() is None:" not in
+          _fn_src("_science_deckel1556")
+          and "self._inv_rest_esi() is None" not in
+          _fn_src("_science_karte_nach_bau"))
+except Exception as _x1567:
+    check("aa1567 Stand ohne Plan: " + type(_x1567).__name__ + ": "
+          + str(_x1567), False)
+
+# ---- aa1582: DIE ZWOELF FEHLER DER GOLDFISCH-PRUEFUNG (emm1582) ----
+# 24.12.2026, Nutzer: "Ja, beheben" - Befunde in berichte/goldfisch_2026-12-24.md
+try:
+    from eve_trader.ui import mw_helpers as _H1582
+    from eve_trader import reprocess as _R1582
+    from eve_trader import lagerorte as _L1582
+    from eve_trader import market as _M1582
+    from eve_trader import industry as _I1582
+    # (1) reprocessed ist nicht uebergeben
+    _k1582 = {10: {"portion": 100, "out": {35: 90, 36: 5}},
+              77: {"portion": 1, "out": {35: 40}}}
+    _ri = _H1582.reprocessed_ids
+    eq("aa1582 Erz weg, Minerale da -> reprocessed; ohne Minerale nicht; "
+       "Minerale gleich von einem Job verbraucht -> trotzdem; schon als "
+       "unterwegs gehalten -> auch; kleiner Zuwachs (100 von 900) nicht; vom "
+       "Job verbrauchtes Erz nicht; gilt ebenso fuer ein Modul; ohne Rezept "
+       "nie",
+       (_ri({10: 1000}, {35: 800}, {}, {}, _k1582),
+        _ri({10: 1000}, {}, {}, {}, _k1582),
+        _ri({10: 1000}, {}, {35: 800}, {}, _k1582),
+        _ri({35: 5}, {35: 805}, {}, {10: [[1000, 9.0]]}, _k1582),
+        _ri({10: 1000}, {35: 100}, {}, {}, _k1582),
+        _ri({10: 1000}, {35: 800}, {10: 1000}, {}, _k1582),
+        _ri({77: 3}, {35: 60}, {}, {}, _k1582),
+        _ri({99: 1000}, {35: 800}, {}, {}, _k1582)),
+       ({10}, set(), {10}, {10}, set(), set(), {77}, set()))
+    _F1582 = _H1582.UEBERGABE_FRIST_S
+    eq("aa1582 ein Job, der spaeter in der Liste auftaucht, baut ab, was "
+       "seinetwegen als unterwegs galt - nicht, was vor seinem Start "
+       "verschwand; ohne neue Jobs bleibt alles",
+       (_H1582.halte_abbauen({5: [[100, 5000 + _F1582]]}, [(4000, {5: 70})]),
+        _H1582.halte_abbauen({5: [[100, 5000 + _F1582]]}, [(6000, {5: 70})]),
+        _H1582.halte_abbauen({5: [[100, 5000 + _F1582]]}, [(4000, {5: 500})]),
+        _H1582.halte_abbauen({5: [[100, 5000 + _F1582]]}, [])),
+       ({5: [[30, 5000.0 + _F1582]]}, {5: [[100, 5000.0 + _F1582]]}, {},
+        {5: [[100, 5000.0 + _F1582]]}))
+    eq("aa1582 ohne Urteil (Job ohne Rezept): nichts Neues unterwegs, aber "
+       "was wieder auftaucht, zaehlt nicht doppelt",
+       (_H1582.uebergabe_frist({1: 1000}, {1: 0}, {}, {}, 10.0,
+                               nur_abbau=True),
+        _H1582.uebergabe_frist({1: 0}, {1: 70}, {}, {1: [[70, 5000.0]]},
+                               10.0, nur_abbau=True)[0]),
+       (({}, {}), {}))
+    eq("aa1582 Einfrieren speichert nur, was EVE meldet",
+       (_H1582.bestand_ohne_unterwegs({1: 1000, 2: 50, 3: 7},
+                                      {1: 800, 2: 50}),
+        _H1582.bestand_ohne_unterwegs(None, None)),
+       ({1: 200, 3: 7}, {}))
+    # (4) Erz im Hangar zuerst
+    _kd1582 = {1: {"portion": 100, "out": {35: 90, 37: 75}},
+               4: {"portion": 100, "out": {35: 104, 37: 86}}}
+    _p1582 = {35: 14.52, 37: 232.6, 1: 140.0, 4: 175.0}
+    _nd1582 = {35: 1100000, 37: 950000}
+    _af1582 = lambda _e: (0.85, 7)
+    _oh1582 = _R1582.plane_erz(_nd1582, _p1582.get, _kd1582, _af1582)
+    _mt1582 = _R1582.plane_erz(_nd1582, _p1582.get, _kd1582, _af1582,
+                               bestand={4: 500050})
+    _me1582 = {_s["erz"]: _s["menge"] for _s in _mt1582["schritte"]}
+
+    def _gedeckt1582(res):
+        return {_m: sum(_s["deckt"].get(_m, 0) for _s in res["schritte"])
+                + res["buy"].get(_m, 0) for _m in _nd1582}
+    check(f"aa1582 Erz im Hangar zuerst: ohne eigenes Erz genau die alte "
+          f"Auswahl ({[(s['erz'], s['menge']) for s in _oh1582['schritte']]}), "
+          f"mit 500'050 der anderen Sorte werden deren 5'000 volle Portionen "
+          f"genommen und nur der Rest gekauft ({_me1582})",
+          _oh1582 == _R1582.plane_erz_mit_tiefe(_nd1582, _p1582.get, _kd1582,
+                                                _af1582)
+          and 4 not in {s["erz"] for s in _oh1582["schritte"]}
+          and _me1582.get(4) == 500000 and _me1582.get(1, 0) > 0
+          and _mt1582["buy"].get(4) == 500000
+          and all(_gedeckt1582(_mt1582)[_m] >= _q
+                  for _m, _q in _nd1582.items()))
+    _al1582 = _R1582.plane_erz(_nd1582, _p1582.get, _kd1582, _af1582,
+                               bestand={1: 500000})
+    eq("aa1582 dasselbe Erz aus Hangar und Markt steht als EIN Schritt da, "
+       "mit der ganzen Menge; die Gutschrift-Rechnung bleibt (gleich viel "
+       "Erz, gleiche Ersparnis bis auf Rundung)",
+       ([s["erz"] for s in _al1582["schritte"]].count(1),
+        abs(_al1582["schritte"][0]["menge"] - _oh1582["schritte"][0]["menge"])
+        <= 100,
+        abs(_al1582["ersparnis"] - _oh1582["ersparnis"])
+        < 0.001 * abs(_oh1582["ersparnis"])),
+       (1, True, True))
+    eq("aa1582 teures Erz wird nicht fuer ein bisschen Pyerite verfeuert; "
+       "ohne volle Portion und bei gratis-Erz nichts",
+       (_R1582.erz_aus_bestand({35: 1000}, _p1582.get, _kd1582, _af1582,
+                               {4: 500000}),
+        _R1582.erz_aus_bestand(_nd1582, _p1582.get, _kd1582, _af1582,
+                               {4: 99})[0],
+        _R1582.erz_aus_bestand(_nd1582, _p1582.get, _kd1582, _af1582,
+                               {4: 5000}, gratis={4})[0]),
+       (({}, {35: 1000}), {}, {}))
+    # (12) Stock locations: nur dasselbe Item gilt als angekommen
+    _a12, _s12 = _L1582.bestand_schrumpf(
+        {"Lez": 523, "Peanut": 800}, {}, jetzt=1000.0,
+        mengen={"Lez": 9_000_000, "Peanut": 1_000_000},
+        posten={"Lez": {"35": 8_000_000, "11399": 1_000_000},
+                "Peanut": {"34": 1_000_000}})
+
+    def _run12(pm, pp, stand=None):
+        return _L1582.bestand_schrumpf(
+            {"Lez": 112, "Peanut": 805}, stand or _s12, jetzt=1600.0,
+            mengen={"Lez": 1_000_000, "Peanut": pm},
+            posten={"Lez": {"11399": 1_000_000}, "Peanut": pp})
+    _fremd12 = _run12(21_000_000, {"34": 21_000_000})
+    _echt12 = _run12(9_000_000, {"34": 1_000_000, "35": 8_000_000})
+    _spaet12 = _run12(9_000_000, {"34": 1_000_000, "35": 8_000_000},
+                      _fremd12[1])
+    eq("aa1582 Stock locations: 20 Mio Tritanium-Zukauf woanders erklaert "
+       "fehlende 8 Mio Pyerite nicht - Hinweis bleibt; kommen die Pyerite "
+       "dort an (sofort oder beim naechsten Abruf), ist er weg",
+       (_fremd12[0], _echt12[0], _spaet12[0]),
+       ([("Lez", 523, 112)], [], []))
+    eq("aa1582 Posten: die groessten Items, zusammengezaehlt; 'Stimmt so' "
+       "uebernimmt den neuen Stand",
+       (_L1582.schrumpf_posten([{"tid": 5, "menge": 3}, {"tid": 5, "menge": 4},
+                                {"tid": 6, "menge": 9}, {"tid": 7, "menge": 1}],
+                               n=2),
+        _L1582.schrumpf_bestaetigen(_fremd12[1], ["Lez"])["Lez"].get("posten")),
+       ({"6": 9, "5": 7}, {"11399": 1_000_000}))
+    # (2) Bau-Jobs anderer Plaene
+    _j2 = [{"job_id": 1, "product_type_id": 90}, {"job_id": 2, "product_type_id": 90},
+           {"job_id": 3, "product_type_id": 91}, {"job_id": 4, "product_type_id": 91}]
+    _ids2 = lambda js: [j["job_id"] for j in js]
+    eq("aa1582 Bau-Jobs: ein anderem (oder keinem) Plan zugeordneter Job "
+       "zaehlt nie; ist das Item strittig, zaehlt nur der eigene; sonst "
+       "zaehlen unzugeordnete weiter",
+       (_ids2(_H1582.jobs_dieses_plans(_j2, 7, {1: "8", 3: ""})),
+        _ids2(_H1582.jobs_dieses_plans(_j2, 7, {1: "7"}, {90})),
+        _ids2(_H1582.jobs_dieses_plans(_j2, 7, {}, set()))),
+       ([2, 4], [1, 3, 4], [1, 2, 3, 4]))
+    # (3) letzte gute Jobliste
+    _js3 = [{"job_id": 1}]
+    eq("aa1582 Job-Abruf gescheitert: die letzte Liste gilt drei Stunden "
+       "weiter (als alt markiert, Original unberuehrt), danach nicht; ohne "
+       "Vorgaenger nichts",
+       (_H1582.jobs_letzter_stand((1000.0, _js3), 2000.0), _js3,
+        _H1582.jobs_letzter_stand((1000.0, _js3),
+                                  1001.0 + _H1582.JOBS_ALT_MAX_S),
+        _H1582.jobs_letzter_stand(None, 5.0)),
+       ([{"job_id": 1, "alt_stand": True}], [{"job_id": 1}], None, None))
+    eq("aa1582 ein fertiger Job aus der alten Liste zaehlt nur, wenn er nach "
+       "EVEs Hangar-Stand fertig wurde",
+       (_H1582.alt_job_zaehlt(200.0, 100.0), _H1582.alt_job_zaehlt(50.0, 100.0),
+        _H1582.alt_job_zaehlt(None, 100.0), _H1582.alt_job_zaehlt(5.0, None)),
+       (True, False, False, False))
+    # (8) SCC-Zuschlag erst seit dem 23.11.2026 gespeichert
+    def _o8(oid, iss, loc):
+        return {"order_id": oid, "character_id": 1, "price": 1000.0,
+                "volume_total": 100, "issued": iss, "location_id": loc}
+    _or8 = [_o8(1, "2026-11-01T10:00:00Z", 1052118648853),
+            _o8(2, "2026-11-01T11:00:00Z", 60003760),
+            _o8(3, "2026-12-01T10:00:00Z", 1052118648853)]
+    _bu8 = [{"character_id": 1, "date": o["issued"], "amount": -500.0}
+            for o in _or8]
+    _ab8 = {1: "2026-11-23T08:00:00Z"}
+    eq("aa1582 Order update: eine Struktur-Order von VOR der ersten SCC-"
+       "Buchung wird nicht beurteilt (vorher: 'changed'); die Station und "
+       "die spaetere Struktur-Order schon; ein Charakter ohne SCC gar nicht",
+       (sorted(_M1582.aenderung_aus_wallet(_or8, _bu8, lambda c, o: 0.01)),
+        sorted(_M1582.aenderung_aus_wallet(_or8, _bu8, lambda c, o: 0.01,
+                                           scc_ab=_ab8)),
+        sorted(_M1582.aenderung_aus_wallet(_or8, _bu8, lambda c, o: 0.01,
+                                           scc_ab={}))),
+       ([1, 2, 3], [2, 3], [2]))
+    # (5) Rueckfracht im Archiv
+    import tempfile as _tf1582, sqlite3 as _sq1582
+    from eve_trader import config as _c1582, store as _s1582
+    _db1582 = _c1582.db_path
+    _dir1582 = _tf1582.mkdtemp(prefix="aa1582_")
+    try:
+        _c1582.db_path = lambda: os.path.join(_dir1582, "t.db")
+        with _sq1582.connect(_c1582.db_path()) as _cn:   # Tabelle von frueher
+            _cn.execute("CREATE TABLE bau_durchgang (plan_id TEXT, runde REAL,"
+                        " type_id INTEGER, qty INTEGER, cost_unit REAL, ts REAL,"
+                        " plan_name TEXT, PRIMARY KEY (plan_id, runde, type_id))")
+            _cn.execute("INSERT INTO bau_durchgang VALUES ('A',1,7,3,9,5,'Alt')")
+        _cn.close()
+        _s1582.init_db()
+        _s1582.bau_durchgang_merken([
+            {"plan_id": "B", "runde": 2.0, "type_id": 7, "qty": 4,
+             "cost_unit": 8.0, "ts": 6.0, "plan_name": "Neu",
+             "rueckfracht": True}])
+        _da1582 = _s1582.bau_durchgang_alle()
+        eq("aa1582 Archiv merkt sich, ob der Baupreis die Rueckfracht traegt; "
+           "die alte Tabelle wird nachgeruestet",
+           [(r["plan_id"], r.get("rueckfracht")) for r in _da1582],
+           [("A", None), ("B", True)])
+    finally:
+        _c1582.db_path = _db1582
+    eq("aa1582 Rueckfracht im Baupreis nur mit Satz UND eigenen Fahrten",
+       [_H1582.plan_traegt_rueckfracht(_p) for _p in (
+           {"transport_rate_end": 400, "own_trip_cost": 1e7},
+           {"transport_rate_end": 400}, {"own_trip_cost": 5},
+           {"transport_rate_end": "x"}, None)],
+       [True, False, False, False, False])
+    # Verdrahtung, soweit kein b-Weg sie faehrt
+    check("aa1582 Verdrahtung: der Wallet-Abgleich und die Kaufgebuehr "
+          "kennen die erste SCC-Buchung; der stille Abgleich wirft die "
+          "Kaufgebuehr-Karte weg; Charaktere und Corp behalten ihre letzte "
+          "Jobliste; Stock locations gibt die Posten mit",
+          open("eve_trader/ui/main_window.py", encoding="utf-8").read().count(
+              "store.scc_ab_je_char") == 3   # 24.12. emm1599; 29.12.
+          # emm1830: zwei davon im Helfer-Faden (`_neben`), daher ohne "()"
+          and "self._kaufgebuehr_cache = None" in _fn_src("sync_transactions_now")
+          and open("eve_trader/ui/mw_bauplan_fenster.py",
+                   encoding="utf-8").read().count("_jls1582(_gut1582.get(") == 2
+          and "posten=asset_p1582)" in open(
+              "eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read())
+except Exception as _x1582:
+    check("aa1582 Goldfisch: " + type(_x1582).__name__ + ": "
+          + str(_x1582), False)
+
+# ---- aa1583: SECHS WEITERE MELDUNGEN DER GOLDFISCH-PRUEFUNG (emm1583) ----
+# 24.12.2026, Nutzer: "Ja, alle sechs".
+try:
+    import tempfile as _tf1583
+    from eve_trader import market as _M1583, store as _s1583
+    from eve_trader import config as _c1583
+    from eve_trader.ui.main_window import MainWindow as _MW1583
+    # (3) Profits: Fracht fuer selbst Gebautes
+
+    def _tx1583(i, kauf, ort, tag, q, p):
+        return {"transaction_id": i, "character_id": 1, "type_id": 7,
+                "is_buy": kauf, "location_id": ort, "quantity": q,
+                "date": "2026-12-%02dT10:00:00Z" % tag, "unit_price": p}
+    _txs1583 = [_tx1583(1, True, 50, 1, 4, 1000.0),
+                _tx1583(2, False, 60, 10, 10, 2000.0)]
+    _bau1583 = {7: [[1000.0, 2, 900.0, "A"], [2000.0, 4, 900.0, "B"]]}
+
+    def _rt1583(**k):
+        return _M1583.realized_trades(_txs1583, fracht_satz=400,
+                                      volumen={7: 5.0}, bau=_bau1583, **k)
+    _fn1583 = lambda tid, key, ort: (2000.0 if (key, ort) == ("A", 60)
+                                     else 0.0)
+    _ohne1583, _mit1583 = _rt1583()[0], _rt1583(bau_fracht_fn=_fn1583)[0]
+    eq("aa1583 Profits: 4 gekauft + 6 gebaut verkauft - bisher Fracht nur "
+       "fuer die 4 gekauften (8'000); jetzt dazu 2 x 2'000 fuer Plan A, der "
+       "Netto-Gewinn sinkt genau darum; Plan B (Rueckfracht im Baupreis) 0",
+       (_ohne1583["fracht"], _mit1583["fracht"],
+        _ohne1583["net"] - _mit1583["net"], _mit1583["bau_fracht"],
+        "bau_fracht" in _ohne1583, _mit1583["qty"]),
+       (8000.0, 12000.0, 4000.0, {"A": 4000.0}, False, 10))
+    _ga1583 = _M1583.gewinn_auswahl
+    _teile1583 = [_ga1583([_mit1583], 0.0, h, p) for h, p in (
+        (True, ()), (False, ("A",)), (False, ("B",)))]
+    eq("aa1583 'Profit from': Handel traegt 8'000, Plan A 4'000, Plan B 0 - "
+       "zusammen genau das Ganze",
+       ([e[0]["fracht"] for e in _teile1583],
+        round(sum(e[0]["net"] for e in _teile1583) - _mit1583["net"], 6)),
+       ([8000.0, 4000.0, 0.0], 0.0))
+    # (5) unverknuepfter Bauort
+    class _F1583:
+        _bau_fracht_stueck = _MW1583._bau_fracht_stueck
+        _bau_alle_bauorte = _MW1583._bau_alle_bauorte
+        _bauort_unklar = _MW1583._bauort_unklar
+
+        def _fracht_satz(self):
+            return 400.0
+    _SP1583, _NPC1583 = 1052118648853, 60003760
+
+    def _bf1583(ort, *bs):
+        _f = _F1583()
+        _f.settings = {"bau_structures": [
+            {"id": i, "name": "W", "type": ty, "link_structure_id": lk}
+            for i, (ty, lk) in enumerate(bs)]}
+        return _f._bau_fracht_stueck(7, ort, {7: 5.0})
+    eq("aa1583 Fracht fuer Gebautes: Verkauf an einer Spielerstruktur, "
+       "Baustruktur ohne Verknuepfung -> 0 (sie koennte es sein); verknuepft "
+       "woanders -> 2'000; Jita bleibt 2'000, auch ohne Verknuepfung; nur "
+       "eine unverknuepfte NPC-Baustelle macht Jita unklar; gar keine "
+       "Baustruktur: Struktur 0, Jita 2'000",
+       (_bf1583(_SP1583, ("azbel", None)),
+        _bf1583(_SP1583, ("azbel", 1052000000001)),
+        _bf1583(_NPC1583, ("azbel", None)),
+        _bf1583(_NPC1583, ("npc", None)),
+        _bf1583(_SP1583), _bf1583(_NPC1583)),
+       (0.0, 2000.0, 2000.0, 0.0, 0.0, 2000.0))
+    # (6) zum Verkauf Eingestelltes
+    _dir1583 = _tf1583.mkdtemp(prefix="aa1583_")
+    _db1583 = _c1583.db_path
+    try:
+        _c1583.db_path = lambda: os.path.join(_dir1583, "t.db")
+        _s1583.init_db()
+        _s1583.init_order_history()
+        with _s1583._conn() as _cn1583:
+            for _o in ((1, 7, 0, "2026-12-20T10:00:00Z", 30),
+                       (2, 7, 0, "2026-12-20T12:00:00Z", 5),
+                       (3, 7, 1, "2026-12-20T12:00:00Z", 99),
+                       (4, 7, 0, "2026-12-20T08:00:00Z", 50),
+                       (5, 8, 0, "2026-12-20T10:00:00Z", 1)):
+                _cn1583.execute(
+                    "INSERT INTO order_history (order_id, character_id, "
+                    "type_id, is_buy_order, issued, volume_total) "
+                    "VALUES (?,1,?,?,?,?)", _o)
+        eq("aa1583 seit 09:00 zum Verkauf gestellt: 30 + 5 und 1 - keine "
+           "Kauf-Order, nichts Aelteres; ohne Zeitpunkt nichts",
+           (_s1583.verkauf_eingestellt_seit(1797757200.0),
+            _s1583.verkauf_eingestellt_seit(None)),
+           ({7: 35, 8: 1}, {}))
+    finally:
+        _c1583.db_path = _db1583
+    # Verdrahtung, soweit kein b-Weg sie faehrt
+    check("aa1583 Verdrahtung: jede offene Zeile meldet ihre Slots, je Aufbau "
+          "faengt die Zaehlung neu an",
+          "self._slots_vergeben1583(" in _fn_src("_fill_bauplan_schedule")
+          and "self._bd_slot_vergeben = {}" in _fn_src("_fill_bauplan_schedule"))
+except Exception as _x1583:
+    check("aa1583 sechs Meldungen: " + type(_x1583).__name__ + ": "
+          + str(_x1583), False)
+
+# ---- aa1566: REST-RUNS ZUSAMMENFASSEN / AUF FREIE SLOTS LEGEN (emm1566) ----
+# Nutzer 23.12.2026: "es darf schon an freie slots gegeben werden ... es
+# darf auch zusammengefasst werden die Runs/jobs aber nur solange sie nicht
+# die aktuelle gesammtzeit der Reactions der anderen ueberschreiten."
+try:
+    from eve_trader.ui import mw_helpers as _H1566
+    _T1566 = 5 * 86400 + 22 * 3600          # laengster laufender Job: 5 d 22 h
+    _tv1566 = _T1566 / 102.0                # ein 102er-Job dauert genau so lange
+    # DATIERT 30.12.2026 (emm1885): die freien Slots deckeln die Job-Zahl
+    # nicht mehr (Nutzer: "der runplaner soll doch die belegten Slots nicht
+    # beachten"). Vorher: 300 Runs bei 2 freien Slots -> 2 Jobs.
+    eq("aa1566 SEIN FALL: 102 Rest-Runs Ceramic Powder, geplant 11 Jobs "
+       "-> EIN Job (vorher 3x10 + 8x9); 2 Rest-Runs Sulfuric Acid "
+       "-> EIN Job (vorher 2x1); 1 Run -> 1 Job",
+       (_H1566.rest_jobs(102, 11, _tv1566, _T1566),
+        _H1566.rest_jobs(2, 10, _tv1566, _T1566),
+        _H1566.rest_jobs(1, 6, _tv1566, _T1566)),
+       (1, 1, 1))
+    eq("aa1566 die Zeitgrenze: 300 Rest-Runs passen nicht in EINEN Job, "
+       "ohne laenger zu laufen als der laengste laufende -> 3 Jobs; nie mehr "
+       "Jobs als Runs, nie mehr als geplant",
+       (_H1566.rest_jobs(300, 11, _tv1566, _T1566),
+        _H1566.rest_jobs(2, 11, _tv1566, 1.0),
+        _H1566.rest_jobs(300, 2, _tv1566, _T1566)),
+       (3, 2, 2))
+    eq("aa1566 ohne Zeit je Run oder ohne Grenze bleibt die geplante "
+       "Job-Zahl",
+       (_H1566.rest_jobs(102, 11, 0, _T1566),
+        _H1566.rest_jobs(102, 11, _tv1566, 0)),
+       (11, 11))
+    eq("aa1885 KEIN RIESENJOB (Elrasier): 1'229 Runs, geplant 11 Jobs zu "
+       "112 -> 11 Jobs, egal wie viele Slots EVE gerade als frei meldet",
+       _H1566.rest_jobs(1229, 11, _tv1566 * 102 / 112, _T1566), 11)
+    check("aa1885 Verdrahtung: ohne einen einzigen Job des Items (nur aus "
+          "dem Lager gedeckt) bleibt die Verteilung des Planers",
+          "if _fest1568 is None and self._item_jobs1568(_tid_a):"
+          in _fn_src("_fill_bauplan_schedule"))
+    _jb1566 = {1: [{"job_id": 1, "activity_id": 11, "status": "active",
+                    "char": "A", "end_date": "2026-12-29T12:00:00Z"},
+                   {"job_id": 2, "activity_id": 11, "status": "ready",
+                    "char": "A", "end_date": "2026-12-20T12:00:00Z"},
+                   {"job_id": 2, "activity_id": 11, "status": "ready",
+                    "char": "A", "end_date": "2026-12-20T12:00:00Z"}],
+               2: [{"job_id": 3, "activity_id": 1, "status": "active",
+                    "char": "A", "end_date": "2026-12-30T12:00:00Z"},
+                   {"job_id": 4, "activity_id": 8, "status": "paused",
+                    "char": "B", "end_date": "2026-12-24T12:00:00Z"},
+                   {"job_id": 5, "activity_id": 9, "status": "delivered",
+                    "char": "B"}]}
+    _iso1566 = _H1566.MainWindowHelpers._iso_job_ts
+    _jetzt1566 = _iso1566("2026-12-23T12:00:00Z")
+    eq("aa1566 belegte Slots je Charakter und Klasse: laufend und pausiert "
+       "halten einen Slot, abholbereit (datiert 30.12.2026, emm1885: er holt "
+       "ab und startet sofort neu) und abgeliefert nicht, jede job_id "
+       "einmal; laengster LAUFENDER Reaktions-Job der Plan-Items: 6 Tage "
+       "(der abholbereite zaehlt dafuer nicht, die Fertigung auch nicht)",
+       (_H1566.slots_belegt(_jb1566),
+        _H1566.laengster_lauf(_jb1566, "react", [1, 2], _iso1566,
+                              _jetzt1566),
+        _H1566.laengster_lauf(_jb1566, "react", [2], _iso1566, _jetzt1566)),
+       ({"A": {"mfg": 1, "react": 1, "science": 0},
+         "B": {"mfg": 0, "react": 0, "science": 1}}, 6 * 86400.0, 0.0))
+    eq("aa1566 kein Slot beim Charakter der Zeile: der mit den meisten "
+       "freien Slots wird genannt; hat niemand einen, der mit dem "
+       "naechsten freien Slot; hat der eigene einen frei, kein Hinweis",
+       (_H1566.slot_hinweis([("A", 0), ("B", 1), ("C", 3)], "A", []),
+        _H1566.slot_hinweis([("A", 0), ("B", 0)], "A",
+                            [("B", 7200), ("A", 3600), ("B", 9000)]),
+        _H1566.slot_hinweis([("A", 2), ("B", 5)], "A", []),
+        _H1566.slot_hinweis([("A", 0)], "A", [])),
+       (("other", "C", 3), ("wait", "A", 3600.0), None, None))
+    _fs1566 = _fn_src("_fill_bauplan_schedule")
+    check("aa1566 Verdrahtung: nur der REST einer angefangenen Zeile ohne "
+          "Runs-Deckel wird neu gestueckelt - VOR `_bp_teile`; eine "
+          "unberuehrte Zeile und ganze Kopien bleiben wie geplant",
+          0 < _fs1566.find("if (0 < R < R_plan and not a.get(\"max_runs\")")
+          < _fs1566.find("njobs, parts = self._bp_teile(R + _nl_knopf740, "
+                         "njobs,")
+          # DATIERT 23.12.2026 (emm1568): die Rest-Regel greift erst, wenn
+          # die geplanten Groessen nicht mehr passen.
+          and "_nj1566, _slot1566 = self._rest_jobs1566(" in _fs1566
+          and "merk[key] = (sig, n)" in _fn_src("_rest_jobs1566"))
+except Exception as _x1566:
+    check("aa1566 Rest-Runs: " + type(_x1566).__name__ + ": "
+          + str(_x1566), False)
+
+# ---- aa1564: RUNDUNGS-RESERVE UND SIMULATION DES INVENTION-ABLAUFS (emm1564)
+# Nutzer 23.12.2026: "weiter suchen/testen". Die Simulation faehrt zufaellige
+# Ablaeufe (Glueck, Pech, mehrere Wellen, verspaetete Blaupausen-Liste) ueber
+# die PRODUKTFUNKTIONEN und haelt drei Zusagen fest.
+try:
+    import random as _rnd1564
+    from datetime import datetime as _dt1564, timezone as _tz1564
+    from eve_trader import industry as _I1564
+    from eve_trader.ui import mw_helpers as _H1564
+    _iso1564 = _H1564.MainWindowHelpers._iso_job_ts
+    _tp1564 = [{"art": "run", "char": "A", "char_id": None, "runs": 20,
+                "job": {"job_id": 1}, "ende": "x", "start": "x"}]
+    _f1564 = _H1564.science_reserve_fuellen(_tp1564, 21, 0, 7)
+    _tq1564 = [{"art": "run", "char": "A", "char_id": None, "runs": 20,
+                "job": {"job_id": 1}, "ende": "x", "start": "x"}]
+    eq("aa1564 Rundungs-Reserve: 20 Versuche laufen, die Zeilen haben 21 "
+       "Runs, nichts mehr zu starten -> 1 Run Reserve, die Zeile ist ganz "
+       "gedeckt und LAEUFT; ist noch etwas zu starten, gibt es keine "
+       "Reserve",
+       (_f1564, _H1564.science_zeilen_lage(
+           _H1564.science_nehmen(_tp1564, 21, 7, "A", 7), 21),
+        _H1564.science_reserve_fuellen(_tq1564, 21, 1, 7)),
+       (1, ("run", False, 21), 0))
+
+    def _t2i1564(_t):
+        return _dt1564.fromtimestamp(_t, _tz1564.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    _bef1564 = {"zu_wenig": 0, "zu_viel": 0, "gedeckt_trotz_offen": 0,
+                "offen_trotz_nichts": 0, "rest_kleiner": 0, "schritte": 0}
+    for _seed in range(150):
+        _r = _rnd1564.Random(_seed)
+        _S, _rk = _r.randint(1, 40), _r.choice([1, 2, 10])
+        _p = _r.choice([0.25, 0.34, 0.42, 0.5, 0.6])
+
+        def _vs(_succ, _rk=_rk, _p=_p):
+            if _succ <= 0:
+                return 0
+            return int(_I1564.invention_attempt_plan(
+                _succ * _rk, {"runs": _rk, "prob": _p}, [0.0], 0.0,
+                confidence=0.75)["confident_attempts"] or 0)
+        _plan, _seit = _vs(_S), 1_700_000_000.0
+        _now = _seit + 3600.0
+        _stand, _jobs, _jid = _now, [], 0
+        for _schritt in range(80):
+            _bef1564["schritte"] += 1
+            _sicht = sum(_j["ok"] for _j in _jobs
+                         if _j["del"] is not None and _j["del"] <= _stand)
+            _wahr = sum(_j["ok"] for _j in _jobs if _j["del"] is not None)
+            _K = _vs(max(0, _S - _sicht))
+            _akt = [{"job_id": _j["id"], "activity_id": 8,
+                     "product_type_id": 9, "runs": _j["runs"], "char": "A",
+                     "status": "active" if _j["end"] > _now else "ready",
+                     "start_date": _t2i1564(_j["start"]),
+                     "end_date": _t2i1564(_j["end"])}
+                    for _j in _jobs if _j["del"] is None]
+            _gel = [{"job_id": _j["id"], "activity_id": 8,
+                     "product_type_id": 9, "runs": _j["runs"], "char_id": 7,
+                     "successful_runs": _j["ok"],
+                     "start_date": _t2i1564(_j["start"]),
+                     "completed_date": _t2i1564(_j["del"])}
+                    for _j in _jobs if _j["del"] is not None]
+            _gef, _schw = _H1564.inv_jobs_zaehlen(_akt, _gel, _seit, {9},
+                                                  _iso1564, _now)
+            _weg, _erf = _H1564.inv_frische_lage(
+                _gel, _seit, {9}, _iso1564, _now, lambda _j: _stand)
+            _ka, _sw, _oh = _H1564.inv_karte_mit_erfolgen(
+                {9: _K}, _schw, _weg, _erf,
+                {9: (max(0, _S - _sicht), _rk, _p)}, 0.75)
+            _rest = _H1564.inv_rest_versuche({9: _plan}, _gef, _ka, _sw,
+                                             set())
+            _zs = _H1564.inv_noch_zu_starten({9: _plan}, _ka, _sw, _rest,
+                                             ()).get(9, 0)
+            _unt = sum(_j["runs"] for _j in _jobs if _j["del"] is None)
+            _soll = max(0, _vs(max(0, _S - _wahr)) - _unt)
+            if _zs < _soll:
+                _bef1564["zu_wenig"] += 1
+            if _zs > _soll:
+                _bef1564["zu_viel"] += 1
+            if _rest.get(9, 0) < _zs:
+                _bef1564["rest_kleiner"] += 1
+            if (_K > 0 and 9 not in _oh and _H1564.inv_karte_aktuell(
+                    _gel, 9, _seit, lambda _j: _stand, _iso1564)):
+                _auf = _I1564.kopien_aufteilung(_K, _rk,
+                                                slots=_r.randint(1, 6))
+                _rpk = int(_auf["runs_je_kopie"])
+                _zr = int(_auf["kopien"]) * _rpk
+                _off = _H1564.zeilen_offen(_zr, _K, _zs)
+                _erl = _H1564.science_erlaubt(_zr, _off)
+                _tp = _H1564.science_topf(_akt, _gel, 9, 8, _seit, _iso1564)
+                _H1564.science_deckel(_tp, _erl, _rpk)
+                _H1564.science_reserve_fuellen(_tp, _erl, _off, _rpk)
+                _pk, _gz, _gd = _H1564.science_zeilen_lage(
+                    _H1564.science_nehmen(_tp, _zr, _rpk, "A", 7), _zr)
+                if _zs > 0 and (_pk or _gz or _zr - _gd < _zs):
+                    _bef1564["gedeckt_trotz_offen"] += 1
+                if _zs == 0 and not (_pk or _gz):
+                    _bef1564["offen_trotz_nichts"] += 1
+            if _wahr >= _S and not _unt and _sicht >= _S:
+                break
+            if _zs > 0 and _r.random() < 0.8:
+                # (emm1566) auch nur EIN TEIL der noetigen Versuche - sonst
+                # ist das Material-Budget nie groesser als "noch zu
+                # starten" und eine Verwechslung der beiden bliebe gruen
+                # (die Gegenprobe meldete genau das).
+                _n = _zs if _r.random() < 0.6 else _r.randint(1, _zs)
+                while _n > 0:
+                    _t = _r.randint(1, _n) if _r.random() < 0.5 else _n
+                    _jid += 1
+                    _jobs.append({"id": _jid, "runs": _t, "start": _now,
+                                  "end": _now + _r.uniform(1800, 36000),
+                                  "del": None, "ok": 0})
+                    _n -= _t
+            _now += _r.uniform(600, 6 * 3600)
+            for _j in _jobs:
+                if (_j["del"] is None and _j["end"] <= _now
+                        and _r.random() < 0.7):
+                    _j["del"] = _r.uniform(_j["end"], _now)
+                    _j["ok"] = sum(1 for _q in range(_j["runs"])
+                                   if _r.random() < _p)
+            if _r.random() < 0.4:
+                _stand = _now
+    eq(f"aa1564 Simulation, 150 Ablaeufe / {_bef1564['schritte']} Schritte: "
+       f"'noch zu starten' trifft die Wahrheit (nie zu wenig, nie zu "
+       f"viel), keine Zeile gilt als gedeckt, solange etwas zu starten "
+       f"ist, keine bleibt offen, wenn nichts zu starten ist, und das "
+       f"Material-Budget liegt nie unter 'noch zu starten'",
+       {_k: _v for _k, _v in _bef1564.items() if _k != "schritte"},
+       {"zu_wenig": 0, "zu_viel": 0, "gedeckt_trotz_offen": 0,
+        "offen_trotz_nichts": 0, "rest_kleiner": 0})
+    check("aa1564 Verdrahtung: der Run planner fuellt die Reserve NACH dem "
+          "Deckel",
+          0 < _fn_src("_science_deckel1556").find(
+              "science_deckel(topf, erl, rpk))")
+          < _fn_src("_science_deckel1556").find(
+              "science_reserve_fuellen(topf, erl, offen, rpk)"))
+except Exception as _x1564:
+    check("aa1564 Simulation: " + type(_x1564).__name__ + ": "
+          + str(_x1564), False)
+
+# ---- aa1563: FUNDE DER UNABHAENGIGEN DURCHSICHT (emm1563) ----
+try:
+    from eve_trader import industry as _I1563
+    from eve_trader.ui import mw_helpers as _H1563
+    # SEIN FALL AUS DER DURCHSICHT: Plan 63 Versuche; 31 abgeliefert, die
+    # Karte will danach noch 29, er startet genau 29 -> NICHTS mehr zu
+    # starten, obwohl das Material-Budget noch 3 Versuche haelt.
+    _rest1563 = _H1563.inv_rest_versuche({9: 63}, {9: 60}, {9: 29}, {9: 29},
+                                         set())
+    eq("aa1563 noch zu starten ist nicht das Material-Budget: zwei Wellen "
+       "(Budget 3, zu starten 0); nichts gestartet (58); Pech (7); Karte "
+       "ohne Mass nach Baubeginn -> der Rest; nie mehr als der Rest",
+       (_rest1563,
+        _H1563.inv_noch_zu_starten({9: 63}, {9: 29}, {9: 29}, _rest1563, ()),
+        _H1563.inv_noch_zu_starten({9: 58}, {9: 58}, {}, {9: 58}, ()),
+        _H1563.inv_noch_zu_starten({9: 58}, {9: 7}, {}, {9: 7}, ()),
+        _H1563.inv_noch_zu_starten({9: 58}, {9: 20}, {}, {9: 4}, {9}),
+        _H1563.inv_noch_zu_starten({9: 58}, {9: 20}, {}, {9: 4}, ())),
+       ({9: 3}, {9: 0}, {9: 58}, {9: 7}, {9: 4}, {9: 4}))
+    eq("aa1563 offene Zeilen-Runs = Zeilen minus GESTARTETE Versuche: 58 "
+       "Versuche auf 60 Zeilen-Runs, nichts gestartet -> alle 60 offen "
+       "(vorher galten 2 als gedeckt); 18 gestartet -> genau die 40, "
+       "die noch zu starten sind; alles gestartet -> 0 (die Reserve wird "
+       "nie verlangt)",
+       (_H1563.zeilen_offen(60, 58, 58), _H1563.zeilen_offen(60, 58, 40),
+        _H1563.zeilen_offen(60, 58, 0), _H1563.zeilen_offen(29, 29, 0),
+        _H1563.kopier_lage(60, _H1563.zeilen_offen(60, 58, 58), 0)),
+       (60, 40, 0, 0, (0, 60)))
+    _iso1563 = _H1563.MainWindowHelpers._iso_job_ts
+    _st1563 = _iso1563("2026-12-23T08:00:00Z")
+
+    def _ij1563(jid, runs, start, status=None, bt=77):
+        # `start` = hier die LIEFERZEIT (emm1564: die vorsichtige Regel
+        # fragt nach dem Abliefern, nicht nach dem Start).
+        return {"job_id": jid, "activity_id": 8, "blueprint_type_id": bt,
+                "runs": runs, "completed_date": start, "status": status}
+    eq("aa1563 T1-Runs, die fertige Invention-Jobs verbraucht haben und "
+       "die alte Liste noch zeigt: nach dem Listen-Stand ABGELIEFERT (29) "
+       "oder fertig und nicht abgeliefert (10) zaehlt; vor dem Stand "
+       "abgeliefert, noch aktiv, andere Blaupause oder Stand unbekannt "
+       "nicht",
+       (_H1563.t1_runs_verbraucht_nach_stand(
+           [_ij1563(1, 29, "2026-12-23T09:00:00Z"),
+            _ij1563(2, 10, "2026-12-23T09:30:00Z", "ready"),
+            _ij1563(3, 5, "2026-12-23T07:00:00Z"),
+            _ij1563(4, 5, "2026-12-23T09:00:00Z", "active"),
+            _ij1563(5, 5, "2026-12-23T09:00:00Z", bt=78),
+            _ij1563(1, 29, "2026-12-23T09:00:00Z")],
+           77, lambda j: _st1563, _iso1563),
+        _H1563.t1_runs_verbraucht_nach_stand(
+            [_ij1563(1, 29, "2026-12-23T09:00:00Z")], 77, lambda j: None,
+            _iso1563)),
+       (39, 0))
+    _bl1563 = [
+        {"type_id": 9, "runs": 10, "is_bpo": False,
+         "material_efficiency": 4, "time_efficiency": 14},
+        {"type_id": 9, "runs": 5, "is_bpo": False,
+         "material_efficiency": 2, "time_efficiency": 4},
+        {"type_id": 9, "runs": -1, "is_bpo": True},
+        {"type_id": 8, "runs": 3, "is_bpo": False}]
+    eq("aa1563 Blaupausen-Liste ohne die Kopien unter dem Mindestwert: die "
+       "schlechtere Kopie faellt weg, Original und fremde Blaupause "
+       "bleiben",
+       [(_b["type_id"], _b["runs"]) for _b in
+        _I1563.blaupausen_passend(_bl1563, {9: (4, 14)})],
+       [(9, 10), (9, -1), (8, 3)])
+    check("aa1563 Verdrahtung: 'T2 copies needed' filtert wie die Karte; "
+          "der Run planner deckt gegen 'noch zu starten'; umstrittene "
+          "Blaupausen bekommen einen LEEREN Topf",
+          "industry.blaupausen_passend(" in _fn_src("_t2_kopien_zeilen")
+          # DATIERT 23.12.2026 (emm1567): mit Plan-Versuchen
+          # `inv_noch_zu_starten`, ohne sie `inv_zu_starten_ohne_plan`.
+          # DATIERT 28.12.2026 (emm1782): der Wert steht jetzt in
+          # `_start1782`, weil die Invention-Runde ihn noch festhaelt.
+          and '"to_start": _start1782,' in open(
+              "eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
+          and "inv_zu_starten_ohne_plan(_bps, karte, schw, _bau)" in open(
+              "eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
+          and "toepfe[(int(bp), 8)] = []" in _fn_src("_science_deckel1556")
+          and "start = stand.get(\"to_start\") or {}"
+          in _fn_src("_science_deckel1556"))
+except Exception as _x1563:
+    check("aa1563 Durchsicht: " + type(_x1563).__name__ + ": "
+          + str(_x1563), False)
+
+# ---- aa1557-aa1561: FEHLSCHLAEGE BEI INVENTION, FUENF PUNKTE (emm1557-1561)
+# Nutzer 23.12.2026 "Ja, alle fuenf" und "Das darf aber nicht fuer die T2
+# Copys so sein. Es sei denn ME/TE stimmt ueberein."
+try:
+    from eve_trader import industry as _I1557
+    from eve_trader.ui import mw_helpers as _H1557
+    _M1557 = _H1557.MainWindowHelpers
+    # ---- (aa1557) EIGENE T2-KOPIEN NUR MIT PASSENDER ME/TE ----
+    _bl1557 = [
+        {"type_id": 9, "quantity": 2, "runs": 10, "is_bpo": False,
+         "material_efficiency": 4, "time_efficiency": 14},
+        {"type_id": 9, "quantity": 1, "runs": 5, "is_bpo": False,
+         "material_efficiency": 2, "time_efficiency": 4},
+        {"type_id": 8, "quantity": 1, "runs": -1, "is_bpo": True},
+        {"type_id": 8, "quantity": 1, "runs": 3, "is_bpo": False},
+        {"type_id": 7, "quantity": 1, "runs": 0, "is_bpo": False}]
+    _zl1557 = _I1557.owned_bpc_zeilen(_bl1557)
+    eq("aa1557 eigene T2-Kopien je Stapel mit ME/TE; mit Original keine "
+       "Zeilen (unbegrenzt), ohne Runs auch nicht",
+       _zl1557, {9: [(20, 4, 14), (5, 2, 4)]})
+    eq("aa1557 eigene T2-Kopien zaehlen nur, wenn ME UND TE mindestens so "
+       "gut sind wie die erfundene Kopie des Plans: Plan ME 4/TE 14 -> 20 "
+       "zaehlen, 5 nicht; Plan ME 2/TE 4 -> alle 25 (besser zaehlt auch); "
+       "nur TE zu schlecht -> zaehlt nicht; ohne Mindestwert wie bisher",
+       (_I1557.owned_runs_passend(_zl1557, {9: (4, 14)}),
+        _I1557.owned_runs_passend(_zl1557, {9: (2, 4)}),
+        _I1557.owned_runs_passend(_zl1557, {9: (4, 15)}),
+        _I1557.owned_runs_passend(_zl1557, None)),
+       (({9: 20}, {9: 5}), ({9: 25}, {}), ({}, {9: 25}), ({9: 25}, {})))
+    eq("aa1557 der Mindestwert kommt aus dem Decryptor des Plans: ohne "
+       "Decryptor ME 2/TE 4, mit ME+2/TE+10 je Blaupause ME 4/TE 14",
+       (_I1557.invention_mindest([9], {}),
+        _I1557.invention_mindest(
+            [9], {"inv_decryptor_map": {9: (1.2, 1, 2, 10, 123)}})),
+       ({9: (2, 4)}, {9: (4, 14)}))
+    _ro1557 = _fn_src("_resolve_inv_owned_runs")
+    check("aa1557 Verdrahtung: gefiltert wird bei JEDEM Lesen (der Decryptor "
+          "kann nach dem Laden wechseln), und das Laden merkt sich den "
+          "Stand der Liste auch dann, wenn sie keine Kopie enthaelt",
+          "industry.owned_runs_passend(" in _ro1557
+          and "industry.invention_mindest(" in _ro1557
+          and _fn_src("_load_all_invention_bpc_from_esi").find(
+              "self._bd_owned_bpc_meta = esi.blaupausen_meta_kopie()")
+          < _fn_src("_load_all_invention_bpc_from_esi").find(
+              "if not owned and not bpo_ids:")
+          and _fn_src("_load_all_invention_bpc_from_esi").find(
+              "self._bd_owned_bpc_meta = esi.blaupausen_meta_kopie()") > 0)
+    # ---- (aa1557) FRISCH ABGELIEFERTE JOBS: ERFOLGE STATT HOFFNUNG ----
+    _iso1557 = _M1557._iso_job_ts
+    _cd1557 = _iso1557("2026-12-23T10:00:00Z")
+    _seit1557 = _iso1557("2026-12-01T00:00:00Z")
+
+    def _j1557(jid, runs, ok, cd="2026-12-23T10:00:00Z"):
+        return {"job_id": jid, "activity_id": 8, "product_type_id": 9,
+                "runs": runs, "successful_runs": ok, "char_id": 7,
+                "start_date": "2026-12-22T10:00:00Z", "completed_date": cd}
+    _jetzt1557 = _cd1557 + 600
+    eq("aa1557 frisch abgeliefert: Liste aelter als die Lieferung + Erfolge "
+       "bekannt -> Gutschrift (10 Versuche, 3 gelungen); Liste juenger -> "
+       "schwebt nicht mehr, keine Gutschrift; Stand unbekannt, Erfolge "
+       "unbekannt oder laengst abgeliefert -> bleibt wie bisher",
+       (_H1557.inv_frische_lage([_j1557(1, 10, 3)], _seit1557, {9},
+                                _iso1557, _jetzt1557, lambda j: _cd1557 - 100),
+        _H1557.inv_frische_lage([_j1557(1, 10, 3)], _seit1557, {9},
+                                _iso1557, _jetzt1557, lambda j: _cd1557 + 100),
+        _H1557.inv_frische_lage([_j1557(1, 10, 3)], _seit1557, {9},
+                                _iso1557, _jetzt1557, lambda j: None),
+        _H1557.inv_frische_lage([_j1557(1, 10, None)], _seit1557, {9},
+                                _iso1557, _jetzt1557, lambda j: _cd1557 - 100),
+        _H1557.inv_frische_lage([_j1557(1, 10, 3)], _seit1557, {9},
+                                _iso1557, _cd1557 + 99999,
+                                lambda j: _cd1557 - 100),
+        _H1557.inv_frische_lage([_j1557(1, 10, 3)], _seit1557, {9},
+                                _iso1557, _cd1557 + 99999,
+                                lambda j: _cd1557 + 100)),
+       # (Durchsicht) LAENGST abgeliefert, die Liste der Karte ist aber
+       # AELTER: die Erfolge zaehlen trotzdem (nichts schwebt mehr -> 0
+       # Versuche abzuziehen); ist die Liste juenger, kennt die Karte sie.
+       (({}, {9: (10, 3)}), ({9: 10}, {}), ({}, {}), ({}, {}),
+        ({}, {9: (0, 3)}), ({}, {})))
+
+    def _k1557(erfolge):
+        return int(_I1557.invention_attempt_plan(
+            erfolge * 10, {"runs": 10, "prob": 0.5}, [0.0], 0.0,
+            confidence=0.75)["confident_attempts"] or 0) if erfolge else 0
+    _info1557 = {9: (4, 10, 0.5)}
+    _ke1557, _se1557, _oe1557 = _H1557.inv_karte_mit_erfolgen(
+        {9: _k1557(4)}, {9: 10}, {}, {9: (10, 3)}, _info1557, 0.75)
+    _kf1557, _sf1557, _of1557 = _H1557.inv_karte_mit_erfolgen(
+        {9: _k1557(4)}, {9: 10}, {}, {9: (10, 0)}, _info1557, 0.75)
+    eq("aa1557 frisch: 3 von 4 noetigen Kopien gelungen -> die Karte plant "
+       "nur noch fuer EINE (dieselbe Funktion wie die Karte), nichts "
+       "schwebt mehr; ALLE fehlgeschlagen -> die volle Karte ist SOFORT "
+       "Bedarf (vorher eine Stunde lang 0)",
+       (_ke1557, _se1557, _kf1557, _sf1557,
+        _H1557.inv_rest_versuche({9: 10}, {9: 10}, _kf1557, _sf1557, set()),
+        _H1557.inv_rest_versuche({9: 10}, {9: 10}, {9: _k1557(4)}, {9: 10},
+                                 set())),
+       ({9: _k1557(1)}, {9: 0}, {9: _k1557(4)}, {9: 0},
+        {9: _k1557(4)}, {9: max(0, _k1557(4) - 10)}))
+    eq("aa1557 frisch: laesst sich die Karte nicht nachrechnen (ihre Zahl "
+       "kommt anders zustande), bleibt alles wie bisher; 'steht schon in "
+       "der Liste' nimmt nur das Schweben weg",
+       (_H1557.inv_karte_mit_erfolgen({9: _k1557(4) + 1}, {9: 10}, {},
+                                      {9: (10, 3)}, _info1557, 0.75),
+        _H1557.inv_karte_mit_erfolgen({9: 5}, {9: 10}, {9: 10}, {},
+                                      _info1557, 0.75)),
+       (({9: _k1557(4) + 1}, {9: 10}, {9}), ({9: 5}, {9: 0}, set())))
+    check("aa1557 die Erfolge kommen im Bauplan an: die Liste der "
+          "abgelieferten Jobs reicht `successful_runs` durch (ESI liefert "
+          "es fuer Charakter- UND Corp-Jobs)",
+          '"successful_runs": _j.get("successful_runs"),'
+          in open("eve_trader/ui/mw_bauplan_fenster.py",
+                  encoding="utf-8").read()
+          and open("eve_trader/esi.py", encoding="utf-8").read().count(
+              '"successful_runs": j.get("successful_runs"),') >= 2)
+    # ---- (aa1558) ZWEI PLAENE, DIESELBE BLAUPAUSE: RANGFOLGE ----
+    _sn1558 = {"plan_snapshot": {"build_runs": {"500": 3}}}
+    _s1558 = {"bau_saved_plans": [
+        {"id": "A", "frozen": dict(_sn1558, ts=1.0)},
+        {"id": "B", "frozen": dict(_sn1558, ts=2.0)},
+        {"id": "C", "done_manual": True, "frozen": dict(_sn1558, ts=3.0)}],
+        "bau_plan_reihenfolge": ["A", "B", "C"]}
+    eq("aa1558 Rangfolge: fuer den OBEREN Plan macht der untere nichts "
+       "strittig (er zaehlt die Jobs); fuer den UNTEREN bleibt die "
+       "Blaupause strittig (voller Bedarf, Regel 3); ein abgeschlossener "
+       "Plan zaehlt nie; ohne eigenen Rang wie bisher jeder",
+       (_M1557.inv_andere_plaene_items(_s1558, "A"),
+        _M1557.inv_andere_plaene_items(_s1558, "B"),
+        _M1557.inv_andere_plaene_items(_s1558, "X")),
+       (set(), {500}, {500}))
+    _mh1558 = open("eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
+    check("aa1558 EINE Stelle: Materialien-Reiter-Rest und ESI-Verbrauch "
+          "fragen beide die Rangfolge (vorher zwei gleiche Schleifen)",
+          _mh1558.count(
+              "_andere = MainWindowHelpers.inv_andere_plaene_items(_s, _pid)")
+          == 2
+          and "_andere |= MainWindowHelpers.plan_baut_items(_p)"
+          not in _mh1558)
+    # ---- (aa1559) NACH BAUBEGINN: DIE BERICHTIGTE KARTE ----
+    _sbl1559 = _fn_src("_science_block")
+    check("aa1559 Verdrahtung: der Run planner nimmt nach Baubeginn die "
+          "berichtigte Karte - VOR der Frage 'gibt es etwas zu erforschen' "
+          "- und die Rest-Rechnung legt sie ab",
+          0 < _sbl1559.find("needs = self._science_karte_nach_bau(needs)")
+          < _sbl1559.find("        if not needs:")
+          and '"card_fixed": set(_bau0) - set(_bau),' in _mh1558
+          and "aus[bp] = dict(aus[bp], attempts=neu)"
+          in _fn_src("_science_karte_nach_bau"))
+    # ---- (aa1561) RESERVIERUNG: NACHGEKAUFTES MATERIAL IST GESCHUETZT ----
+    # NACHGESTELLT 23.12.2026: Plan A (Rang 1) haelt sein Invention-Material
+    # voll reserviert, bis seine T2-Items gebaut sind. 100 Datacores sind in
+    # Versuchen verbraucht, nach Pech liegen 14 nachgekaufte im Hangar: Plan
+    # B (Rang 2) bekommt davon nichts.
+    _s1561 = {"bau_saved_plans": [
+        {"id": "A", "label": "A", "reserve": True,
+         "reserve_map": {"900": 100},
+         "frozen": {"ts": 1000.0, "plan_snapshot": {
+             "build_runs": {"500": 10}, "build_mats": {"500": {"700": 5}},
+             "inv_buy": {"900": 100}, "inv_stock_used": {}}}},
+        {"id": "B", "label": "B", "frozen": {"ts": 2000.0, "plan_snapshot": {
+            "build_runs": {"501": 1}}}}],
+        "bau_plan_reihenfolge": ["A", "B"]}
+    _r1561 = _M1557._reserved_by_other_plans(_s1561, "B")[0]
+    eq("aa1561 Reservierung: der nachrangige Plan sieht das ganze "
+       "Invention-Material des oberen als reserviert (100) - von 14 "
+       "nachgekauften Datacores ist fuer ihn nichts frei; der obere Plan "
+       "sieht sich selbst nicht",
+       (_r1561.get(900), max(0, 14 - int(_r1561.get(900, 0) or 0)),
+        _M1557._reserved_by_other_plans(_s1561, "A")[0].get(900)),
+       (100, 0, None))
+except Exception as _x1557:
+    check("aa1557 Fehlschlaege, fuenf Punkte: " + type(_x1557).__name__
+          + ": " + str(_x1557), False)
+
+# ---- aa1556: NACHZUHOLENDE VERSUCHE BLEIBEN OFFEN (emm1556) ----
+# Nutzer 23.12.2026: "es kann auch sein das T2 erfindungen failen ... wie
+# loesen wir das?" / "Dann muessten wieder neue T1 Copys gemacht werden".
+try:
+    from eve_trader.ui import mw_helpers as _H1556
+
+    def _g1556(jid, runs, act=8, tid=9, start="2026-12-02T10:00:00Z", lr=None):
+        return {"job_id": jid, "product_type_id": tid, "activity_id": act,
+                "char_id": 7, "runs": runs, "licensed_runs": lr,
+                "start_date": start, "completed_date": "2026-12-03T10:00:00Z"}
+
+    def _l1556(jid, runs, act=8, lr=None):
+        return {"job_id": jid, "activity_id": act, "status": "active",
+                "char": "A", "runs": runs, "licensed_runs": lr,
+                "start_date": "2026-12-20T10:00:00Z",
+                "end_date": "2026-12-24T10:00:00Z"}
+    _iso1556 = _H1556.MainWindowHelpers._iso_job_ts
+    _seit1556 = _iso1556("2026-12-01T00:00:00Z")
+    eq("aa1556 erlaubt (Invention) = Zeilen-Runs minus noch zu startende "
+       "Versuche: nichts gefahren 0, alles unterwegs 58, 18 von 58 "
+       "unterwegs 18, Pech (Karte 7, Rest 7) 0, Rest ueber der Karte 0",
+       [_H1556.science_erlaubt(z, r) for z, r in
+        ((58, 58), (58, 0), (58, 40), (7, 7), (30, 40))],
+       [0, 58, 18, 0, 0])
+    # DATIERT 23.12.2026 (emm1560, Nutzer "Ja, alle fuenf"): die Kopier-
+    # Zeilen rechnen nicht mehr "kopiert minus verbraucht", sondern mit dem
+    # BESITZ an T1-Kopien - dieselbe Zaehlung wie "T1 copies needed".
+    eq("aa1560 Kopier-Zeilen (fest gedeckt, fehlt): nichts da (0, 58); "
+       "viele kleine eigene Kopien reichen (58, 0); Versuche schon "
+       "gestartet, Rest 0 (58, 0); Pech ohne Kopien (0, 7); 30 Runs da, 58 "
+       "noch zu starten (30, 28); gerade abgeholte Kopien zaehlen (58, 0); "
+       "der Rest liegt nie ueber den Zeilen (0, 7)",
+       [_H1556.kopier_lage(*a) for a in
+        ((58, 58, 0), (58, 58, 60), (58, 0, 0), (7, 7, 0), (58, 58, 30),
+         (58, 58, 0, 58), (7, 40, 0))],
+       [(0, 58), (58, 0), (58, 0), (0, 7), (30, 28), (58, 0), (0, 7)])
+    # (emm1781, Nutzer 28.12.2026: "deswegen mach ich lieber neue kopien die
+    # genau passen") - welche Kopien zu den Jobs des Run planners passen.
+    _d1781 = _H1556.t1_deckung
+    eq("aa1781 passende T1-Kopien (gedeckt, noch offen): 8 x 10 fuer 3 x 20 "
+       "= nichts; 3 x 20 = alles; 1 x 60 deckt nur EINEN Job; 20/10/5 fuer "
+       "3 x 10 = zwei Jobs; zwei Karten: die 20er gehen an die 20er",
+       [(_e[0], sum(_b[1] for _b in _e[1])) for _e in (
+           _d1781([(20, 60, False, 60)], [(8, 10)]),
+           _d1781([(20, 60, False, 60)], [(3, 20)]),
+           _d1781([(20, 60, False, 60)], [(1, 60)]),
+           _d1781([(10, 30, False, 30)], [(1, 20), (1, 10), (1, 5)]),
+           _d1781([(10, 20, False, 20), (20, 40, False, 40)],
+                  [(2, 20), (2, 10)]))],
+       [(0, 60), (60, 0), (20, 40), (20, 10), (60, 0)])
+    eq("aa1781 mitten in der Invention (3 x 20, ein Job fertig, die Karte "
+       "teilt neu auf 3 x 14): die uebrigen 2 x 20 decken die 40 Versuche - "
+       "keine neue Kopie; zu kleine Kopien zaehlen auch dann nicht",
+       [(_e[0], sum(_b[1] for _b in _e[1])) for _e in (
+           _d1781([(14, 42, True, 40)], [(2, 20)]),
+           _d1781([(14, 42, True, 40)], [(8, 10)]))],
+       [(42, 0), (0, 42)])
+    eq("aa1781 schon verbrauchte Kopien gehen vom Stapel ab, passende "
+       "zuerst; der Stapel nennt Kopien und Runs, Originale nie",
+       (_H1556.t1_stapel_abzug([(3, 20), (4, 5)], 20, 20),
+        _H1556.t1_kopien_stapel(9, [
+            {"type_id": 9, "quantity": 3, "runs": 20},
+            {"type_id": 9, "runs": 20}, {"type_id": 9, "runs": 5},
+            {"type_id": 9, "is_bpo": True, "runs": -1},
+            {"type_id": 8, "runs": 20}])),
+       ([(2, 20), (4, 5)], [(4, 20), (1, 5)]))
+    eq("aa1781 ohne eingefrorenen Plan zaehlt ein Kopierjob ebenso nur mit "
+       "mindestens den Runs je Kopie der Zeile (10 < 20 nein, 20 ja, "
+       "unbekannt ja, ohne Vorgabe alle)",
+       [_H1556.science_nehmen(
+           _H1556.science_topf([_l1556(1, 6, 5, _lr)], [], 9, 5, None,
+                               _iso1556), 60, 60, "A", 7, min_kopie=_mk)["run"]
+        for _lr, _mk in ((10, 20), (20, 20), (None, 20), (10, 0))],
+       [0, 60, 60, 60])
+    _z1781 = [_H1556.t1_kopier_zeilen(
+        [{"t1": 9, "tid": 5, "kopien": 3, "runs_je_kopie": 20, "art": _a,
+          "bedarf": 60 if _a == "own" else 0, "versuche": 60, "rest": 60}],
+        {9: (8, 80)}, None, None, _st)[0]
+        for _a, _st in (("inv", {9: [(8, 10)]}), ("inv", None),
+                        ("own", {9: [(8, 10)]}))]
+    eq("aa1781 Liste 'T1 copies needed' rechnet wie die Kopier-Zeile: 80 "
+       "Runs in 10er-Kopien fehlen fuer 3 x 20 ganz; ohne Stapel die alte "
+       "Summe; ohne Original (nur eigene Kopien) zaehlen die Runs",
+       [(_z["fehlt_runs"], _z["ueber_runs"], _z["unpassend"])
+        for _z in _z1781],
+       [(60, 0, [(8, 10)]), (0, 20, []), (0, 20, [])])
+    # (emm1782, Nutzer 28.12.2026: "erst dann ... nicht vorher, sonst
+    # vertauscht es uns wieder waehrend der arbeit den Runplaner")
+    eq("aa1782 in einer Runde ist eine Kopie EIN Job: 2 x 20 fuer 40 offene "
+       "Runs decken alles, 1 x 60 nur einen; der letzte, kleinere Job (7 von "
+       "20) nimmt auch eine kleinere Kopie, die reicht (10), aber keine 5er",
+       [(_e[0], sum(_b[1] for _b in _e[1])) for _e in (
+           _d1781([(20, 40, "round", 40)], [(2, 20)]),
+           _d1781([(20, 40, "round", 40)], [(1, 60)]),
+           _d1781([(20, 7, "round", 7)], [(1, 10)]),
+           _d1781([(20, 7, "round", 7)], [(1, 5)]))],
+       [(40, 0), (20, 20), (7, 0), (0, 7)])
+    _rs1782 = _H1556.inv_runde_schritt
+    _r1782, _w1782 = _rs1782(None, {9: "a", 8: "b"}, {9: 60, 8: 5},
+                             {9: 60, 8: 5}, {}, {}, True, (), ())
+    _sig1782 = {9: "a", 8: "b"}
+
+    def _s1782(karte, start, gef, schw=None, reif=True, uns=(), genug=(),
+               sig=None):
+        _n, _was = _rs1782(_r1782, sig or _sig1782, karte, start, gef,
+                           schw or {}, reif, uns, genug, ende_ts=77.0)
+        return (_was, _n["nr"], _n["soll"], _n["base"])
+    _gl1782 = (None, 1, {"9": 60, "8": 5}, {"9": 0, "8": 0})
+    eq("aa1782 Runde 1 nimmt die Zahlen der Karte auf; ohne vollstaendige "
+       "Daten beginnt keine",
+       (_w1782, _r1782["nr"], _r1782["soll"], _r1782["base"],
+        _rs1782(None, {}, {9: 60}, {9: 60}, {}, {}, False, (), ())),
+       ("neu", 1, {"9": 60, "8": 5}, {"9": 0, "8": 0}, (None, None)))
+    eq("aa1782 KEINE neue Runde: (1) erst ein Teil abgeliefert, (2) 8 ist "
+       "durch, bei 9 laeuft noch etwas, (3) ein Ergebnis fehlt, (4) Daten "
+       "halb geladen, (5) alles gelungen, (6) laut EVE genug gelungen, nur "
+       "die Kopien fehlen",
+       [_s1782(*a, **k) for a, k in (
+           (({9: 40, 8: 5}, {9: 40, 8: 5}, {9: 20}), {}),
+           (({9: 40, 8: 3}, {9: 0, 8: 3}, {9: 60, 8: 5}, {9: 40}), {}),
+           (({9: 40, 8: 3}, {9: 40, 8: 3}, {9: 60, 8: 5}),
+            {"uns": {9}}),
+           (({9: 40, 8: 3}, {9: 40, 8: 3}, {9: 60, 8: 5}),
+            {"reif": False}),
+           (({9: 0, 8: 0}, {9: 0, 8: 0}, {9: 60, 8: 5}), {}),
+           (({9: 40, 8: 0}, {9: 40, 8: 0}, {9: 60, 8: 5}),
+            {"genug": {9}}))],
+       [_gl1782] * 6)
+    eq("aa1782 alles abgeliefert und bei 9 fehlt etwas: Runde 2 nur dafuer; "
+       "war 8 schon frueh genug (Glueck), haelt es die Runde nicht auf",
+       (_s1782({9: 14, 8: 0}, {9: 14, 8: 0}, {9: 60, 8: 5}),
+        _s1782({9: 14, 8: 0}, {9: 14, 8: 0}, {9: 60, 8: 2})),
+       (("naechste", 2, {"9": 74, "8": 5}, {"9": 60, "8": 5}),
+        ("naechste", 2, {"9": 74, "8": 2}, {"9": 60, "8": 2})))
+    eq("aa1782 er wechselt selbst den Decryptor: fuer diese Blaupause gilt "
+       "sofort die neue Zahl, die andere bleibt",
+       _s1782({9: 40, 8: 5}, {9: 40, 8: 5}, {9: 20}, sig={9: "neu", 8: "b"}),
+       ("angepasst", 1, {"9": 60, "8": 5}, {"9": 20, "8": 0}))
+    _lp1782 = _rs1782(None, {9: "a"}, {9: 40}, {9: 10}, {9: 50}, {9: 30},
+                      True, (), ())[0]
+    eq("aa1782 ein Plan mitten in der Arbeit springt nicht (Karte 40, davon "
+       "30 unterwegs: gezeigt werden weiter 40); andere Eingaben oder keine "
+       "Runde: die gerechnete Zahl",
+       (_H1556.inv_runde_anzahl(_lp1782, 9, "a", 28),
+        _H1556.inv_runde_anzahl(_lp1782, 9, "b", 28),
+        _H1556.inv_runde_anzahl(None, 9, "a", 28),
+        _H1556.inv_runde_anzahl(_lp1782, 7, "a", 28)), (40, 28, 28, 28))
+    eq("aa1782 dieselben Kopien nicht in zwei Plaenen: der obere braucht 3 x "
+       "20 und nimmt Hangar (2), dann laufende (1) - uebrig bleibt der Rest",
+       (_H1556.t1_vorrang([(20, 60, False, 60)], [(2, 20), (1, 5)], [],
+                          [(3, 20)]),
+        _H1556.t1_vorrang(None, [(2, 20)], [(1, 5)], [])),
+       (([(1, 5)], [], [(2, 20)], [(3, 20)]), ([(2, 20)], [(1, 5)], [], [])))
+    # SEIN FALL NACH PECH: 58 Versuche laengst abgeliefert, Karte will 7.
+    _tp1556 = _H1556.science_topf(
+        [], [_g1556(1, 29), _g1556(2, 29, start="2026-12-02T11:00:00Z")],
+        9, 8, _seit1556, _iso1556)
+    _weg1556 = _H1556.science_deckel(_tp1556, _H1556.science_erlaubt(7, 7), 7)
+    eq("aa1556 nach Pech: die alten gelieferten Jobs (58 Runs) decken die "
+       "neue Zeile '7 Runs' NICHT mehr - sie bleibt offen (vorher: "
+       "abgeliefert, gruen, gesperrt)",
+       (_weg1556, _H1556.science_zeilen_lage(
+           _H1556.science_nehmen(_tp1556, 7, 7, "A", 7), 7)),
+       (58, (None, False, 0)))
+    # ... und sobald die 7 neuen Versuche laufen, zeigt die Zeile DIESE.
+    _tp1556b = _H1556.science_topf(
+        [_l1556(3, 7)], [_g1556(1, 29), _g1556(2, 29)], 9, 8, _seit1556,
+        _iso1556)
+    _H1556.science_deckel(_tp1556b, _H1556.science_erlaubt(7, 0), 7)
+    _lg1556b = _H1556.science_nehmen(_tp1556b, 7, 7, "A", 7)
+    eq("aa1556 die 7 nachgeholten Versuche laufen: gestrichen werden die "
+       "AELTESTEN gelieferten Jobs, die Zeile zeigt den LAUFENDEN Job",
+       (_H1556.science_zeilen_lage(_lg1556b, 7), len(_lg1556b["jobs"])),
+       (("run", False, 7), 1))
+    # GEGENFALL OHNE PECH: alles unterwegs / frisch geliefert -> wie bisher.
+    _tp1556c = _H1556.science_topf([], [_g1556(1, 58)], 9, 8, _seit1556,
+                                   _iso1556)
+    eq("aa1556 Gegenfall ohne Pech (Rest 0): nichts wird gestrichen, die "
+       "Zeile ist abgeliefert wie bisher; ohne Deckel (None) ebenso",
+       (_H1556.science_deckel(_tp1556c, _H1556.science_erlaubt(58, 0), 29),
+        _H1556.science_deckel(_tp1556c, None, 29),
+        _H1556.science_zeilen_lage(
+            _H1556.science_nehmen(_tp1556c, 58, 29, "A", 7), 58)),
+       (0, 0, (None, True, 58)))
+    # KANN DIE KARTE DIE KOPIEN KENNEN?
+    _fert1556 = _iso1556("2026-12-03T10:00:00Z")
+    eq("aa1556 die Karte gilt nur als aktuell, wenn die Blaupausen-Liste "
+       "juenger ist als JEDER gelieferte Invention-Job: juenger ja, aelter "
+       "nein, Stand unbekannt nein, Job vor dem Einfrieren zaehlt nicht, "
+       "fremde Blaupause zaehlt nicht",
+       (_H1556.inv_karte_aktuell([_g1556(1, 29)], 9, _seit1556,
+                                 lambda j: _fert1556 + 60, _iso1556),
+        _H1556.inv_karte_aktuell([_g1556(1, 29)], 9, _seit1556,
+                                 lambda j: _fert1556 - 60, _iso1556),
+        _H1556.inv_karte_aktuell([_g1556(1, 29)], 9, _seit1556,
+                                 lambda j: None, _iso1556),
+        _H1556.inv_karte_aktuell(
+            [_g1556(1, 29, start="2026-11-20T10:00:00Z")], 9, _seit1556,
+            lambda j: None, _iso1556),
+        _H1556.inv_karte_aktuell([_g1556(1, 29, tid=8)], 9, _seit1556,
+                                 lambda j: None, _iso1556)),
+       (True, False, False, True, True))
+    # (emm1557) ... ein Job, den die Liste noch nicht zeigt, stoert nicht,
+    # wenn ESI seine Erfolge nennt.
+    eq("aa1557 Karte aktuell: ein frischer Job mit BEKANNTEN Erfolgen ist "
+       "kein Hindernis, einer ohne schon",
+       (_H1556.inv_karte_aktuell(
+           [dict(_g1556(1, 29), successful_runs=0)], 9, _seit1556,
+           lambda j: _fert1556 - 60, _iso1556),
+        _H1556.inv_karte_aktuell(
+            [dict(_g1556(1, 29), successful_runs=None)], 9, _seit1556,
+            lambda j: _fert1556 - 60, _iso1556)),
+       (True, False))
+    _sb1556 = _fn_src("_science_block")
+    _sd1556 = _fn_src("_science_deckel1556")
+    _ir1556 = open("eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
+    check("aa1556 Verdrahtung: EINE Rechnung (der Run planner liest den "
+          "Rest des Materialien-Reiters), der Deckel greift nur beim "
+          "eingefrorenen Plan mit geladenen Blaupausen, und die Toepfe "
+          "stehen vor der ersten Zeile",
+          "self._bd_inv_rest_stand = {\"driven\": dict(gef)," in _ir1556
+          # DATIERT 23.12.2026 (emm1567): der Deckel liest den STAND -
+          # die Rueckgabe ist None, wenn nur das Material den alten Weg
+          # geht (sein echter Plan).
+          and "stand = getattr(self, \"_bd_inv_rest_stand\", None)" in _sd1556
+          and "_echt = self._bd_bp_fehler_echt " in _sd1556
+          and "or _echt()):" in _sd1556
+          # DATIERT 23.12.2026 (emm1563): gedeckt wird gegen "noch zu
+          # STARTEN" (`zeilen_offen`), nicht gegen das Material-Budget.
+          and "erl = science_erlaubt(zr, offen)" in _sd1556
+          and _sb1556.find("self._science_deckel1556(") > 0
+          and _sb1556.find("self._science_deckel1556(")
+          < _sb1556.find("_soll1555 = int(a["))
+except Exception as _x1556:
+    check("aa1556 offene Versuche: " + type(_x1556).__name__ + ": "
+          + str(_x1556), False)
+
+# ---- aa1555: COPYING/INVENTION ZAEHLEN RUNS, NICHT JOBS (emm1555) ----
+# Nutzer 23.12.2026: "Runplanner soll beim Copying darauf achten das die
+# gesammt Runs erfuellt werden ... dann nehme ich viele kleine einzelne um
+# auf die 60 Runs zu kommen" / "am ende muessen ja die Runs in der Summe
+# stimmen" / "Ja, alle Charaktere".
+try:
+    from eve_trader.ui.mw_helpers import (
+        science_job_runs as _jr1555, science_topf as _tp1555,
+        science_nehmen as _nh1555, science_zeilen_lage as _zl1555)
+
+    def _j1555(jid, runs, status="active", char="A", lr=None, act=8,
+               ende="2026-12-24T10:00:00Z"):
+        return {"job_id": jid, "activity_id": act, "status": status,
+                "char": char, "runs": runs, "licensed_runs": lr,
+                "end_date": ende}
+    eq("aa1555 Runs je Job: Invention = Versuche; Kopieren = Kopien x Runs "
+       "je Kopie; ohne die Zahl unbekannt",
+       (_jr1555(_j1555(1, 14), 8), _jr1555(_j1555(1, 3, lr=20, act=5), 5),
+        _jr1555(_j1555(1, 3, act=5), 5), _jr1555({"runs": None}, 8)),
+       (14, 60, None, None))
+    # SEIN FALL: Zeile "58 Runs, 2x 29"; im Spiel laufen zwei Jobs mit 4
+    # und 14 Runs. Vorher: zwei Jobs = Zeile gedeckt. Jetzt: 18 von 58.
+    _tf1555 = _tp1555([_j1555(1, 4), _j1555(2, 14)], [], 9, 8, None,
+                      lambda s: 1.0)
+    _lg1555 = _nh1555(_tf1555, 58, 29, "A", 7)
+    eq("aa1555 sein Fall: zwei kleine Invention-Jobs (4 + 14 Runs) decken "
+       "18 von 58 Runs - die Zeile ist NICHT gedeckt (vorher galten zwei "
+       "Jobs als die zwei geplanten)",
+       ((_lg1555["del"], _lg1555["ready"], _lg1555["run"]),
+        _zl1555(_lg1555, 58)),
+       ((0, 0, 18), (None, False, 18)))
+    # Viele kleine Jobs bis zur Summe: 4 + 14 laufen, 40 abgeliefert.
+    _gel1555 = [{"job_id": 3, "product_type_id": 9, "activity_id": 8,
+                 "char_id": 7, "runs": 40, "start_date": "x"}]
+    _tf1555b = _tp1555([_j1555(1, 4), _j1555(2, 14)], _gel1555, 9, 8, 0.5,
+                       lambda s: 1.0)
+    _lg1555b = _nh1555(_tf1555b, 58, 29, "A", 7)
+    eq("aa1555 die Summe entscheidet: 40 abgeliefert + 4 + 14 laufend = 58 "
+       "- voll gedeckt, die Zeile laeuft; eine ZWEITE Zeile derselben "
+       "Blaupause bekommt nichts mehr",
+       (_zl1555(_lg1555b, 58), len(_lg1555b["jobs"]),
+        _zl1555(_nh1555(_tf1555b, 58, 29, "A", 7), 58)),
+       (("run", False, 58), 2, (None, False, 0)))
+    # Ein grosser Job fuellt zwei Zeilen; erst alles abgeliefert = geliefert.
+    _tf1555c = _tp1555([], [dict(_gel1555[0], runs=70)], 9, 8, 0.5,
+                       lambda s: 1.0)
+    eq("aa1555 ein grosser Job (70 Runs, abgeliefert) deckt die erste "
+       "Zeile ganz (29, geliefert) und die zweite mit dem Rest",
+       (_zl1555(_nh1555(_tf1555c, 29, 29, "A", 7), 29),
+        _zl1555(_nh1555(_tf1555c, 58, 29, "A", 7), 58)),
+       ((None, True, 29), (None, False, 41)))
+    # ALLE CHARAKTERE, aber die eigenen zuerst: Zeile von A braucht 30;
+    # A faehrt 10, B faehrt 25. Erster Durchgang 10, zweiter +20 von B.
+    _tf1555d = _tp1555([_j1555(1, 10, char="A"), _j1555(2, 25, char="B")],
+                       [], 9, 8, None, lambda s: 1.0)
+    _e1555d = _nh1555(_tf1555d, 30, 30, "A", 7)
+    _f1555d = _nh1555(_tf1555d, 20, 30, "A", 7, fremde=True)
+    eq("aa1555 alle Charaktere: erst die Runs des eigenen Charakters (10), "
+       "im zweiten Durchgang die des anderen (20 von seinen 25, mit "
+       "Namen); B's Rest (5) bleibt fuer die naechste Zeile",
+       (_e1555d["run"], _e1555d["fremd"], _f1555d["run"], _f1555d["fremd"],
+        _nh1555(_tf1555d, 99, 30, "C", 8, fremde=True)["run"]),
+       (10, None, 20, "B", 5))
+    # Job OHNE bekannte Runs (alter Stand): zaehlt wie ein geplanter Job.
+    _tf1555e = _tp1555([_j1555(1, None, status="ready")], [], 9, 8, None,
+                       lambda s: 1.0)
+    eq("aa1555 ein Job ohne bekannte Runs zaehlt wie EIN geplanter Job der "
+       "Zeile (29) - so viel galt er bisher",
+       _zl1555(_nh1555(_tf1555e, 29, 29, "A", 7), 29), ("done", False, 29))
+    _sb1555 = _fn_src("_science_block")
+    check("aa1555 Verdrahtung: Copying- und Invention-Zeilen fragen nach "
+          "RUNS (Kopien x Runs je Kopie bzw. Versuche), und der zweite "
+          "Durchgang nimmt die Jobs der anderen Charaktere",
+          "_soll1555 = int(a[\"kopien\"]) * int(a[\"runs_je_kopie\"])"
+          in _sb1555
+          # DATIERT 24.12.2026 (emm1576): genau die Versuche der Zeile
+          and "_rr1576, _rpk)" in _sb1555
+          and "_rr1576 = int(n_jobs) * _rpk - (" in _sb1555
+          # DATIERT 28.12.2026 (emm1781): mit den Runs je Kopie der Zeile
+          and "_rec6[4], fremde=True," in _sb1555
+          and "min_kopie=_rec6[8])" in _sb1555
+          and "min_kopie=mk)" in _sb1555)
+except Exception as _x1555:
+    check("aa1555 Runs statt Jobs: " + type(_x1555).__name__ + ": "
+          + str(_x1555), False)
+
+# ---- aa1553: SCC SURCHARGE AUS DEM WALLET (emm1553) ----
+# Nutzer 23.12.2026, Bild von Fredys Wallet nach einer Sell-Order an RD-
+# (2'067'000 ISK): "Brokers Fee -20'670" und "SCC surcharge -10'335".
+try:
+    from eve_trader import esi as _esi1553, market as _mk1553
+    eq("aa1553 Wallet-Abruf: 'SCC surcharge' wird an der Beschreibung "
+       "erkannt (egal unter welcher Buchungsart ESI sie fuehrt) und unter "
+       "eigenem Namen gespeichert; Broker Fee und Sales Tax wie bisher, "
+       "alles andere faellt weg",
+       _esi1553.journal_gebuehren([
+           {"id": 1, "date": "2026-12-23T11:25:00Z", "ref_type": "brokers_fee",
+            "amount": -20670.0, "description": "Market order commission"},
+           {"id": 2, "date": "2026-12-23T11:25:00Z", "ref_type": "irgendwas",
+            "amount": -10335.0,
+            "description": "SCC surcharge at RD-G2R - RD-Set-Jump"},
+           {"id": 3, "date": "2026-12-23T10:46:00Z",
+            "ref_type": "transaction_tax", "amount": -364297.0},
+           {"id": 4, "date": "2026-12-22T21:07:00Z",
+            "ref_type": "market_escrow", "amount": -1699000.0,
+            "description": "Market escrow authorized by: Fredy"}]),
+       [{"journal_id": 1, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "brokers_fee", "amount": -20670.0},
+        {"journal_id": 2, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "scc_surcharge", "amount": -10335.0},
+        {"journal_id": 3, "date": "2026-12-23T10:46:00Z",
+         "ref_type": "transaction_tax", "amount": -364297.0}])
+    _zs1553 = _mk1553.buchungen_mit_scc([
+        {"character_id": 1, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "brokers_fee", "amount": -20670.0},
+        {"character_id": 1, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "scc_surcharge", "amount": -10335.0},
+        {"character_id": 1, "date": "2026-12-23T12:00:00Z",
+         "ref_type": "brokers_fee", "amount": -500.0},
+        {"character_id": 2, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "brokers_fee", "amount": -70.0},
+        {"character_id": 3, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "brokers_fee", "amount": -10.0},
+        {"character_id": 3, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "brokers_fee", "amount": -20.0},
+        {"character_id": 3, "date": "2026-12-23T11:25:00Z",
+         "ref_type": "scc_surcharge", "amount": -15.0}])
+    eq("aa1553 Broker Fee samt SCC-Zuschlag der Sekunde: 20'670 + 10'335 = "
+       "31'005 fuer Charakter 1; ohne Zuschlag bleibt der Betrag; der "
+       "Zuschlag eines anderen Charakters zaehlt nicht mit; zwei "
+       "Broker-Buchungen in der Sekunde bekommen ihn nicht",
+       [(r["character_id"], r["date"][11:16], r["amount"]) for r in _zs1553],
+       [(1, "11:25", -31005.0), (1, "12:00", -500.0), (2, "11:25", -70.0),
+        (3, "11:25", -10.0), (3, "11:25", -20.0)])
+    # SEIN BILD: 2'067'000 ISK an RD-, Satz 1,5 % (1,0 Besitzer + 0,5 SCC).
+    _or1553 = [{"order_id": 9, "character_id": 1, "price": 2067000.0,
+                "volume_total": 1, "issued": "2026-12-23T11:25:00Z",
+                "location_id": 1052118648853}]
+    eq("aa1553 an seiner Order: mit dem Zuschlag trifft die Buchung die "
+       "erwartete Gebuehr (31'005 = 1,5 %) - die Order gilt als "
+       "unveraendert; NUR die Broker Fee (20'670 = 2/3) sagt nichts",
+       (_mk1553.aenderung_aus_wallet(_or1553, _zs1553[:1],
+                                     lambda c, o: 0.015),
+        _mk1553.aenderung_aus_wallet(
+            _or1553, [{"character_id": 1, "date": "2026-12-23T11:25:00Z",
+                       "amount": -20670.0}], lambda c, o: 0.015)),
+       ({9: ("unchanged", 0.0)}, {}))
+    _mw1553 = open(os.path.join(_ROOT, "eve_trader", "ui", "main_window.py"),
+                   encoding="utf-8").read()
+    check("aa1553 Verdrahtung: Wallet-Abgleich und Kaufgebuehr lesen die "
+          "Broker Fee SAMT Zuschlag; die Gebuehren-Kachel in Profits zaehlt "
+          "ihn zur Broker Fee; die Ableitung der Struktur-Gebuehr bleibt "
+          "beim Anteil des Besitzers",
+          # 24.12.2026 (emm1599): + die Aenderungsgebuehren in Profits
+          # 28.12.2026 (emm1827): alle ueber `_gebuehr_buchungen`, dazu der
+          # Hintergrund-Job von Order update
+          # 29.12.2026 (emm1830): eine der zwei Stellen im Helfer-Faden
+          _mw1553.count("market.buchungen_mit_scc") == 2
+          and '_brk1553 = fees["brokers_fee"] + fees.get("scc_surcharge", 0.0)'
+          in _mw1553
+          and "self._gebuehr_buchungen_teile(_seit, roh=True)"  # emm1830
+          in _mw1553)
+except Exception as _x1553:
+    check("aa1553 SCC surcharge: " + type(_x1553).__name__ + ": "
+          + str(_x1553), False)
+
+# ---- aa1552: WELCHE ENDPRODUKTE BRAUCHEN EIN ITEM? (emm1552) ----
+# Nutzer 23.12.2026: "dann wird gezeigt welche Endprodukte denn dafuer
+# sorgen dass man soviel mehr Blueprints kaufen muesste".
+try:
+    from eve_trader import industry as _ind1552
+    # Enden A (100, 10 Stueck) und B (200, 5 Stueck). A braucht 40 X und
+    # 10 Y, B braucht 50 X; X braucht 900 Z.
+    _p1552 = {"buendel_enden": {100: 10, 200: 5},
+              "build_mats": {100: [(1, 40.0), (2, 10.0)],
+                             200: [(1, 50.0)], 1: [(3, 900.0)]}}
+    _b1552 = _ind1552.buendel_bedarf_je_ende
+    eq("aa1552 Bedarf je Ende: X teilt sich 40 : 50 auf A und B, Y braucht "
+       "nur A, und Z (eine Stufe tiefer, 900 fuer X) folgt demselben "
+       "Verhaeltnis - 400 : 500; ein Item, das niemand braucht, hat keinen "
+       "Eintrag",
+       (_b1552(_p1552, 1), _b1552(_p1552, 2),
+        {e: round(q, 6) for e, q in _b1552(_p1552, 3).items()},
+        _b1552(_p1552, 99)),
+       ({100: 40.0, 200: 50.0}, {100: 10.0}, {100: 400.0, 200: 500.0}, {}))
+    # Ein Ende ist Zutat eines anderen: B braucht 2 A.
+    _q1552 = {"buendel_enden": {100: 10, 200: 5},
+              "build_mats": {100: [(1, 48.0)], 200: [(100, 2.0)]}}
+    eq("aa1552 Bedarf je Ende, ein Ende als Zutat des anderen: von 12 A "
+       "gehen 2 an B - also traegt B 2/12 von dem, was A braucht (8 von 48)",
+       ({e: round(q, 6) for e, q in _b1552(_q1552, 1).items()},
+        _b1552({"build_mats": {5: [(1, 3.0)]}}, 1)),
+       ({100: 40.0, 200: 8.0}, {}))
+except Exception as _x1552:
+    check("aa1552 Bedarf je Ende: " + type(_x1552).__name__ + ": "
+          + str(_x1552), False)
+
+# ---- aa1549: WELCHE BLAUPAUSEN KAUFEN? (emm1549) ----
+# Nutzer 23.12.2026: "von welchen Blueprints ich wieviele noch kaufen muss
+# um moeglichst nahe an die kuerzeste Bauzeit zu kommen die mir moeglich ist
+# mit meinen Anzahl Slots". Der ECHTE Run planner rechnet (Aufbau wie aa1378).
+try:
+    from eve_trader.ui.mw_helpers import blaupausen_kaufplan as _kp1549
+    _sch1549 = []
+    _e1549 = _kp1549(_pm1378, lambda r: _pz1378(r), {1: 1, 2: 1},
+                     {"mfg": 1, "react": 1, "end": 999999},
+                     progress=lambda i, n: _sch1549.append(i))
+    eq("aa1549 Kaufplan: Platte 1 -> +3 und Formel 1 -> +4 (so viele nutzt "
+       "der schnellste Plan, weniger waere langsamer); zusammen 50'400 statt "
+       "187'200 s = genau die Zeit mit unbegrenzten Blaupausen; 'spart' = "
+       "was fehlt, wenn man alles andere kauft und nur diese Sorte nicht; "
+       "die Niete (4 Runs) fehlt",
+       (_e1549["basis"], _e1549["unbegrenzt"], _e1549["time_listed"],
+        [(z["name"], z["stueck"], z["buy"], z["spart"])
+         for z in _e1549["zeilen"]], _e1549["weitere"], bool(_sch1549)),
+       (187200.0, 50400.0, 50400.0,
+        [("Platte", 1, 3, 108000.0), ("Gas", 1, 4, 28800.0)], 0, True))
+    # GEGENFALL ANDERER ART (Regel 8b): zwei gleich lange Sorten in EINER
+    # Stufe. Eine allein zu verkuerzen bringt nichts (die andere bleibt
+    # gleich lang) - `blaupausen_mehr` findet deshalb NICHTS, der Kaufplan
+    # findet beide.
+    _J1549 = [
+        {"tid": 1, "name": "Platte", "runs": 40, "activity": 1,
+         "base_time": 3600.0, "is_end": False},
+        {"tid": 2, "name": "Niete", "runs": 40, "activity": 1,
+         "base_time": 3600.0, "is_end": False},
+        {"tid": 4, "name": "Schiff", "runs": 2, "activity": 1,
+         "base_time": 7200.0, "is_end": True}]
+
+    def _pm1549(cap, _regler=None):
+        return _pk1378(lambda ziel: _ind1378.schedule_build(
+            _J1549, _C1378, te_factor=1.0, mfg_bp=1, react_bp=1,
+            end_bp=999999, per_item_cap=cap, stage_ziel=ziel), _regler or {})
+    _g1549 = _kp1549(_pm1549, lambda r: _pz1378(r), {1: 1, 2: 1},
+                     {"mfg": 1, "react": 1, "end": 999999})
+    _a1549 = _bm1378(_pm1549, lambda r: _pz1378(r), {1: 1, 2: 1},
+                     {"mfg": 1, "react": 1, "end": 999999})
+    eq("aa1549 Kaufplan, zwei Sorten wirken nur ZUSAMMEN: je eine mehr von "
+       "Platte und Niete = 79'200 statt 151'200 s; 'jede allein' (die alte "
+       "Rechnung) findet keine Zeile",
+       (_g1549["basis"], _g1549["time_listed"],
+        [(z["name"], z["buy"], z["spart"]) for z in _g1549["zeilen"]],
+        len(_a1549["zeilen"])),
+       (151200.0, 79200.0,
+        [("Platte", 1, 72000.0), ("Niete", 1, 72000.0)], 0))
+    _v1549 = _kp1549(_pm1378, lambda r: _pz1378(r), {1: 5, 2: 5, 3: 5},
+                     {"mfg": 1, "react": 1, "end": 999999})
+    eq("aa1549 Kaufplan: wer schon genug Blaupausen hat, bekommt keine "
+       "Zeile, und die Bauzeit bleibt",
+       (_v1549["zeilen"], _v1549["time_listed"], _v1549["unbegrenzt"]),
+       ([], 50400.0, 50400.0))
+    # Die Liste zeigt hoechstens `top` Zeilen - `mit` gilt dann fuer GENAU
+    # diese Kaeufe, und `weitere` nennt den Rest.
+    _t1549 = _kp1549(_pm1378, lambda r: _pz1378(r), {1: 1, 2: 1},
+                     {"mfg": 1, "react": 1, "end": 999999}, top=1)
+    eq("aa1549 Kaufplan mit nur EINER Zeile: die Platte, eine weitere "
+       "Sorte bleibt ungenannt, und die Bauzeit gilt fuer die Platte "
+       "allein (79'200 s: 36'000 + Gas 36'000 + Schiff 7'200)",
+       ([z["name"] for z in _t1549["zeilen"]], _t1549["weitere"],
+        _t1549["time_listed"]),
+       (["Platte"], 1, 79200.0))
+    # NICHT MEHR ALS NOETIG: 10'000 Runs, 100 Slots - der schnellste Plan
+    # nutzt 100 Blaupausen (100 h). Mit 99 sind es 102 h, das liegt in den
+    # 2 % Toleranz; mit 98 waeren es 103 h.
+    _J1549b = [
+        {"tid": 1, "name": "Platte", "runs": 10000, "activity": 1,
+         "base_time": 3600.0, "is_end": False},
+        {"tid": 4, "name": "Schiff", "runs": 2, "activity": 1,
+         "base_time": 7200.0, "is_end": True}]
+    _C1549b = [{"id": 7, "name": "A", "mfg_slots": 100, "reaction_slots": 5,
+                "can_mfg": True, "can_react": True, "can_end": True}]
+
+    def _pm1549b(cap, _regler=None):
+        return _pk1378(lambda ziel: _ind1378.schedule_build(
+            _J1549b, _C1549b, te_factor=1.0, mfg_bp=1, react_bp=1,
+            end_bp=999999, per_item_cap=cap, stage_ziel=ziel), _regler or {})
+    _n1549 = _kp1549(_pm1549b, lambda r: _pz1378(r), {1: 1},
+                     {"mfg": 1, "react": 1, "end": 999999})
+    eq("aa1549 Kaufplan kauft nicht mehr als noetig: 98 statt 99 dazu - "
+       "die 99. Blaupause bringt nur 2 von 102 Stunden (innerhalb von 2 % "
+       "der kuerzesten Bauzeit)",
+       ([(z["name"], z["buy"]) for z in _n1549["zeilen"]],
+        _n1549["time_listed"], _n1549["unbegrenzt"]),
+       ([("Platte", 98)], 374400.0, 367200.0))
+except Exception as _x1549:
+    check("aa1549 Kaufplan: " + type(_x1549).__name__ + ": " + str(_x1549),
+          False)
+
+# ---- aa1547: AENDERUNGSGEBUEHREN AUS DEM WALLET (emm1547) ----
+# Nutzer 23.12.2026: "Ja, aus dem Wallet" (statt aus MoMas Zaehler).
+try:
+    from eve_trader import market as _mk1547
+
+    def _o1547(oid, preis, vt, issued, cid=1):
+        return {"order_id": oid, "character_id": cid, "price": preis,
+                "volume_total": vt, "issued": issued,
+                "location_id": 60003760}
+    _or1547 = [
+        _o1547(1, 100.0, 1000, "2026-12-01T10:00:00Z"),   # Aufgeben 1'000
+        _o1547(2, 100.0, 1000, "2026-12-01T11:00:00Z"),   # Aenderung 200
+        # drei auf einmal eingestellt: EINE Buchung 1'000 + 2'000 + 100
+        _o1547(3, 100.0, 1000, "2026-12-02T10:00:00Z"),
+        _o1547(4, 100.0, 2000, "2026-12-02T10:00:00Z"),
+        _o1547(5, 1.0, 50, "2026-12-02T10:00:00Z"),       # 100 ISK Minimum
+        # zwei in einer Sekunde, die Buchung passt NICHT zur Summe
+        _o1547(6, 100.0, 1000, "2026-12-03T10:00:00Z"),
+        _o1547(7, 100.0, 1000, "2026-12-03T10:00:00Z"),
+        _o1547(8, 100.0, 1000, "2026-12-04T10:00:00Z"),   # zwei Buchungen
+        _o1547(9, 100.0, 1000, "2026-12-05T10:00:00Z")]   # keine Buchung
+    _bu1547 = [{"character_id": 1, "date": d, "amount": -a} for d, a in (
+        ("2026-12-01T10:00:00Z", 1000.0), ("2026-12-01T11:00:00Z", 200.0),
+        ("2026-12-02T10:00:00Z", 3100.0), ("2026-12-03T10:00:00Z", 400.0),
+        ("2026-12-04T10:00:00Z", 200.0), ("2026-12-04T10:00:00Z", 300.0))]
+    eq("aa1547 Wallet: die Buchung zum Aufgeben = unveraendert; eine "
+       "kleinere = die letzte Aenderung mit ihrem GEZAHLTEN Betrag; drei "
+       "Orders auf einmal mit EINER Buchung ueber ihre Summe = alle "
+       "unveraendert; passt die gemeinsame Buchung nicht, zwei Buchungen "
+       "in der Sekunde oder keine: das Wallet sagt nichts",
+       _mk1547.aenderung_aus_wallet(_or1547, _bu1547, lambda c, o: 0.01),
+       {1: ("unchanged", 0.0), 2: ("changed", 200.0),
+        3: ("unchanged", 0.0), 4: ("unchanged", 0.0),
+        5: ("unchanged", 0.0)})
+    # (aa1551) EIGENER FEHLER, an seinen Daten gefunden: die uebrig
+    # gebliebene Order eines gemeinsamen Einstellens bekam die EINE Buchung
+    # als "Aenderung" zugeschlagen. Order 1 stand allein mit ihrer
+    # Aufgabe-Buchung - kennt die Historie in derselben Sekunde eine zweite
+    # (laengst verkaufte) Order, sagt das Wallet nichts mehr.
+    _al1551 = [{"character_id": 1, "issued": o["issued"]} for o in _or1547]
+    _al1551.append({"character_id": 1, "issued": "2026-12-01T11:00:00Z"})
+    _w1551 = _mk1547.aenderung_aus_wallet(
+        _or1547, _bu1547, lambda c, o: 0.01, alle_orders=_al1551)
+    eq("aa1551 Wallet: Order 2 teilt ihre Sekunde mit einer schon "
+       "geschlossenen Order - ihre Buchung ist keine Aenderung mehr; alle "
+       "anderen Auskuenfte bleiben",
+       _w1551,
+       {1: ("unchanged", 0.0), 3: ("unchanged", 0.0),
+        4: ("unchanged", 0.0), 5: ("unchanged", 0.0)})
+    eq("aa1551 Wallet: eine Buchung ueber 60 % der Aufgabe-Gebuehr ist "
+       "keine Aenderung (800 von 1'000: mehrdeutig -> nichts), eine "
+       "kleinere schon (600 von 1'000)",
+       (_mk1547.aenderung_aus_wallet(
+           [_o1547(21, 100.0, 1000, "2026-12-08T10:00:00Z")],
+           [{"character_id": 1, "date": "2026-12-08T10:00:00Z",
+             "amount": -800.0}], lambda c, o: 0.01),
+        _mk1547.aenderung_aus_wallet(
+           [_o1547(21, 100.0, 1000, "2026-12-08T10:00:00Z")],
+           [{"character_id": 1, "date": "2026-12-08T10:00:00Z",
+             "amount": -600.0}], lambda c, o: 0.01)),
+       ({}, {21: ("changed", 600.0)}))
+    check("aa1551 Verdrahtung: das Order update gibt dem Wallet-Abgleich "
+          "auch die geschlossenen Orders mit",
+          # datiert 24.12.2026 (emm1582): danach kommt noch `scc_ab`
+          "alle_orders=store.orders_je_sekunde(_ab1547),"
+          in _fn_src("_load_order_mods"))
+    # (aa1550) KEIN MAUS-POPUP BEIM OEFFNEN DES BAUPLANS: der von selbst
+    # gestartete ESI-Lauf schreibt in die Statuszeile.
+    _f1550 = open(os.path.join(_ROOT, "eve_trader", "ui",
+                               "mw_bauplan_fenster.py"),
+                  encoding="utf-8").read()
+    _i1550 = _f1550.find("_auto1550 = bool(_esi_auto1550.pop(")
+    check("aa1550 Bauplan oeffnen: der automatische ESI-Lauf setzt den "
+          "Merker, und sein Hinweis geht in die Statuszeile - der "
+          "Maus-Hinweis bleibt dem Klick",
+          '_esi_auto1550.__setitem__("an", True), _run_esi_load_all()))'
+          in _f1550
+          and 0 <= _i1550 < _f1550.find("elif _auto1550:", _i1550)
+          < _f1550.find("self.statusBar().showMessage(", _i1550)
+          < _f1550.find("elif summary:", _i1550))
+    _az1547 = _mk1547.aenderung_zusammen
+    eq("aa1547 Wallet vor Zaehler: 'unveraendert' loescht eine gezaehlte "
+       "Aenderung; belegt das Wallet so viele wie der Zaehler, gelten "
+       "seine Zahl und sein gezahlter Betrag (200 statt der gerechneten "
+       "250); kennt der Zaehler mehr, bleibt seine Zahl mit der hoeheren "
+       "Summe; ohne Wallet-Auskunft bleibt der Zaehler",
+       (_az1547({"mod_count": 1, "gebuehr": 250.0},
+                {"unchanged": True, "n": 0, "total": 0.0}),
+        _az1547({"mod_count": 1, "gebuehr": 250.0},
+                {"unchanged": False, "n": 1, "total": 200.0}),
+        _az1547({"mod_count": 0, "gebuehr": 0.0},
+                {"unchanged": False, "n": 1, "total": 200.0}),
+        _az1547({"mod_count": 3, "gebuehr": 500.0},
+                {"unchanged": False, "n": 1, "total": 200.0}),
+        _az1547({"mod_count": 3, "gebuehr": 150.0},
+                {"unchanged": False, "n": 1, "total": 200.0}),
+        _az1547({"mod_count": 2, "gebuehr": 90.0}, None)),
+       ((0, 0.0), (1, 200.0), (1, 200.0), (3, 500.0), (3, 200.0),
+        (2, 90.0)))
+    # Die Kaufgebuehr (emm1542) nimmt die Buchung nur, wenn die Order
+    # ALLEIN in ihrer Sekunde steht.
+    _zw1547 = [dict(_o1547(11, 100.0, 1000, "2026-12-06T10:00:00Z"),
+                    type_id=10, duration=90, volume_remain=0,
+                    state="expired", change_fees=0.0),
+               dict(_o1547(12, 100.0, 1000, "2026-12-06T10:00:00Z"),
+                    type_id=11, duration=90, volume_remain=0,
+                    state="expired", change_fees=0.0)]
+    # datiert 23.12.2026: die gemeinsame Buchung ist 500 statt 5'000 - seit
+    # der Obergrenze aus emm1551 (60 % der Aufgabe-Gebuehr) haette eine
+    # Buchung von 5'000 auch OHNE die Sekunden-Regel nichts bewirkt, und die
+    # Gegenprobe meldete BLIND.
+    eq("aa1547 Kaufgebuehr: zwei Kauf-Orders in EINER Sekunde mit einer "
+       "gemeinsamen Buchung (500) - die Buchung gilt nicht als Aenderung "
+       "der einzelnen Order, es bleibt beim Aufgeben (1.0 je Stueck)",
+       _mk1547.kaufgebuehr_je_kauf(
+           [{"transaction_id": 1, "character_id": 1, "type_id": 10,
+             "unit_price": 100.0, "quantity": 10, "is_buy": 1,
+             "date": "2026-12-06T11:00:00Z"}], _zw1547, lambda c, o: 0.01,
+           [{"character_id": 1, "date": "2026-12-06T10:00:00Z",
+             "amount": -500.0}]),
+       {(1, 1): 1.0})
+    _lo1547 = _fn_src("_load_order_mods")
+    check("aa1547 Verdrahtung: das Order update fragt das Wallet NACH dem "
+          "Zaehler und VOR der Anzeige, schreibt den Wallet-Stand fort und "
+          "nimmt die EINE Regel",
+          0 <= _lo1547.find("_stand907 = store.order_preise_abgleichen(")
+          < _lo1547.find("_wa1547 = market.aenderung_aus_wallet(")
+          < _lo1547.find("_ws1547 = store.order_wallet_stand({")
+          < _lo1547.find("market.aenderung_zusammen(")
+          < _lo1547.find("mod_counts = {k: v[\"mod_count\"]"))
+except Exception as _x1547:
+    check("aa1547 Wallet: " + type(_x1547).__name__ + ": " + str(_x1547),
+          False)
+
+# ---- aa1544-1546: PROFITS JE CHARAKTER+ORT, FUNFACT, RUNDUNG ----
+# Nutzer 23.12.2026: "und Profits / Portfolio Funfact zeigt richtig an ?",
+# "und die verkaufsgebuehren werden auch richtig miteingerechnet wieder?"
+# (Bild des Verkaufsfensters), auf den Befund: "Ja, alle drei".
+try:
+    from eve_trader import market as _mk1544, funfact as _ff1544
+    from eve_trader import config as _cfg1546
+
+    def _t1544(xid, cid, kauf, preis, date, q=10, ort=60003760, **mehr):
+        return dict({"transaction_id": xid, "character_id": cid,
+                     "type_id": 5, "unit_price": preis, "quantity": q,
+                     "date": date, "is_buy": kauf, "location_id": ort},
+                    **mehr)
+
+    # Charakter 1 kauft 20 zu 100 (10 davon mit 1.0 Kaufgebuehr), verkauft
+    # 10 zu 200 in Jita (Steuer 3 %, Broker 1 %) und 10 zu 200 an einem
+    # anderen Ort (Steuer 3 %, Broker 2 %).
+    _tx1544 = [
+        _t1544(1, 1, 1, 100.0, "2026-12-01T10:00:00Z", buy_fee=1.0),
+        _t1544(2, 1, 1, 100.0, "2026-12-01T11:00:00Z"),
+        _t1544(3, 1, 0, 200.0, "2026-12-02T10:00:00Z"),
+        _t1544(4, 1, 0, 200.0, "2026-12-02T11:00:00Z", ort=60008494)]
+    _fn1544 = (lambda t: (0.03, 0.01) if t["location_id"] == 60003760
+               else (0.03, 0.02))
+    _ev1544 = _mk1544.realized_trades(_tx1544, 0.5, 0.5, gebuehr_fn=_fn1544)
+    eq("aa1544 Profits je Charakter+Ort: jeder Verkauf rechnet mit den "
+       "Saetzen SEINES Ortes (4 % bzw. 5 % statt des einen Rueckfall-"
+       "Satzes); die Kaufgebuehr (10 x 1.0) steckt im Einstand des ersten "
+       "Verkaufs (netto 910 statt 920), der ROHE Gewinn bleibt 1'000 - "
+       "die Kachel zieht davon die Wallet-Gebuehren ab",
+       [(round(e["net"], 6), round(e["gross"], 6), round(e["buy"], 6),
+         round(e.get("fee_rate"), 6), e.get("buy_fee")) for e in _ev1544],
+       [(910.0, 1000.0, 101.0, 0.04, 10.0),
+        (900.0, 1000.0, 100.0, 0.05, None)])
+    _oh1544 = [dict(t) for t in _tx1544]
+    _oh1544[0].pop("buy_fee")
+    _ev1544b = _mk1544.realized_trades(_oh1544, 0.03, 0.01)
+    eq("aa1544 Profits ohne die neuen Angaben: Zahl fuer Zahl wie bisher "
+       "(ein Satz fuer alle; neu seit 24.12.2026, emm1599, nur der "
+       "Verkaeufer)",
+       [(round(e["net"], 6), e["gross"], sorted(e)) for e in _ev1544b],
+       [(920.0, 1000.0, ["buy", "date", "fracht", "gross", "net", "qty",
+                         "revenue", "sell", "type_id",
+                         "verkaeufer"])] * 2)
+    # Auswahl "Profit from": ein Verkauf 10 Stueck, 4 gekauft + 6 gebaut.
+    _e1544 = {"date": "2026-12-02", "type_id": 5, "qty": 10, "sell": 200.0,
+              "buy": 100.4, "gross": 1000.0, "net": 0.0, "revenue": 2000.0,
+              "fracht": 0.0, "fee_rate": 0.05, "buy_fee": 4.0,
+              "bau_qty": 6, "bau_kosten": 600.0,
+              "bau_teile": [("p1", 6, 600.0)]}
+    _a1544 = _mk1544.gewinn_auswahl([_e1544], 0.9, True, [])
+    eq("aa1544 Auswahl 'Profit from' (nur Handel): der Teil rechnet mit "
+       "dem Satz DES VERKAUFS (5 %, nicht dem mitgegebenen), die "
+       "Kaufgebuehr bleibt beim gekauften Teil und aus dem rohen Gewinn",
+       (_a1544[0]["qty"], round(_a1544[0]["net"], 6),
+        round(_a1544[0]["gross"], 6), _a1544[0].get("buy_fee")),
+       (4, round(200.0 * 0.95 * 4 - 404.0, 6), 400.0, 4.0))
+    # (aa1545) Funfact: ein Sofortkauf (duration 0) ist keine eigene Order.
+    _or1545 = [{"character_id": 1, "type_id": 5, "is_buy_order": True,
+                "price": 100.0, "issued": "2026-12-01T10:00:00Z",
+                "duration": 0},
+               {"character_id": 1, "type_id": 6, "is_buy_order": True,
+                "price": 100.0, "issued": "2026-12-01T10:00:00Z",
+                "duration": 90},
+               {"character_id": 1, "type_id": 7, "is_buy_order": True,
+                "price": 100.0, "issued": "2026-12-01T10:00:00Z"}]
+    _kh1545 = _ff1544.kauf_herkunft(
+        [dict(_t1544(10 + i, 1, 1, 100.0, "2026-12-01T10:00:00Z"),
+              type_id=5 + i) for i in range(3)],
+        _or1545, {1: "2026-01-01T00:00:00"})
+    eq("aa1545 Funfact: der Sofortkauf (duration 0) gilt als Marktkauf, "
+       "die echte Order (90 Tage) und eine Order ohne Angabe als eigene "
+       "Buy-Order",
+       [_kh1545.get((10 + i, 1)) for i in range(3)], [False, True, True])
+    # (aa1546) sein Bild: 2'200 x 702.90, Lezaar in Jita.
+    _b1546 = _cfg1546.effective_broker_fee(5, 9.24720439, 9.82126664)
+    eq("aa1546 Broker Fee ungerundet: mit seinen Standings 1.02615854 % - "
+       "auf 2'200 x 702.90 ISK sind das 15'868.31 ISK, wie im Spiel "
+       "(vorher 1.026 % = 15'865.86)",
+       (_b1546, round(2200 * 702.90 * _b1546 / 100.0, 2)),
+       (1.02615854, 15868.31))
+    # datiert 27.12.2026 (emm1717): Rechnung in `_gewinn_ereignisse`
+    _rp1544 = _fn_src("_gewinn_ereignisse")
+    check("aa1544 Verdrahtung: Profits und die Funfact-Kachel rechnen mit "
+          "den Saetzen je Charakter+Ort und der Kaufgebuehr - die Saetze "
+          "kommen von der EINEN Stelle (`_fees_for_hub`)",
+          # datiert 28.12.2026 (emm1822): in Teilen
+          # datiert 29.12.2026 (emm1830): auch die Kaufgebuehr in Teilen
+          "_txk1822 = yield from self._tx_mit_kaufgebuehr_teile(txs)" in _rp1544
+          and "market.realized_trades_teile(\n            _txk1822," in _rp1544
+          and "gebuehr_fn=self._gewinn_gebuehr_fn()," in _rp1544
+          and "self._fees_for_hub(_s, _cid, _key)"
+          in _fn_src("_gewinn_gebuehr_fn")
+          and "gebuehren_schluessel_fuer_ort(t.get(\"location_id\"))"
+          in _fn_src("_gewinn_gebuehr_fn")
+          and "self._tx_mit_kaufgebuehr(_txs_ff), store.get_orders(),"
+          in open(os.path.join(_ROOT, "eve_trader", "ui", "main_window.py"),
+                  encoding="utf-8").read())
+except Exception as _x1544:
+    check("aa1544 Profits/Funfact/Rundung: " + type(_x1544).__name__ + ": "
+          + str(_x1544), False)
+
+# ---- aa1543: RELIST 20 % AUF LEVEL V, SKILL JE CHARAKTER (emm1543) ----
+# Nutzer 23.12.2026: "Ja, mit korrigieren" (Aenderungsgebuehr 25 % -> 20 %,
+# an seinem Wallet gemessen) und "skill lvl je charakter soll beachtet
+# werden".
+try:
+    import types as _ty1543
+    from eve_trader import config as _cfg1543, esi as _esi1543
+    eq("aa1543 Relist-Rabatt: 6 Punkte je Level (Level V 80 %, ohne Skill "
+       "50 %) - eine Order ueber 100 x 1'000 Stueck aendern kostet bei "
+       "1.026 % Broker Fee auf Level V 205.2 ISK, das sind 20 % der vollen "
+       "Gebuehr (so steht es in seinem Wallet)",
+       (_cfg1543.relist_rabatt(5), _cfg1543.relist_rabatt(0),
+        round(_cfg1543.relist_gebuehr(100.0 * 1000, 100.0 * 1000,
+                                      1.026, 5), 4)),
+       (0.8, 0.5, 205.2))
+    _f1543 = _ty1543.SimpleNamespace(settings={
+        "skill_adv_broker_relations": 5,
+        "char_fees": {"7": {"adv": 2}, "8": {"name": "alt"}}})
+    eq("aa1543 Skill je Charakter: der Eintrag traegt Advanced Broker "
+       "Relations (4), ohne gelesene Skills fehlt er; Charakter 7 rechnet "
+       "mit SEINEM Level 2, ein Eintrag ohne Level und 'All characters' "
+       "mit dem Wert der Einstellungen (5)",
+       (MW._char_fee_eintrag(
+           "P", {_esi1543.SKILL_ADV_BROKER_RELATIONS: 4}, [], {},
+           "jita").get("adv"),
+        "adv" in MW._char_fee_eintrag("P", {}, [], {}, "jita"),
+        MW._adv_broker_level(_f1543, 7), MW._adv_broker_level(_f1543, 8),
+        MW._adv_broker_level(_f1543, None),
+        MW._adv_broker_level(_f1543, "all")),
+       (4, False, 2, 5, 5, 5))
+    _st1543 = open(os.path.join(_ROOT, "eve_trader", "store.py"),
+                   encoding="utf-8").read()
+    check("aa1543 Skill je Charakter Verdrahtung: das Order update gibt den "
+          "Level JE ORDER mit, der Zaehler rechnet damit, und der "
+          "Preisvorschlag im Portfolio nimmt den Charakter der Ansicht",
+          "_adv1543[int(_oid907)] = self._adv_broker_level(_c907)"
+          in _fn_src("_load_order_mods")
+          and "adv_je_order=_adv1543)" in _fn_src("_load_order_mods")
+          and "(adv_je_order or {}).get(_oid, adv_broker_level))" in _st1543
+          and "_adv = self._adv_broker_level(self._pf_char_cid())"
+          in _fn_src("_pf_order_vorschlag"))
+except Exception as _x1543:
+    check("aa1543 Relist/Skill je Charakter: " + type(_x1543).__name__
+          + ": " + str(_x1543), False)
+
+# ---- aa1542: KAUFGEBUEHR DER EIGENEN KAUF-ORDER IM EINKAUF (emm1542) ----
+# Nutzer 23.12.2026: "kaufgebuehr muss drin sein, sonst haben wir falsche
+# Zahlen". Gemessen an seinen Daten: nur Kaeufe ueber ECHTE Kauf-Orders
+# (duration > 0) zahlen Broker Fee; Sofortkaeufe (duration 0) nicht.
+try:
+    from eve_trader import market as _mk1542
+
+    def _o1542(oid, tid, preis, issued, dauer, vt, vr, state, cf=0.0, cid=1):
+        return {"order_id": oid, "character_id": cid, "type_id": tid,
+                "location_id": 60003760, "price": preis, "issued": issued,
+                "duration": dauer, "volume_total": vt, "volume_remain": vr,
+                "state": state, "change_fees": cf}
+
+    def _t1542(xid, tid, preis, date, q=10, cid=1, kauf=1):
+        return {"transaction_id": xid, "character_id": cid, "type_id": tid,
+                "unit_price": preis, "quantity": q, "date": date,
+                "is_buy": kauf, "location_id": 60003760}
+
+    _or1542 = [
+        # unveraendert: Aufgeben 100 x 1000 x 1 % = 1'000, so auch gebucht -
+        # der Zaehler behauptet 300 ISK Aenderungen, das Wallet widerlegt es
+        _o1542(1, 10, 100.0, "2026-12-01T10:00:00Z", 90, 1000, 0, "expired",
+               cf=300.0),
+        # geaendert: Aufgeben 200, bekannte Aenderungen 50 (Buchung 30 < 50)
+        _o1542(2, 20, 200.0, "2026-12-05T12:00:00Z", 90, 100, 0, "expired",
+               cf=50.0),
+        # Sofortkauf (duration 0) und daneben eine echte, teilgefuellte und
+        # stornierte Order: 100 ISK Minimum, anteilig auf 10 Stueck; 6 kamen
+        _o1542(3, 30, 300.0, "2026-12-06T09:00:00Z", 0, 5, 0, "expired"),
+        _o1542(4, 30, 290.0, "2026-12-06T08:00:00Z", 90, 10, 4, "cancelled"),
+        # nichts gefuellt: ueber diese Order kam nichts
+        _o1542(5, 40, 400.0, "2026-12-06T08:00:00Z", 90, 50, 50, "cancelled")]
+    _bu1542 = [
+        {"character_id": 1, "date": "2026-12-01T10:00:00Z", "amount": -1000.0},
+        {"character_id": 1, "date": "2026-12-05T12:00:00Z", "amount": -30.0}]
+    _tx1542 = [
+        _t1542(1, 10, 100.0, "2026-12-01T11:00:00Z"),
+        _t1542(2, 20, 199.0, "2026-12-05T09:00:00Z"),   # vor der Aenderung
+        _t1542(3, 20, 200.0, "2026-12-05T13:00:00Z"),
+        # datiert 23.12.2026: der Sofortkauf laeuft jetzt zum PREIS DER
+        # ECHTEN ORDER (290) und passt in ihre Menge - vorher (300, 10
+        # Stueck) haette er auch OHNE die Sofortkauf-Regel nichts bekommen,
+        # und die Gegenprobe meldete BLIND.
+        _t1542(4, 30, 290.0, "2026-12-06T09:00:01Z", q=1),   # Sofortkauf
+        _t1542(5, 30, 290.0, "2026-12-06T10:00:00Z", q=6),
+        _t1542(10, 30, 290.0, "2026-12-06T11:00:00Z", q=1),  # Order ist leer
+        _t1542(6, 40, 400.0, "2026-12-06T10:00:00Z"),
+        _t1542(7, 99, 100.0, "2026-12-01T11:00:00Z"),   # Item ohne Order
+        _t1542(8, 10, 100.0, "2026-12-01T11:00:00Z", cid=2),  # anderer Char
+        _t1542(9, 20, 150.0, "2026-12-07T09:00:00Z"),   # danach, anderer Preis
+        _t1542(11, 20, 50.0, "2026-12-05T08:00:00Z")]   # davor, Preis fern
+    _kk1542 = _mk1542.kaufgebuehr_je_kauf(
+        _tx1542, _or1542, lambda c, o: 0.01, _bu1542)
+    eq("aa1542 Kaufgebuehr je Kauf: unveraenderte Order 1.0 je Stueck "
+       "(gebucht 1'000 auf 1'000 Stueck - die vom Zaehler behaupteten 300 "
+       "zaehlen nicht, das Wallet zeigt das Aufgeben); geaenderte Order 2.5 (Aufgeben "
+       "200 + bekannte Aenderungen 50, auf 100 Stueck) - auch fuer den Kauf "
+       "VOR der Aenderung zum alten Preis; teilgefuellt storniert: 100 ISK "
+       "Minimum ANTEILIG auf die 10 Stueck der Order (10.0), und nur fuer "
+       "die 6, die ueber sie kamen - der siebte Kauf bekommt nichts; "
+       "Sofortkauf, Item ohne Order, anderer Charakter, ungefuellte Order, "
+       "ein spaeterer Kauf zu anderem Preis und ein frueherer zu einem "
+       "ganz anderen Preis (50 gegen 200) bekommen NICHTS",
+       {k: round(v, 6) for k, v in sorted(_kk1542.items())},
+       {(1, 1): 1.0, (2, 1): 2.5, (3, 1): 2.5, (5, 1): 10.0})
+    _mg1542 = _mk1542.kaeufe_mit_gebuehr(_tx1542, _kk1542)
+    eq("aa1542 Kaufgebuehr im Einkauf: der Bestand rechnet Preis + Gebuehr "
+       "(101.0 statt 100.0), der Preis der Buchung bleibt 100.0; ohne die "
+       "Marke ist die Rechnung die alte; Zeilen ohne Gebuehr bleiben "
+       "dieselben Objekte",
+       (_mk1542.aggregate_holdings([_mg1542[0]])[10]["avg_buy"],
+        _mg1542[0]["unit_price"],
+        _mk1542.aggregate_holdings([_tx1542[0]])[10]["avg_buy"],
+        _mg1542[6] is _tx1542[6]),
+       (101.0, 100.0, 100.0, True))
+    _vk1542 = [_t1542(1, 10, 100.0, "2026-12-01T11:00:00Z"),
+               _t1542(50, 10, 150.0, "2026-12-02T11:00:00Z", kauf=0)]
+    eq("aa1542 Kaufgebuehr im Einkauf: auch `realized_trades` zaehlt sie, "
+       "wenn der Aufrufer sie mitgibt (490 statt 500) - ohne Marke bleibt "
+       "Profits Zahl fuer Zahl gleich",
+       (sum(e["net"] for e in _mk1542.realized_trades(
+           _mk1542.kaeufe_mit_gebuehr(_vk1542, _kk1542))),
+        sum(e["net"] for e in _mk1542.realized_trades(_vk1542))),
+       (490.0, 500.0))
+    eq("aa1542 Kaufgebuehr je Kauf-Paket: 10 Stueck mit 1.0 und 30 Stueck "
+       "ohne am selben Tag = 0.25 je Stueck; Pakete ohne Gebuehr fehlen",
+       _mk1542.kaufgebuehr_je_tag(_mk1542.kaeufe_mit_gebuehr(
+           [_tx1542[0], _t1542(60, 10, 100.0, "2026-12-01T15:00:00Z", q=30),
+            _tx1542[6]], _kk1542)),
+       {(1, 10, "2026-12-01"): 0.25})
+    _rc1542 = _fn_src("_recompute_teile")
+    check("aa1542 Kaufgebuehr Verdrahtung: der Portfolio-Aufbau, der "
+          "'Einkauf der anderen', der Topf der Handels-Charaktere, das "
+          "Order update und die exakt zugeordnete Order rechnen mit "
+          "DERSELBEN Karte; `_recompute` wirft sie zuerst weg",
+          # 29.12.2026 (emm1830): in Teilen gerechnet, dieselbe Karte
+          "            transactions = yield from "
+          "self._tx_mit_kaufgebuehr_teile(\n                transactions)"
+          in _rc1542
+          and "_tx1542 = yield from self._tx_mit_kaufgebuehr_teile(\n"
+              "                self._gewinn_transaktionen())" in _rc1542
+          and _rc1542.find("self._kaufgebuehr_cache = None")
+          < _rc1542.find("self._order_abgleich_teile()")        # emm1822
+          and _rc1542.find("self._kaufgebuehr_cache = None") >= 0
+          and _fn_src("_handels_transaktionen").count(
+              "self._tx_mit_kaufgebuehr(") == 2
+          and "_tag1542.get((int(_m[\"kaeufer\"]), _tid,"
+              in _fn_src("_order_abgleich_aktualisieren")
+          and "market.aggregate_holdings(self._tx_mit_kaufgebuehr("
+              in _fn_src("_load_order_mods"))
+except Exception as _x1542:
+    check("aa1542 Kaufgebuehr: " + type(_x1542).__name__ + ": "
+          + str(_x1542), False)
+
+# ---- aa1541: SELL LIST - ERWARTETER GEWINN (emm1541) ----
+# Nutzer 23.12.2026: "dann koennte man ja unten links anzeigen wieviel Profit
+# man macht wenn man jetzt alle Items aus der Sell Liste in den Markt stellt".
+try:
+    from eve_trader.ui import mw_helpers as _H1541
+    _gs1541 = _H1541.sell_gewinn_summe
+    eq("aa1541 Sell-list-Gewinn: zwei Zeilen mit bekanntem Einkauf zaehlen "
+       "(120 + -30), die Zeile OHNE Einkaufspreis zaehlt nicht mit - ihr "
+       "Erloes von 5'000 ist kein Gewinn",
+       _gs1541([(1120.0, 1000.0, True), (470.0, 500.0, True),
+                (5000.0, 0.0, False)]),
+       (90.0, 2, 3))
+    eq("aa1541 Sell-list-Gewinn: nur Zeilen ohne Einkaufspreis -> nichts "
+       "gezaehlt; leere Liste -> (0, 0, 0)",
+       (_gs1541([(5000.0, 0.0, False)]), _gs1541([]), _gs1541(None)),
+       ((0.0, 0, 1), (0.0, 0, 0), (0.0, 0, 0)))
+    _rs1541 = _fn_src("_render_sell_list")
+    check("aa1541 Verdrahtung: die Liste gibt je Zeile Netto, Kosten und "
+          "'Einkauf bekannt' weiter und zeigt die Summe ueber die EINE "
+          "Rechnung",
+          # datiert 29.12.2026 (emm1828): ohne Verkaufspreis auch unbekannt
+          "_gz1541.append((net, cost, (h.avg_buy or 0) > 0 and erwartet > 0))"  # emm1832
+          in _rs1541
+          and "self._sell_gewinn_zeigen(*sell_gewinn_summe(_gz1541))"
+          in _rs1541)
+except Exception as _x1541:
+    check("aa1541 Sell-list-Gewinn: " + type(_x1541).__name__ + ": "
+          + str(_x1541), False)
+
+# ---- aa1540: FRACHT AUCH FUER GEBAUTE STUECK (emm1540) ----
+try:
+    from eve_trader import market as _mk1540
+    from eve_trader.ui import mw_helpers as _H1540
+    _fg = _mk1540.fracht_gebaute_dazu
+    eq("aa1540 Fracht gebauter Stueck: 10 gebaute Stueck zu 2'000 je Stueck "
+       "-> 2'000 je Stueck der Zeile, alle 10 tragen Fracht; liegen 10 da, "
+       "4 davon gekauft (Kauf-Lose), tragen nur die 6 gebauten -> 1'200 je "
+       "Stueck; eine vorhandene Fracht der gekauften bleibt und kommt dazu; "
+       "ohne gebaute Stueck oder ohne Eintrag bleibt die Karte, wie sie ist",
+       (_fg({}, {1: 10}, {1: 10}, {}, {1: 2000.0}, {1: 5.0}),
+        _fg({}, {1: 10}, {1: 10}, {1: 4}, {1: 2000.0}, {1: 5.0})[1]["je_stueck"],
+        _fg({1: {"menge": 10, "menge_fracht": 4, "fracht": 4000.0,
+                 "je_stueck": 400.0, "m3": 5.0}},
+            {1: 10}, {1: 10}, {1: 4}, {1: 2000.0}, {1: 5.0})[1],
+        _fg({2: {"x": 1}}, {1: 10}, {1: 0}, {}, {1: 2000.0}),
+        _fg({2: {"x": 1}}, {1: 10}, {1: 10}, {}, {})),
+       ({1: {"menge": 10, "menge_fracht": 10, "fracht": 20000.0,
+             "je_stueck": 2000.0, "m3": 5.0, "n_built": 10}},
+        1200.0,
+        {"menge": 10, "menge_fracht": 10, "fracht": 16000.0,
+         "je_stueck": 1600.0, "m3": 5.0, "n_built": 6},
+        {2: {"x": 1}}, {2: {"x": 1}}))
+    _pl1540 = [{"id": 1, "done_manual": True, "done_ts": 10.0, "label": "A",
+                "transport_rate_end": 300.0, "own_trip_cost": 5.0},
+               {"id": 2, "done_manual": True, "done_ts": 10.0, "label": "B",
+                "transport_rate_end": 300.0, "own_trip_cost": 0.0},
+               {"id": 3, "done_manual": True, "done_ts": 10.0, "label": "C"}]
+    _ein1540 = _H1540.bau_eintraege_aus_plaenen(
+        _pl1540, lambda p: [(100 + int(p["id"]), 5, 10.0)] + (
+            [(999, 5, 10.0)] if p["id"] in (1, 3) else []))
+    _je1540 = _H1540.bau_kostenbasis_je_item(_ein1540)
+    eq("aa1540 'Rueckfracht im Baupreis' traegt ein Eintrag nur, wenn der "
+       "Plan einen Satz fuer die Endprodukte UND eigene Fahrten hatte; je "
+       "Item gilt es nur, wenn ALLE seine Plaene sie tragen",
+       ([bool(e.get("rueckfracht")) for e in _ein1540 if e["type_id"] != 999],
+        {k: bool(v.get("rueckfracht")) for k, v in sorted(_je1540.items())}),
+       ([True, False, False], {101: True, 102: False, 103: False, 999: False}))
+    _fk1540 = _fn_src("_fracht_karte")
+    check("aa1540 Verdrahtung: die Fracht-Karte haengt die gebauten Stueck "
+          "NACH der Mischung an und laesst Items aus, deren Plaene die "
+          "Rueckfracht schon tragen",
+          0 < _fk1540.find("karte = market.fracht_gemischt(")
+          < _fk1540.find("karte = market.fracht_gebaute_dazu(")
+          and 'not (_d1540 or {}).get("rueckfracht")' in _fk1540)
+except Exception as _x1540:
+    check("aa1540 Fracht gebauter Stueck: " + type(_x1540).__name__ + ": "
+          + str(_x1540), False)
+
+# ---- aa1539: LADE-KNOPF - "GELADEN" ERST NACH ERFOLG, FEHLENDE PREISE BLINKEN (emm1539) ----
+try:
+    from eve_trader.ui import mw_helpers as _H1539
+    _lk1539 = _H1539.lade_knopf_zustand
+    eq("aa1539 Lade-Knopf: frisch geladen, aber 2 Zeilen ohne Preis -> er "
+       "blinkt trotzdem; ohne fehlende Zeilen blinkt ein frischer Stand nicht",
+       (_lk1539(False, 990.0, "J", "J", 1000.0, fehlt=2),
+        _lk1539(False, 990.0, "J", "J", 1000.0, fehlt=0),
+        _lk1539(True, 990.0, "J", "J", 1000.0, fehlt=2)),
+       ((True, True, 10.0), (True, False, 10.0), (False, False, None)))
+    _sl1539 = _fn_src("shopping_load_prices")
+    _se1539 = _fn_src("_sell_load_prices")
+    _or1539 = _fn_src("_load_order_mods")
+    check("aa1539 'geladen' wird erst gemerkt, wenn die Preise DA sind - in "
+          "allen drei Seiten steht der Stempel im Erfolgs-Zweig, nicht mehr "
+          "am Anfang des Abrufs",
+          0 < _sl1539.find("self._sh_ladders = ladders")
+          < _sl1539.find('self._preise_geladen_merken("shopping")')
+          and _sl1539.count('self._preise_geladen_merken("shopping")') == 1
+          and 0 < _se1539.find("self._sell_live = live")
+          < _se1539.find('self._preise_geladen_merken("sell")')
+          and _se1539.count('self._preise_geladen_merken("sell")') == 1
+          and 0 < _or1539.find("self._ord_geladen_at = _t_ord2.time()")
+          < _or1539.find('self._preise_geladen_merken("orders")')
+          and _or1539.count('self._preise_geladen_merken("orders")') == 1)
+    from eve_trader.ui import main_window as _mw1539
+    from eve_trader.ui import theme as _th1539
+    _an1539 = _mw1539.MainWindow._lade_knopf_blink(True)
+    _aus1539 = _mw1539.MainWindow._lade_knopf_blink(False)
+    check("aa1539 der Lade-Knopf blinkt DEUTLICH: im An-Takt ist die ganze "
+          "Flaeche amber, im Aus-Takt durchsichtig - Polsterung und "
+          "Rahmenstaerke sind in beiden Takten gleich (kein Springen)",
+          "background:" + _th1539.AMBER in _an1539.split("QPushButton:hover")[0]
+          and "background:transparent" in _aus1539.split("QPushButton:hover")[0]
+          and all("padding:6px 13px; border:2px solid" in _x
+                  for _x in (_an1539, _aus1539)))
+except Exception as _x1539:
+    check("aa1539 Lade-Knopf: " + type(_x1539).__name__ + ": " + str(_x1539),
+          False)
+
+# ---- aa1537: HOECHSTENS EINE SICHERUNG JE STUNDE (emm1537) ----
+try:
+    import time as _t1537
+    from eve_trader import store as _st1537
+    _z1537 = _st1537.backup_zeit_aus_name
+    _f1537 = _st1537.backup_noch_frisch
+    _jetzt1537 = _t1537.mktime(_t1537.strptime("20261222-190000",
+                                              "%Y%m%d-%H%M%S"))
+    _alt1537 = "x/ledger-20261222-120000-unlink.db"
+    _neu1537 = "x/ledger-20261222-183000-unlink.db"
+    eq("aa1537 Sicherungen: die Zeit kommt aus dem NAMEN (ein fremder Name "
+       "ergibt nichts); liegt die juengste weniger als eine Stunde zurueck, "
+       "gilt sie weiter - sonst braucht es eine neue; eine Kopie aus der "
+       "Zukunft zaehlt nicht",
+       (_z1537(_neu1537) == _jetzt1537 - 1800, _z1537("x/andere.db"),
+        _f1537([_alt1537, _neu1537], _jetzt1537), _f1537([_alt1537], _jetzt1537),
+        _f1537([_neu1537], _jetzt1537 - 3600), _f1537([], _jetzt1537)),
+       (True, None, _neu1537, None, None, None))
+    _bd1537 = open("eve_trader/store.py", encoding="utf-8").read()
+    check("aa1537 Verdrahtung: `backup_db` fragt die Frist, BEVOR kopiert wird",
+          0 < _bd1537.find("_frisch = backup_noch_frisch(")
+          < _bd1537.find("shutil.copy2(src, dest)"))
+    _sb1537 = open("werkzeuge/sicherung.bat", encoding="ascii").read()
+    check("aa1537 sicherung.bat (Fassung 2): die alten Datenbank-Kopien und "
+          "der Icon-Speicher werden nicht mitkopiert",
+          '"%ZIEL%\\daten" /E /XD backups icon_cache ' in _sb1537
+          and "Sicherung Fassung 2" in _sb1537)
+except Exception as _x1537:
+    check("aa1537 Sicherung je Stunde: " + type(_x1537).__name__
+          + ": " + str(_x1537), False)
+
+# ---- aa1536: HOECHSTENS DREI SICHERUNGEN DER DATENBANK (emm1536) ----
+try:
+    from eve_trader import store as _st1536
+    _bu1536 = _st1536.backups_ueberzaehlig
+    eq("aa1536 Sicherungen: es bleiben die 3 neuesten, die aelteren gehen "
+       "(15 -> 12 weg); bei 3 oder weniger geht keine; eine bleibt immer",
+       (_st1536.BACKUPS_BEHALTEN, _bu1536(list(range(15))),
+        _bu1536([1, 2, 3]), _bu1536([1, 2]), _bu1536([1, 2, 3], behalten=0)),
+       (3, list(range(12)), [], [], [1, 2]))
+    check("aa1536 Verdrahtung: `backup_db` loescht genau das, was die Regel "
+          "nennt - keine eigene Zahl mehr",
+          "for old in backups_ueberzaehlig(backups):"
+          in open("eve_trader/store.py", encoding="utf-8").read()
+          and "backups[:-15]" not in open("eve_trader/store.py",
+                                          encoding="utf-8").read())
+except Exception as _x1536:
+    check("aa1536 Sicherungen der Datenbank: " + type(_x1536).__name__
+          + ": " + str(_x1536), False)
+
+# ---- aa1535: EIN KAUF AM ORT ZAEHLT ZUERST - FRACHT UND PREIS REINER HANDELSWARE (emm1535) ----
+try:
+    from eve_trader import market as _mk1535
+    from eve_trader.ui import mw_helpers as _H1535
+    _fk = _mk1535.fracht_kauf_am_ort_zuerst
+    # SEIN FALL: 66 offene Kaeufe, 7 davon an einer Struktur, 59 liegen da
+    _web1535 = {1: {"menge": 66, "menge_fracht": 7, "fracht": 14000.0,
+                    "je_stueck": 14000.0 / 66, "m3": 5.0}}
+    # GEGENFALL anderer Art: 10 am Hub + 20 woanders gekauft, 25 liegen da
+    _mix1535 = {2: {"menge": 30, "menge_fracht": 20, "fracht": 200.0,
+                    "je_stueck": 200.0 / 30, "m3": 1.0}}
+    eq("aa1535 Fracht: liegen so viele Stueck da, wie AM HUB gekauft wurden, "
+       "traegt die Zeile keine Fracht mehr (59 von 66, 7 woanders); liegt "
+       "ALLES da, bleibt der Eintrag unveraendert; liegt mehr da, als am Hub "
+       "gekauft wurde, tragen nur diese Stueck Fracht (25 da, 10 am Hub -> "
+       "15); ein Item, das gar nicht da liegt, bleibt unveraendert",
+       (_fk(_web1535, {1: 59}, behalten=True), _fk(_web1535, {1: 59}),
+        _fk(_web1535, {1: 66}) == _web1535, _fk(_mix1535, {2: 25}),
+        _fk(_web1535, {}) == _web1535),
+       ({1: {"menge": 59, "menge_fracht": 0, "fracht": 0.0,
+             "je_stueck": 0.0, "m3": 5.0}}, {}, True,
+        {2: {"menge": 25, "menge_fracht": 15, "fracht": 150.0,
+             "je_stueck": 6.0, "m3": 1.0}}, True))
+    _eo1535 = _H1535.einkauf_je_ort(2470.0 / 66, {60003760: 59},
+                                    {60003760: [59, 1770.0], 77: [7, 700.0]},
+                                    66, None)
+    eq("aa1535 Preis: 59 Stueck am Hub, dort 59 zu 30 gekauft (im Topf noch "
+       "7 zu 100 von woanders) -> die Zeile kostet 30, alle 59 gelten als "
+       "dort gekauft; wurde NUR woanders gekauft, gibt es nichts zuzuordnen",
+       (round(_eo1535["orte"][60003760]["preis"], 6),
+        _eo1535["orte"][60003760]["n_buy"],
+        _H1535.einkauf_je_ort(100.0, {60003760: 59}, {77: [66, 6600.0]},
+                              66, None)),
+       (30.0, 59, None))
+    _fk1535 = _fn_src("_fracht_karte")
+    check("aa1535 Verdrahtung: die Fracht-Karte des Portfolios laeuft NACH "
+          "`fracht_je_item` durch die Orts-Regel, mit den Stueck der Ansicht",
+          0 < _fk1535.find("market.fracht_je_item_teile(")      # emm1822
+          < _fk1535.find("karte = market.fracht_kauf_am_ort_zuerst(karte, mengen,")
+          < _fk1535.find("karte = market.fracht_gemischt("))
+except Exception as _x1535:
+    check("aa1535 ein Kauf am Ort zaehlt zuerst: " + type(_x1535).__name__
+          + ": " + str(_x1535), False)
+
+# ---- aa1534: ORDER UPDATE - GEKAUFTES ZURUECK IN DIE SHOPPING LIST, VERDRAHTUNG (emm1534) ----
+try:
+    _om1534 = _fn_src("_ord_menu")
+    check("aa1534 Kontextmenue der Buy-Tabelle: der Eintrag 'bought item(s) "
+          "-> shopping list' entsteht nur fuer die Buy-Tabelle und nur, wenn "
+          "die Auswahl Gekauftes enthaelt; gewaehlt ruft er den EINEN Weg",
+          "if table is getattr(self, \"buyord_table\", None):\n"
+          "            _gek1534 = self._ord_gekaufte_zeilen(table, it.row())\n"
+          "            if _gek1534:" in _om1534
+          and "self._ord_gekaufte_in_einkauf(_gek1534)" in _om1534)
+except Exception as _x1534:
+    check("aa1534 Order update, Gekauftes in die Shopping list: "
+          + type(_x1534).__name__ + ": " + str(_x1534), False)
+
+# ---- aa1533: PREISE NUR AUF KNOPFDRUCK - REGEL DES LADE-KNOPFS, VORGABE (emm1533) ----
+try:
+    from eve_trader.ui import mw_helpers as _H1533
+    from eve_trader import config as _c1533
+    _lk = _H1533.lade_knopf_zustand
+    eq("aa1533 Lade-Knopf: mit Automatik nichts zeigen, nie blinken; ohne "
+       "Automatik zeigen - blinken, wenn nie geladen, aelter als 5 min oder "
+       "fuer einen anderen Hub geladen; frisch am selben Hub blinkt nichts",
+       (_lk(True, None, None, "J", 1000.0), _lk(True, 10.0, "A", "J", 99999.0),
+        _lk(False, None, None, "J", 1000.0), _lk(False, 900.0, "J", "J", 1000.0),
+        _lk(False, 600.0, "J", "J", 1000.0), _lk(False, 990.0, "A", "J", 1000.0)),
+       ((False, False, None), (False, False, None), (True, True, None),
+        (True, False, 100.0), (True, True, 400.0), (True, True, 10.0)))
+    # 30.12.2026 (emm1878) UMGEDREHT, vorher "die Automatik bleibt AN":
+    # Nutzer mit Bild seiner Einstellungen "das sollen die standard
+    # einstellungen von MoMa sein".
+    _d1533 = _c1533.DEFAULT_SETTINGS
+    eq("aa1533 Vorgaben wie auf seinem Bild: Preise nur auf Knopfdruck, alle "
+       "vier Berechtigungen an, 100 %, Caldari, Sci-fi, eigene Anmeldung",
+       [_d1533.get(k) for k in (
+           "auto_preise_laden", "use_assets", "use_structures", "use_ui",
+           "use_location", "ui_scale", "ui_theme", "ui_stil",
+           "callback_port")]
+       + [_d1533.get("client_id") == _c1533.EMBEDDED_CLIENT_ID],
+       [False, True, True, True, True, 1.0, "caldari", "holo", 8635, True])
+except Exception as _x1533:
+    check("aa1533 Preise nur auf Knopfdruck: " + type(_x1533).__name__
+          + ": " + str(_x1533), False)
+
+# ---- aa1585: DASSELBE STUECK IM HANGAR UND IM JOB (emm1585) ----
+# Nutzer 24.12.2026: "wie meinst du job zaehlt doppelt?" / "Ja, beheben".
+try:
+    import random as _rd1585
+    from eve_trader.ui.mw_helpers import (doppelt_gemeldet as _dg1585,
+                                          uebergabe_frist as _uf1585)
+
+    def _jb1585(art, ts, q=1000, jts=50):
+        return {"pid": 5, "q": q, "art": art, "ts": ts, "jobs_ts": jts}
+    _st1585 = _dg1585(None, {}, {"1": _jb1585("active", 90),
+                                 "2": _jb1585("ready", 40)}, 60, {}, {}, 100)[2]
+    eq("aa1585 Hangar +1'000, Job noch als fertig gemeldet: 1'000 weniger; "
+       "steht der Job in einer NEUEREN Liste als der Hangar, war es ein "
+       "Zukauf: nichts abgezogen",
+       (_dg1585(_st1585, {5: 1000}, {"2": _jb1585("ready", 40)}, 70, {}, {},
+                100)[0],
+        _dg1585(_st1585, {5: 1000}, {"2": _jb1585("ready", 40, jts=80)}, 70,
+                {}, {}, 100)[0]), ({5: 1000}, {}))
+    eq("aa1585 den Zuwachs erklaert ein ANDERER Job, dessen Hangar nachzog: "
+       "der wartende Job zaehlt voll",
+       _dg1585(_st1585, {5: 1000}, {"2": _jb1585("ready", 40)}, 70,
+               {"1": 65}, {}, 100)[0], {})
+    eq("aa1585 auf den Zuwachs wartet schon die Uebergabe-Frist: der Job "
+       "zaehlt voll; ist der Eintrag abgelaufen, nicht mehr",
+       tuple(_dg1585(_st1585, {5: 1000}, {"2": _jb1585("ready", 40)}, 70, {},
+                     {}, 100, unterwegs={5: [[1000, _bis]]})[0]
+             for _bis in (200, 90)), ({}, {5: 1000}))
+    eq("aa1585 Verbrauch neuer Jobs hebt einen Zuwachs an, begruendet aber "
+       "nie einen",
+       (_dg1585(_st1585, {5: 600}, {"2": _jb1585("ready", 40)}, 70, {},
+                {5: 400}, 100)[0],
+        _dg1585(_st1585, {}, {"2": _jb1585("ready", 40)}, 70, {}, {5: 400},
+                100)[0]), ({5: 1000}, {}))
+    _s0 = _dg1585(None, {5: 700}, {"2": _jb1585("ready", 40)}, 60, {}, {},
+                  100)[2]
+    eq("aa1585 erster Abruf schon doppelt: beim naechsten wird der "
+       "Vergleichsstand berichtigt, hoechstens um das, was im Hangar lag; "
+       "danach abgeliefert = nicht doppelt gewesen",
+       (_dg1585(_s0, {5: 700}, {}, 70, {"2": 55}, {}, 200)[1],
+        _dg1585(_s0, {5: 700}, {}, 70, {"2": 65}, {}, 200)[1]),
+       ({5: 700}, {}))
+
+    def _welt1585(seed, neu):
+        """Zufallswelt: 3 Charaktere liefern ab und geben weiter, EVE meldet
+        jeden Hangar stuendlich und jede Job-Liste alle 5 min, Eve MoMa fragt
+        alle 10 min. -> (Abrufe mit zu viel, Abrufe mit zu wenig)."""
+        r = _rd1585.Random(seed)
+        hang, jobs, nid = [0, 0, 0], {}, 1
+        gh, gj = [(0, -r.randint(0, 3500)) for _ in range(3)], [None] * 3
+        st = vor = ts = None
+        unt, viel, wenig = {}, 0, 0
+        for m in range(480):
+            t = m * 60.0
+            if r.random() < .05 and len(jobs) < 8:
+                jobs[nid] = [r.randrange(3), 100 * r.randint(1, 9),
+                             t + 60 * r.randint(5, 60), None]
+                nid += 1
+            for j in jobs.values():
+                if j[3] is None and j[2] <= t and r.random() < .08:
+                    j[3] = t
+                    hang[r.randrange(3) if r.random() < .5 else j[0]] += j[1]
+            for c in range(3):
+                if t - gh[c][1] >= 3600:
+                    gh[c] = (hang[c], t)
+                if m % 5 == 0:
+                    gj[c] = ({k: list(v) for k, v in jobs.items()
+                              if v[0] == c}, t)
+            if m % 10:
+                continue
+            lager, gez, gel = sum(h for h, _ in gh), {}, {}
+            for c in range(3):
+                for k, (_c, q, ende, fertig) in gj[c][0].items():
+                    if fertig is not None:
+                        gel[k] = fertig
+                        if fertig <= gh[c][1]:
+                            continue
+                    gez[k] = {"pid": 5, "q": q, "jobs_ts": gj[c][1],
+                              "ts": ende if fertig is None else fertig,
+                              "art": ("fresh" if fertig is not None else
+                                      "ready" if ende <= t else "active")}
+            roh, ko = lager + sum(x["q"] for x in gez.values()), {}
+            if neu:
+                ab, ko, st = _dg1585(st, {5: lager}, gez,
+                                     max(x for _, x in gh), gel, {}, t,
+                                     unterwegs=unt)
+                roh -= ab.get(5, 0)
+            zu, unt = _uf1585(None if vor is None else
+                              {5: max(0, vor - ko.get(5, 0))}, {5: roh}, {},
+                              unt, t, vorher_ts=ts)
+            vor, ts = roh, t
+            d = roh + zu.get(5, 0) - sum(hang) - sum(
+                j[1] for j in jobs.values() if j[3] is None)
+            viel += d > 0
+            wenig += d < 0
+        return viel, wenig
+    _w1585 = [[_welt1585(_s, _n) for _s in range(100)] for _n in (0, 1)]
+    _v1585 = [tuple(sum(x[_i] for x in _w) for _i in (0, 1)) for _w in _w1585]
+    check("aa1585 100 Zufallswelten, 4'800 Abrufe: mit der Regel wird NIE zu "
+          "viel gezaehlt (ohne sie oft), und zu wenig in hoechstens 4 % "
+          f"({_v1585})",
+          _v1585[0][0] > 200 and _v1585[1][0] == 0 and _v1585[1][1] <= 192)
+    _fe1585 = open("eve_trader/ui/mw_bauplan_fenster.py",
+                   encoding="utf-8").read()
+    _es1585 = open("eve_trader/esi.py", encoding="utf-8").read()
+    check("aa1585 Verdrahtung: abgezogen wird VOR der Uebergabe-Frist und vor "
+          "dem Merken der Pipeline (Hangar = Bestand minus Pipeline); alle "
+          "drei Abruf-Wege liefern die gezaehlten Jobs; der Datenstand der "
+          "Job-Liste kommt fuer Charakter UND Corp",
+          0 < _fe1585.find("_ab1585, _korr1585 = self._doppelt_abzug1585(")
+          < _fe1585.find("_virt_roh1531 = dict(_virt_map)")
+          and _fe1585.count('"gezaehlt": dict(_gez1585),') == 3
+          and _fe1585.count('"hangar_ts": _hangar_ts1585(),') == 3
+          and "_record_jobs_meta(character_id, r)" in _es1585
+          and "_record_jobs_meta(corporation_id, _erste)" in _es1585)
+except Exception as _x1585:
+    check("aa1585 doppelt gemeldet: " + type(_x1585).__name__ + ": "
+          + str(_x1585), False)
+
+# ---- aa1531: UEBERGABE-FRIST ANGESCHLOSSEN - VERBRAUCH DER JOBS, VERDRAHTUNG (emm1531) ----
+try:
+    from eve_trader.ui import mw_helpers as _H1531
+    _jv = _H1531.job_verbrauch_seit
+    _m1531 = lambda j: ([(7, 3), (8, 10)] if j.get("product_type_id") == 1
+                        else None)
+    eq("aa1531 Verbrauch seit dem Hangar-Stand: nur Jobs, die DANACH "
+       "gestartet wurden, zaehlen (Runs x Stueck je Run) - laufend wie "
+       "abgeliefert; abgebrochene nie; ein Job ohne Rezept oder ohne "
+       "lesbare Startzeit und ein fehlender Zeitpunkt melden 'unbekannt'",
+       (_jv([{"product_type_id": 1, "runs": 5, "status": "active",
+              "start_date": "2030-01-01T12:00:00Z"},
+             {"product_type_id": 1, "runs": 2,
+              "start_date": "2030-01-01T13:00:00Z"},
+             {"product_type_id": 1, "runs": 9, "status": "cancelled",
+              "start_date": "2030-01-01T13:00:00Z"},
+             {"product_type_id": 1, "runs": 100, "status": "active",
+              "start_date": "2029-12-31T10:00:00Z"}],
+            1893499200.0 - 60, _m1531),
+        _jv([{"product_type_id": 2, "runs": 5,
+              "start_date": "2030-01-01T12:00:00Z"}], 1893499200.0 - 60, _m1531),
+        _jv([{"product_type_id": 1, "runs": 5, "start_date": "kaputt"}],
+            1893499200.0 - 60, _m1531),
+        _jv([{"product_type_id": 1, "runs": 5,
+              "start_date": "2030-01-01T12:00:00Z"}], None, _m1531)),
+       (({7: 21, 8: 70}, 0), ({}, 1), ({}, 1), ({}, 1)))
+    _fe1531 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
+    _uz1531 = _fn_src("_uebergabe_zuschlag")
+    check("aa1531 Verdrahtung: der Bestands-Abruf fragt die Uebergabe-Frist "
+          "VOR dem Zusammenfuehren (eingefroren wie offen), die rohe "
+          "Pipeline bleibt fuers Protokoll; eingefuegte Posten, Decryptoren "
+          "und Relics sind ausgenommen; ein unerklaerter Job heisst: nur "
+          "abbauen, nichts Neues (datiert 24.12.2026, emm1582: vorher gar "
+          "kein Urteil); verglichen wird ab EVEs aeltestem Hangar-Datenstand",
+          # datiert 29.12.2026 (emm1868): nur echte Luecken in Hangar/Jobs
+          0 < _fe1531.find("_zu1531 = self._uebergabe_zuschlag(agg, result, _unvoll1868,")
+          < _fe1531.find("self._bd_esi_stock_base = self._merge_frozen_stock(_fs, agg)")
+          and "self._bd_pipeline_live = dict(_virt_roh1531)" in _fe1531
+          and '"_bd_manual_stock"' in _uz1531
+          and "industry.load_decryptors()" in _uz1531
+          and '"relic_quellen"' in _uz1531
+          and "nur_abbau = bool(unbekannt)" in _uz1531
+          and "nur_abbau=nur_abbau)" in _uz1531
+          and 'st.get("daten_ts")' in _uz1531)
+except Exception as _x1531:
+    check("aa1531 Uebergabe-Frist angeschlossen: " + type(_x1531).__name__
+          + ": " + str(_x1531), False)
+
+# ---- aa1530: UEBERGABE-FRIST - REINE REGEL, ALLE FAELLE (emm1530) ----
+# Nutzer 22.12.2026: "da darf nichts schiefgehen evt gefahren eerkenen Testen
+# simulieren jelgiche moeglichkeiten durchgehen vorher dann bauen". Die Regel
+# ist hier NOCH NICHT an den Bestand angeschlossen - erst die Faelle.
+try:
+    from eve_trader.ui import mw_helpers as _H1530
+    _uf = _H1530.uebergabe_frist
+    _F = _H1530.UEBERGABE_FRIST_S
+    # SEIN FALL: 46'836 gezaehlt, 20 min spaeter 156 - kein Job verbraucht es.
+    _z1, _u1 = _uf({4247: 46836}, {4247: 156}, {}, {}, 1000.0)
+    # ... EVE meldet den Hangar des Empfaengers: nichts zaehlt doppelt.
+    _z2, _u2 = _uf({4247: 156}, {4247: 46836}, {}, _u1, 1000.0 + 1800)
+    eq("aa1530 sein Fall: was ohne Job verschwindet, gilt als unterwegs "
+       "(46'680), und sobald es wieder auftaucht, zaehlt nur noch EVE",
+       (_z1, _u1, _z2, _u2),
+       ({4247: 46680}, {4247: [[46680, 1000.0 + _F]]}, {}, {}))
+    eq("aa1530 kein doppeltes Zaehlen: kommt nur ein Teil an, bleibt genau "
+       "der Rest unterwegs; kommt mehr an (Zukauf), ist nichts mehr unterwegs",
+       (_uf({1: 100}, {1: 400}, {}, {1: [[1000, 5000.0]]}, 100.0)[0],
+        _uf({1: 100}, {1: 5000}, {}, {1: [[1000, 5000.0]]}, 100.0)[0],
+        _uf({1: 100}, {1: 700}, {}, {1: [[300, 4000.0], [500, 5000.0]]},
+            100.0)),
+       ({1: 700}, {}, ({1: 200}, {1: [[200, 5000.0]]})))
+    eq("aa1530 die Frist laeuft ab dem Entdecken und wird nie verlaengert: "
+       "kurz davor zaehlt es, danach nicht mehr - auch wenn dazwischen "
+       "wieder und wieder abgerufen wurde",
+       (_uf({1: 50}, {1: 50}, {}, {1: [[900, 1000.0 + _F]]}, 1000.0 + _F - 1)[0],
+        _uf({1: 50}, {1: 50}, {}, {1: [[900, 1000.0 + _F]]}, 1000.0 + _F),
+        _uf({1: 50}, {1: 50}, {},
+            _uf({1: 50}, {1: 50}, {}, {1: [[900, 1000.0 + _F]]}, 2000.0)[1],
+            1000.0 + _F + 1)[0]),
+       ({1: 900}, ({}, {}), {}))
+    eq("aa1530 Verbrauch durch Jobs erklaert das Verschwinden: ganz erklaert "
+       "= nichts unterwegs, mehr als erklaert (Obergrenze) = nichts, nur "
+       "zum Teil erklaert = genau der Rest",
+       (_uf({1: 1000}, {1: 400}, {1: 600}, {}, 10.0)[0],
+        _uf({1: 1000}, {1: 400}, {1: 9999}, {}, 10.0)[0],
+        _uf({1: 1000}, {1: 400}, {1: 250}, {}, 10.0)[0]),
+       ({}, {}, {1: 350}))
+    eq("aa1530 unvollstaendig (ein Abruf gescheitert) ist kein Verschwinden "
+       "und zehrt nichts auf: nichts Neues, das Alte laeuft weiter; ohne "
+       "Vergleichsstand (erster Abruf) und bei zu altem Stand kein Urteil",
+       (_uf({1: 1000}, {1: 0}, {}, {1: [[70, 5000.0]]}, 10.0,
+            vollstaendig=False),
+        _uf({1: 0}, {1: 1000}, {}, {1: [[70, 5000.0]]}, 10.0,
+            vollstaendig=False)[0],
+        _uf(None, {1: 5}, {}, {}, 10.0),
+        _uf({1: 1000}, {1: 0}, {}, {}, 20000.0,
+            vorher_ts=20000.0 - _H1530.UEBERGABE_VORHER_MAX_S - 1),
+        _uf({1: 1000}, {1: 0}, {}, {}, 20000.0,
+            vorher_ts=20000.0 - _H1530.UEBERGABE_VORHER_MAX_S + 1)[0]),
+       (({1: 70}, {1: [[70, 5000.0]]}), {1: 70}, ({}, {}), ({}, {}),
+        {1: 1000}))
+    eq("aa1530 andere Lage (Bereich, Strukturen, Charaktere geaendert): "
+       "alles weg - auch laufende Eintraege; Muell in den Eingaben stuerzt "
+       "nicht ab",
+       (_uf({1: 1000}, {1: 0}, {}, {1: [[70, 5000.0]]}, 10.0,
+            gleiche_lage=False),
+        _uf({"x": 5, 1: None, 2: "7"}, {1: "abc", 2: 3}, {2: None},
+            {"y": [[1, 2]], 3: [["q", 9], [5]], 4: None}, 10.0),
+        _uf({1: 5}, {1: 1}, {}, {}, "kaputt")),
+       (({}, {}), ({2: 4}, {2: [[4, 10.0 + _F]]}), ({}, {})))
+    # DIE EIGENTLICHE ZUSAGE, an Zufallsfolgen: die Regel erfindet nie etwas.
+    # Wirksam (sichtbar + unterwegs) ist nie groesser als max(wirksam davor,
+    # sichtbar jetzt), nie negativ, und ohne neues Verschwinden ist nach
+    # Ablauf der Frist nichts mehr unterwegs.
+    import random as _rd1530
+    _rng = _rd1530.Random(1530)
+    _verst = []
+    for _lauf in range(4000):
+        _sicht = {1: _rng.randint(0, 2000), 2: _rng.randint(0, 50)}
+        _unt, _now, _wirk_alt = {}, 0.0, dict(_sicht)
+        for _schritt in range(_rng.randint(1, 9)):
+            _now += _rng.choice((60, 900, 2400, 4000))
+            _neu = {t: max(0, q + _rng.choice((-900, -300, -40, 0, 0, 25, 300, 1200)))
+                    for t, q in _sicht.items()}
+            _verbr = {t: _rng.choice((0, 0, 30, 400)) for t in _sicht}
+            _voll = _rng.random() > 0.15
+            _zu, _unt = _uf(_sicht, _neu, _verbr, _unt, _now,
+                            vollstaendig=_voll)
+            for t in _neu:
+                _w = _neu[t] + _zu.get(t, 0)
+                if _zu.get(t, 0) < 0 or (_voll and _w > max(_wirk_alt[t], _neu[t])):
+                    _verst.append((_lauf, _schritt, t, _wirk_alt[t], _neu[t], _zu.get(t)))
+                if _voll:
+                    _wirk_alt[t] = _w
+            if _voll:
+                _sicht = _neu
+        _zu_ende, _ = _uf(_sicht, _sicht, {}, _unt, _now + _F + 1)
+        if _zu_ende:
+            _verst.append((_lauf, "ende", _zu_ende))
+    eq("aa1530 4'000 Zufallsfolgen: die Regel erfindet nie etwas (wirksam "
+       "<= max(wirksam davor, sichtbar)), wird nie negativ, und nach Ablauf "
+       "der Frist ist nichts mehr unterwegs", _verst[:3], [])
+    check("aa1530 Verbrauch / die Frist / kein doppeltes / unvollstaendig: "
+          "die vier Namen der Gegenproben stehen oben als eigene Pruefungen",
+          True)
+except Exception as _x1530:
+    check("aa1530 Uebergabe-Frist: " + type(_x1530).__name__ + ": "
+          + str(_x1530), False)
+
+# ---- aa1527: INDUSTRY JOBS - DIE CHARAKTER-KARTE ZEIGT NUR LAUFENDE JOBS (emm1527) ----
+try:
+    _jk1527 = _fn_src("_jobs_karte")
+    check("aa1527 die Karte baut keine Fertig-Zeilen mehr (weder die Zahl "
+          "noch die Liste der Posten); das Abzeichen bleibt",
+          "card._ready_lbl = None" in _jk1527
+          and "rl = QLabel(" not in _jk1527 and "rk = QLabel(" not in _jk1527
+          and "_badge = QLabel(" in _jk1527
+          # datiert 26.12.2026 (emm1662): der gruene Rahmen ist weg
+          # (Nutzer: "zu viel Gruen", "Version C").
+          and "border:2px solid {theme.GREEN}" not in _jk1527
+          # nur das Abzeichen "✓ n" darf gruen sein
+          and _jk1527.count("{theme.GREEN}") == 1)
+except Exception as _x1527:
+    check("aa1527 Industry Jobs: " + type(_x1527).__name__ + ": "
+          + str(_x1527), False)
+
+# ---- aa1526: "BUY MISSING BLUEPRINTS" - KLICK WAEHREND DES LADENS WIRD NACHGEHOLT (emm1526) ----
+try:
+    _fe1526 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
+    _bk1526 = _fn_src("_bp_fehlende_kopieren")
+    check("aa1526 der Klick waehrend des Ladens wird gemerkt, und BEIDE Enden "
+          "des Ladens (gelungen, gescheitert) holen ihn nach",
+          "self._bd_bp_kauf_wartet = True" in _bk1526
+          # datiert 30.12.2026 (emm1871): ein drittes Ende - nach "Load
+          # everything from ESI" zeichnet das Neurechnen, dann wird nachgeholt
+          and _fe1526.count("self._bp_kauf_nachholen()") == 3
+          and "return self._bp_fehlende_kopieren(True)"
+          in _fn_src("_bp_kauf_nachholen"))
+except Exception as _x1526:
+    check("aa1526 Buy Missing Blueprints: " + type(_x1526).__name__ + ": "
+          + str(_x1526), False)
+
+# ---- aa1525: DER TEXT NACH AUTO-DISTRIBUTE NENNT DIE ECHTEN ZAHLEN (emm1525) ----
+# NACHGESTELLT 21.12.2026 an der Kopie seines Plans: "26 invention job(s)
+# spread over 139 science slots of 22 character(s)" - verteilt wurden 58
+# Jobs auf die 135 Slots der Charaktere, die erfinden duerfen.
+try:
+    from eve_trader.ui import mw_helpers as _H1525
+    _ch1525 = [(1, 10), (2, 4), (3, 1), (4, 0)]
+    eq("aa1525 nutzbare Slots: nur Charaktere mit Slots, die mindestens einen "
+       "Auftrag nehmen duerfen; ohne Eintrag (oder niemand erlaubt) ist der "
+       "Auftrag fuer alle frei - wie bei `science_verteilen`",
+       (_H1525.inv_jobs_und_slots([(100, 4), (200, 2)], _ch1525,
+                                  {100: {1, 2}, 200: {1, 2}}),
+        _H1525.inv_jobs_und_slots([(100, 4), (200, 2)], _ch1525, None),
+        _H1525.inv_jobs_und_slots([(100, 4), (200, 2)], _ch1525, {100: {1}}),
+        _H1525.inv_jobs_und_slots([(100, 4)], _ch1525, {100: set()}),
+        _H1525.inv_jobs_und_slots([(100, 4)], _ch1525, {100: {4, 9}}),
+        _H1525.inv_jobs_und_slots([(100, 0), (200, "x")], _ch1525, {100: {1}}),
+        _H1525.inv_jobs_und_slots(None, None, None)),
+       ((6, 14, 2), (6, 15, 3), (6, 15, 3), (4, 15, 3), (4, 15, 3),
+        (0, 15, 3), (0, 0, 0)))
+    eq("aa1525 Einzahl in den Listen: '1 copy' und '1 run', sonst Mehrzahl",
+       (_H1525.kopien_runs_text(1, 6) in ("1 copy \u00b7 6 runs",
+                                          "1 Kopie \u00b7 6 Runs"),
+        _H1525.kopien_runs_text(2, 1) in ("2 copies \u00b7 1 run",
+                                          "2 Kopien \u00b7 1 Run"),
+        _H1525.kopien_runs_text(16, 208) in ("16 copies \u00b7 208 runs",
+                                             "16 Kopien \u00b7 208 Runs"),
+        _H1525.runs_rest_text(1, True) in ("1 run missing", "1 Run fehlt"),
+        _H1525.runs_rest_text(1, False) in ("1 run too many", "1 Run zu viel"),
+        _H1525.runs_rest_text(51, True) in ("51 runs missing", "51 Runs fehlen"),
+        _H1525.runs_rest_text(29, False) in ("29 runs too many",
+                                             "29 Runs zu viel")),
+       (True,) * 7)
+    _av1525 = _fn_src("_inv_auto_verteilen")
+    _tq1525 = (open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
+               + open("eve_trader/ui/main_window.py", encoding="utf-8").read())
+    check("aa1525 der Text liest dieselben Quellen wie der Run planner "
+          "(Aufteilung und Skill-Regel), und der Run planner die EINE "
+          "Skill-Regel; die alte Mehrzahl-Zeile ist in beiden Listen weg",
+          "self._science_aufteilung(" in _av1525
+          and "self._inv_erlaubte_chars(_ia1525, _ch1525, _nd1525)" in _av1525
+          and "j=_j1525, s=_s1525, c=_c1525" in _av1525
+          and "_erl1346 = self._inv_erlaubte_chars(_inv_auftr, _inv_chars, needs)"
+          in _fn_src("_science_block")
+          and "self._inv_chars_mit_slots()" in _fn_src("_inv_slots_gesamt")
+          and "{k} copies \\u00b7 {r} runs" not in _tq1525)
+except Exception as _x1525:
+    check("aa1525 Auto-distribute-Text: " + type(_x1525).__name__ + ": "
+          + str(_x1525), False)
+
+# ---- aa1524: "FREE SCIENCE SLOTS" PASST ZU DEN GESPEICHERTEN REGLERN (emm1524) ----
+# NACHGESTELLT 21.12.2026: nach einem Neustart stand das Feld auf 10, ein
+# Regler mit 25 im Plan zeigte 10 - gerechnet wurde mit 25.
+try:
+    from eve_trader.ui import mw_helpers as _H1524
+    eq("aa1524 das Feld steht nie unter dem groessten gespeicherten Regler - "
+       "angehoben, nie gesenkt; Unlesbares zaehlt nicht",
+       (_H1524.inv_slots_fuer_regler(10, {1: 1, 2: 25, 3: 7}),
+        _H1524.inv_slots_fuer_regler(139, {1: 25}),
+        _H1524.inv_slots_fuer_regler(10, {}),
+        _H1524.inv_slots_fuer_regler(None, None),
+        _H1524.inv_slots_fuer_regler(10, {1: "x", 2: None, 3: "12"})),
+       (25, 139, 10, 1, 12))
+    _fi1524 = _fn_src("_fill_invention_tab")
+    check("aa1524 der Invention-Reiter hebt das Feld VOR dem Bau der Regler "
+          "an, und das Feld zeigt auch Werte ueber 100",
+          "self._bd_inv_slots = _isr1524(" in _fi1524
+          and _fi1524.find("self._bd_inv_slots = _isr1524(")
+          < _fi1524.find("self._inv_slots = QSpinBox()")
+          and "self._inv_slots.setRange(1, max(100, int(" in _fi1524)
+except Exception as _x1524:
+    check("aa1524 Science-Slots-Feld: " + type(_x1524).__name__ + ": "
+          + str(_x1524), False)
+
+# ---- aa1523: "FASTEST BUILD" - EIN GESPARTER NEUSTART KOSTET HOECHSTENS 2 % GEWINN ----
+# GEMESSEN an der Kopie seines Plans (21.12.2026): die Runs-Decryptoren
+# waren 9 h langsamer, 1,27 Mrd ISK aermer und gewannen wegen 2 statt 3
+# Runden. Nutzer: "bauen". AUSGEFUEHRT an der reinen Funktion.
+try:
+    from eve_trader.ui import mw_helpers as _H1523
+    _pr1523 = ("p", 9.57e9, 20.9, 38 * 86400 + 1 * 3600 + 29 * 60)
+    _ru1523 = ("r", 8.30e9, 17.6, 38 * 86400 + 10 * 3600 + 49 * 60)
+    eq("aa1523 der gemessene Fall: 9 h langsamer, 13 % weniger Gewinn, eine "
+       "Runde weniger -> die gewinnstaerkeren Decryptoren bleiben; kostet "
+       "die gesparte Runde hoechstens 2 %, gewinnt sie wie bisher",
+       (_H1523.auto_dec_schnell(_pr1523, _ru1523, 13, 3, 2),
+        _H1523.auto_dec_schnell(
+            _pr1523, ("r", 9.40e9, 20.5, _ru1523[3]), 13, 3, 2)),
+       (False, True))
+    eq("aa1523 die Zeit bleibt das Ziel: deutlich kuerzer gewinnt auch mit "
+       "viel weniger Gewinn, und kuerzer MIT weniger Runden ebenso; ohne "
+       "bekannten Gewinn gilt die alte Regel",
+       (_H1523.auto_dec_schnell(("p", 100.0, 30.0, 100.0),
+                                ("r", 60.0, 30.0, 80.0), 12, 3, 2),
+        _H1523.auto_dec_schnell(("p", 100.0, 30.0, 100.0),
+                                ("r", 60.0, 30.0, 99.0), 12, 3, 2),
+        _H1523.auto_dec_schnell(("p", 100.0, 30.0, 100.0),
+                                ("r", 60.0, 30.0, 101.0), 12, 3, 2),
+        _H1523.auto_dec_schnell(("p", None, None, 100.0),
+                                ("r", None, None, 101.0), 0, 3, 2)),
+       (True, True, False, True))
+    eq("aa1523 die Grenze: 2 % vom Gewinn des GANZEN Plans; ohne Gewinn oder "
+       "ohne Gewinn vorher gibt es kein Urteil",
+       (_H1523.AUTO_RUNDEN_GEWINN,
+        _H1523.auto_gewinn_haelt(("a", 100.0), ("b", 98.0)),
+        _H1523.auto_gewinn_haelt(("a", 100.0), ("b", 97.9)),
+        _H1523.auto_gewinn_haelt(("a", None), ("b", 1.0)),
+        _H1523.auto_gewinn_haelt(("a", 100.0), ("b", None)),
+        _H1523.auto_gewinn_haelt(("a", 0.0), ("b", -5.0)),
+        _H1523.auto_gewinn_haelt(("a",), ("b",))),
+       (0.02, True, False, True, True, True, True))
+    eq("aa1523 auch der Auto-Decryptor 'fastest build' gibt fuer eine "
+       "gesparte Runde nicht mehr als 2 % her - mit Gewinn in der Lage; "
+       "ohne Gewinn wie bisher",
+       (_H1523.schnellste_decryptor_wahl(
+           [("start", 100.0, 5, 1000.0), ("runs", 105.0, 1, 800.0)]),
+        _H1523.schnellste_decryptor_wahl(
+            [("start", 100.0, 5, 1000.0), ("runs", 105.0, 1, 990.0)]),
+        _H1523.schnellste_decryptor_wahl(
+            [("start", 100.0, 5), ("runs", 105.0, 1)]),
+        '[_l + (_m["gewinn"],) for _l, _m in zip(lagen, _mehr1517)])'
+        in _fn_src("_inv_schnellste_wirklich")),
+       ("start", "runs", "runs", True))
+except Exception as _x1523:
+    check("aa1523 Gewinn-Grenze: " + type(_x1523).__name__ + ": "
+          + str(_x1523), False)
+
+# ---- aa1522: SCHON ERFUNDEN / FRISCH ABGEHOLT / ANDERE PLAENE (emm1522) ----
+# Nutzer 21.12.2026 auf meine Maengelliste zur Liste "T1 copies needed":
+# "alles beheben und wenn di runs inventet werden dann auch als erledigt
+# anzeigen ja?". AUSGEFUEHRT an den reinen Funktionen.
+try:
+    from eve_trader.ui import mw_helpers as _H1522
+    from eve_trader import esi as _E1522
+    _a1522 = [
+        {"t1": 100, "tid": 1, "kopien": 4, "runs_je_kopie": 10, "art": "inv",
+         "versuche": 40, "rest": 0, "plan": 40},
+        {"t1": 100, "tid": 2, "kopien": 4, "runs_je_kopie": 9, "art": "inv",
+         "versuche": 33, "rest": 10, "plan": 33},
+        {"t1": 200, "tid": 3, "kopien": 3, "runs_je_kopie": 5, "art": "inv",
+         "versuche": 15, "rest": None},
+        {"t1": 300, "tid": 4, "kopien": 0, "runs_je_kopie": 0, "art": "inv",
+         "versuche": 0, "rest": 0, "plan": 12, "erledigt": True},
+        {"t1": 400, "tid": 5, "kopien": 2, "runs_je_kopie": 20, "art": "inv",
+         "versuche": 20, "rest": 20, "plan": 40}]
+    _z1522 = {_z["t1"]: _z for _z in _H1522.t1_kopier_zeilen(
+        _a1522, {100: (1, 6), 200: (0, 0), 300: (0, 0), 400: (0, 0)},
+        {100: (4, 40, [(4, 10)])}, {100: (2, 20, [(2, 10)])})}
+    eq("aa1522 schon gestartete Versuche brauchen keine Kopier-Runs mehr: "
+       "40 von 40 und 23 von 33 gestartet -> von 76 Runs sind noch 13 offen "
+       "(63 / 73 erfunden); dagegen stehen 6 eigene + 40 im Kopierjob + 20 "
+       "gerade abgeholt = 53 zu viel",
+       (_z1522[100]["rest_runs"], _z1522[100]["erfunden"],
+        _z1522[100]["versuche"], _z1522[100]["done"],
+        _z1522[100]["neu_runs"], _z1522[100]["ueber_runs"],
+        _z1522[100]["fehlt_runs"], _z1522[100]["runs_noetig"]),
+       (13, 63, 73, False, 20, 53, 0, 76))
+    eq("aa1522 unbekannt bleibt unbekannt (Plan nicht eingefroren: voller "
+       "Bedarf, nichts abgezogen); erledigt bleibt als Zeile stehen; und "
+       "wo die Karte schon weniger plant als der Plan, wird nicht doppelt "
+       "abgezogen (20 offen von 20 = voller Bedarf der Karte)",
+       ((_z1522[200]["rest_bekannt"], _z1522[200]["rest_runs"],
+         _z1522[200]["fehlt_runs"], _z1522[200]["done"]),
+        (_z1522[300]["done"], _z1522[300]["rest_runs"],
+         _z1522[300]["erfunden"], _z1522[300]["versuche"],
+         _z1522[300]["kopien_noetig"], _z1522[300]["eigene"]),
+        (_z1522[400]["rest_runs"], _z1522[400]["erfunden"],
+         _z1522[400]["versuche"], _z1522[400]["fehlt_runs"])),
+       ((False, 15, 15, False), (True, 0, 12, 12, 0, False),
+        (40, 20, 40, 40)))
+    _g1522 = [
+        {"activity_id": 5, "product_type_id": 7, "runs": 2,
+         "licensed_runs": 10, "completed_date": 150, "job_id": 1},
+        {"activity_id": 5, "product_type_id": 7, "runs": 2,
+         "licensed_runs": 10, "completed_date": 150, "job_id": 1},
+        {"activity_id": 5, "product_type_id": 7, "runs": 3,
+         "licensed_runs": 10, "completed_date": 100, "job_id": 2},
+        {"activity_id": 5, "product_type_id": 7, "runs": 3,
+         "licensed_runs": 10, "completed_date": 90, "job_id": 3},
+        {"activity_id": 8, "product_type_id": 7, "runs": 3,
+         "licensed_runs": 10, "completed_date": 200, "job_id": 4},
+        {"activity_id": 5, "product_type_id": 8, "runs": 3,
+         "licensed_runs": 10, "completed_date": 200, "job_id": 5},
+        {"activity_id": 5, "product_type_id": 7, "runs": 3,
+         "licensed_runs": None, "completed_date": 200, "job_id": 6},
+        {"activity_id": 5, "product_type_id": 7, "runs": 1,
+         "licensed_runs": 30, "completed_date": None, "job_id": 7}, None]
+    _ts1522 = lambda _s: None if _s is None else float(_s)
+    eq("aa1522 frisch abgeholt zaehlt nur, was NACH dem Datenstand der "
+       "Blaupausen-Liste abgeliefert wurde (150 > 100; gleich oder aelter "
+       "ist schon in der Liste), je Job einmal, nur Kopieren; ohne bekannten "
+       "Stand zaehlt nichts",
+       (_H1522.kopien_frisch_geliefert(_g1522, 7, lambda _j: 100.0, _ts1522),
+        _H1522.kopien_frisch_geliefert(_g1522, 7, lambda _j: None, _ts1522),
+        _H1522.kopien_frisch_geliefert(None, 7, lambda _j: 0.0, _ts1522)),
+       ((2, 20, [(2, 10)]), (0, 0, []), (0, 0, [])))
+
+    class _R1522:
+        def __init__(self, kopf):
+            self.headers = kopf
+    _E1522._blaupausen_stand_merken(
+        "char", 771522, _R1522({"Last-Modified": "Mon, 09 Nov 2026 16:05:00 GMT"}))
+    _s1522 = _E1522.blaupausen_stand("char", 771522)
+    _E1522._blaupausen_stand_merken("char", 771522, _R1522({}))
+    _E1522._blaupausen_stand_merken("corp", "x", None)          # wirft nie
+    eq("aa1522 der Datenstand der Blaupausen-Liste ist ESIs Last-Modified "
+       "(kein geratenes Zeitfenster); ohne Kopf ist er unbekannt",
+       (_s1522, _E1522.blaupausen_stand("char", 771522),
+        _E1522.blaupausen_stand("corp", 771522),
+        _E1522.blaupausen_stand("char", None)),
+       (_E1522.http_datum("Mon, 09 Nov 2026 16:05:00 GMT"), None, None, None))
+    _es1522 = open("eve_trader/esi.py", encoding="utf-8").read()
+    _lz1522 = _fn_src("_t1_listen_zeilen")
+    _rv1522 = _fn_src("_inv_rest_versuche_jetzt")
+    check("aa1522 EINE Zaehlung mit dem Materialien-Reiter (kein zweiter "
+          "Weg), nur fuer eingefrorene Plaene; beide Blaupausen-Abrufe "
+          "merken ihren Datenstand; die gelieferten Jobs tragen Runs je "
+          "Kopie und die Corp; andere Plaene kommen aus der Job-Zuordnung",
+          "self._inv_rest_esi()" in _rv1522
+          and "self._inv_verbraucht_esi()" in _rv1522
+          and 'if not getattr(self, "_bd_frozen", None):' in _rv1522
+          and "self._inv_rest_versuche_jetzt()" in _lz1522
+          # DATIERT 28.12.2026 (emm1782): einmal fuer alle T1 gelesen
+          and "kopien_frisch_geliefert(\n                _gel, _t1, "
+          "_stand1522," in _lz1522
+          and "self._job_plan_kandidaten(_tid)" in _lz1522
+          and '_blaupausen_stand_merken("char", character_id, first)' in _es1522
+          and '_blaupausen_stand_merken("corp", corporation_id, _erste1522)'
+          in _es1522
+          and '"corp_id": _j.get("corporation_id"),'
+          in open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read())
+except Exception as _x1522:
+    check("aa1522 erfunden / frisch abgeholt: " + type(_x1522).__name__
+          + ": " + str(_x1522), False)
+
+# ---- aa1521: LAUFENDE KOPIERJOBS ZAEHLEN MIT (emm1521) ----
+# Nutzer 21.12.2026: "die missing Runs in T1 Copies needed achtet die bitte
+# auf was in den ingame Kopier Auftraegen gerade laeuft, ist der Auftrag
+# gestartet, dann bittie diese Runs mitzaehen". AUSGEFUEHRT.
+try:
+    from eve_trader.ui import mw_helpers as _H1521
+    _j1521 = [
+        {"activity_id": 5, "status": "active", "runs": 7, "licensed_runs": 16},
+        {"activity_id": 5, "status": "ready", "runs": 1, "licensed_runs": 16},
+        {"activity_id": 5, "status": "paused", "runs": 2, "licensed_runs": 30},
+        {"activity_id": 5, "status": "delivered", "runs": 9, "licensed_runs": 9},
+        {"activity_id": 8, "status": "active", "runs": 5, "licensed_runs": 5},
+        {"activity_id": 5, "status": "active", "runs": 4, "licensed_runs": None},
+        {"activity_id": 5, "status": "active", "runs": 0, "licensed_runs": 9},
+        None]
+    eq("aa1521 laufende Kopierjobs: nur Kopieren, laufend / pausiert / "
+       "fertig-nicht-abgeholt; Kopien = Job-Runs, Runs = Kopien x Runs je "
+       "Kopie; ein Job ohne Runs je Kopie zaehlt nicht (nichts raten)",
+       (_H1521.kopierjobs_laufend(_j1521), _H1521.kopierjobs_laufend(None),
+        _H1521.kopierjobs_laufend([])),
+       ((10, 188, [(2, 30), (8, 16)]), (0, 0, []), (0, 0, [])))
+    _a1521 = [{"t1": 100, "tid": 1, "kopien": 4, "runs_je_kopie": 28,
+               "art": "inv"},
+              {"t1": 200, "tid": 2, "kopien": 2, "runs_je_kopie": 29,
+               "art": "inv"}]
+    _z1521 = {_z["t1"]: _z for _z in _H1521.t1_kopier_zeilen(
+        _a1521, {100: (0, 0), 200: (4, 52)},
+        {100: (7, 112, [(7, 16)]), 200: (1, 30, [(1, 30)])})}
+    eq("aa1521 T1-Kopien: was gerade kopiert wird, zaehlt beim Fehlbetrag "
+       "mit (112 noetig, 0 da, 112 im Job = nichts fehlt; 58 noetig, 52 da, "
+       "30 im Job = 24 zu viel) - und steht als eigene Zahl da",
+       [(_z1521[_k]["job_kopien"], _z1521[_k]["job_runs"],
+         _z1521[_k]["job_teile"], _z1521[_k]["fehlt_runs"],
+         _z1521[_k]["ueber_runs"]) for _k in (100, 200)],
+       [(7, 112, [(7, 16)], 0, 0), (1, 30, [(1, 30)], 0, 24)])
+    _o1521 = {_z["t1"]: _z for _z in _H1521.t1_kopier_zeilen(
+        _a1521, {100: (0, 0), 200: (4, 52)})}
+    eq("aa1521 ohne laufende Jobs bleibt die Rechnung wie vorher; ohne "
+       "geladenen Besitz wird auch mit Jobs kein Fehlbetrag behauptet",
+       ([(_o1521[_k]["job_runs"], _o1521[_k]["fehlt_runs"]) for _k in (100, 200)],
+        [_z["fehlt_runs"] for _z in _H1521.t1_kopier_zeilen(
+            _a1521, None, {100: (7, 112, [(7, 16)])})]),
+       ([(0, 112), (0, 6)], [None, None]))
+    check("aa1521 die Liste liest die Jobs aus der Rohliste ALLER Bau-"
+          "Charaktere (auch Corp) und zeigt sie als eigene Spalte",
+          'kopierjobs_laufend(_lauf.get(_t1))' in _fn_src("_t1_listen_zeilen")
+          and '"_bd_active_jobs_alle"' in _fn_src("_t1_listen_zeilen")
+          and 't("In copy jobs")' in _fn_src("_t1_listen_fenster"))
+except Exception as _x1521:
+    check("aa1521 laufende Kopierjobs: " + type(_x1521).__name__ + ": "
+          + str(_x1521), False)
+
+# ---- aa1520: "WHO HAS THEM" - BESITZ JE CHARAKTER (emm1520) ----
+# Nutzer 21.12.2026 zur Liste neben seinem Hangar: "da stimmt was nicht ich
+# habe nicht 29 Runs too many" - die Liste zaehlt alle Charaktere zusammen,
+# sagte aber nicht, bei wem die Kopien liegen. AUSGEFUEHRT.
+try:
+    from eve_trader.ui import mw_helpers as _H1520
+    _c1520 = [
+        {"type_id": 5, "is_bpo": False, "quantity": 4, "runs": 13, "char": "Peanut"},
+        {"type_id": 5, "is_bpo": False, "quantity": 1, "runs": 13, "char": "Peanut"},
+        {"type_id": 5, "is_bpo": False, "quantity": 2, "runs": 5, "char": "bean"},
+        {"type_id": 5, "is_bpo": False, "quantity": 1, "runs": 30, "char": "bean"},
+        {"type_id": 5, "is_bpo": False, "quantity": 1, "runs": 0, "char": "Leer"},
+        {"type_id": 5, "is_bpo": True, "quantity": 1, "runs": -1, "char": "Apple"},
+        {"type_id": 5, "is_bpo": True, "quantity": 1, "runs": -1, "char": "Apple"},
+        {"type_id": 5, "is_bpo": True, "quantity": 1, "runs": -1, "char": "Zed"},
+        {"type_id": 6, "is_bpo": False, "quantity": 9, "runs": 9, "char": "Peanut"},
+        {"type_id": 5, "is_bpo": False, "quantity": 1, "runs": 2}, None]
+    _b1520 = _H1520.bp_besitzer(_c1520, 5)
+    eq("aa1520 Besitz je Charakter: Kopien nach Besitzer, gleiche Runs "
+       "zusammengezaehlt, die groessten zuerst; Originale und leere Kopien "
+       "zaehlen nicht, ein Eintrag ohne Namen bleibt sichtbar",
+       _b1520, [("?", [(1, 2)]), ("bean", [(1, 30), (2, 5)]),
+                ("Peanut", [(5, 13)])])
+    eq("aa1520 die Summe der Aufteilung IST die Zahl der Spalte 'You own' "
+       "(dieselbe Regel wie t1_kopien_frei)",
+       (sum(_k for _w, _s in _b1520 for _k, _r in _s),
+        sum(_k * _r for _w, _s in _b1520 for _k, _r in _s)),
+       _H1520.t1_kopien_frei(5, [_x for _x in _c1520 if _x]))
+    eq("aa1520 als Zeile: 'Name: Stueck x Runs', Besitzer mit Punkt getrennt; "
+       "Originale nur mit Namen (Stueckzahl ab 2)",
+       (_H1520.bp_besitzer_text(_b1520),
+        _H1520.bp_besitzer_text(_H1520.bp_besitzer(_c1520, 5, True), True),
+        _H1520.bp_besitzer_text([]), _H1520.bp_besitzer(None, 5),
+        _H1520.bp_besitzer(_c1520, None)),
+       ("?: 1 \u00d7 2 \u00b7 bean: 1 \u00d7 30, 2 \u00d7 5 \u00b7 Peanut: 5 \u00d7 13",
+        "Apple \u00d72 \u00b7 Zed", "", [], []))
+    check("aa1520 alle drei Listen (T1 copies, T1 originals, T2 copies) "
+          "zeigen die Spalte aus DERSELBEN Funktion",
+          "bp_besitzer_text(bp_besitzer(cache, _z[\"t1\"]))"
+          in _fn_src("_t1_listen_zeilen")
+          and "_bbt1520(" in _fn_src("_t2_kopien_zeilen")
+          and _fn_src("_t1_listen_fenster").count('t("Who has them")') == 2
+          and 't("Who has them")' in _fn_src("_t2_kopien_fenster"))
+except Exception as _x1520:
+    check("aa1520 Besitz je Charakter: " + type(_x1520).__name__ + ": "
+          + str(_x1520), False)
+
+# ---- aa1519: LISTEN "T1 COPIES NEEDED" / "T1 ORIGINALS NEEDED" (emm1519) ----
+# Nutzer 21.12.2026: "genau dasselbe haette ich gerne unten dran T1 Copys
+# Needed und T1 Originals needed" - "neben dran immer die Run anzahl
+# insgesammt" - "damit ich im hangar manuell vergleichen kann ob ich wirklich
+# alles habe und starten kann". AUSGEFUEHRT an den reinen Funktionen.
+try:
+    from eve_trader.ui import mw_helpers as _H1519
+    _au1519 = [
+        {"t1": 100, "tid": 1, "kopien": 4, "runs_je_kopie": 10, "art": "inv"},
+        {"t1": 100, "tid": 2, "kopien": 4, "runs_je_kopie": 9, "art": "inv"},
+        {"t1": 100, "tid": 3, "kopien": 2, "runs_je_kopie": 30, "art": "extra"},
+        {"t1": 200, "tid": 4, "kopien": 3, "runs_je_kopie": 5, "art": "inv"},
+        {"t1": 300, "tid": 5, "kopien": 2, "runs_je_kopie": 6,
+         "art": "own", "bedarf": 14},
+        {"t1": 0, "tid": 6, "kopien": 9, "runs_je_kopie": 9, "art": "inv"},
+        {"t1": 400, "tid": 7, "kopien": 0, "runs_je_kopie": 9, "art": "inv"},
+        None]
+    _k1519 = {_z["t1"]: _z for _z in _H1519.t1_kopier_zeilen(
+        _au1519, {100: (3, 40), 200: (5, 20), 300: (2, 12)})}
+    eq("aa1519 T1-Kopien: EINE Zeile je T1-Blaupause - zwei T2-Blaupausen am "
+       "selben Original und die Zusatzkopien stehen zusammen (4x10 + 4x9 + "
+       "2x30 = 10 Kopien, 136 Runs), die Aufteilung bleibt lesbar",
+       (sorted(_k1519), _k1519[100]["kopien_noetig"],
+        _k1519[100]["runs_noetig"], _k1519[100]["teile"],
+        _k1519[100]["fehlt_runs"], _k1519[100]["eigene"]),
+       ([100, 200, 300], 10, 136, [(2, 30), (4, 10), (4, 9)], 96, False))
+    eq("aa1519 T1-Kopien: Besitz in Runs gegengerechnet (3x5 = 15 noetig, 20 "
+       "da = 5 zu viel); ohne Original zaehlt der Bedarf in Runs und keine "
+       "Kopie",
+       ((_k1519[200]["runs_noetig"], _k1519[200]["ueber_runs"],
+         _k1519[200]["fehlt_runs"]),
+        (_k1519[300]["eigene"], _k1519[300]["kopien_noetig"],
+         _k1519[300]["runs_noetig"], _k1519[300]["fehlt_runs"])),
+       ((15, 5, 0), (True, 0, 14, 2)))
+    _u1519 = _H1519.t1_kopier_zeilen(_au1519)
+    eq("aa1519 T1-Kopien: ohne geladenen Besitz wird keiner behauptet",
+       sorted((_z["hat_runs"], _z["ueber_runs"], _z["fehlt_runs"])
+              for _z in _u1519) , [(None, None, None)] * 3)
+    _o1519 = {_z["t1"]: _z for _z in _H1519.t1_original_zeilen(
+        _au1519, {100: ("in_job", 0, True), 200: ("ok", 2, False)})}
+    eq("aa1519 T1-Originale: je Original Kopierjobs, Kopien und Kopier-Runs "
+       "zusammen; wo nur eigene Kopien da sind, steht kein Original",
+       (sorted(_o1519),
+        (_o1519[100]["auftraege"], _o1519[100]["kopien"], _o1519[100]["runs"],
+         _o1519[100]["lage"], _o1519[100]["zurueck"]),
+        (_o1519[200]["auftraege"], _o1519[200]["kopien"], _o1519[200]["runs"],
+         _o1519[200]["lage"], _o1519[200]["originale"])),
+       ([100, 200], (3, 10, 136, "in_job", True), (1, 3, 15, "ok", 2)))
+    eq("aa1519 T1-Originale: ohne Auskunft gilt 'unknown' - nichts behaupten",
+       [(_z["lage"], _z["originale"])
+        for _z in _H1519.t1_original_zeilen(_au1519)],
+       [("unknown", 0)] * 2)
+    eq("aa1519 Zusatzkopien: k Jobs gleichzeitig, einer am Original selbst - "
+       "kopiert werden k - 1",
+       (_H1519.zusatz_kopierjob({"k": 3, "runs": 30}),
+        _H1519.zusatz_kopierjob({}), _H1519.zusatz_kopierjob(None)),
+       ({"kopien": 2, "runs_je_kopie": 30},
+        {"kopien": 0, "runs_je_kopie": 0}, {"kopien": 0, "runs_je_kopie": 0}))
+    _sb1519 = _fn_src("_science_block")
+    _ka1519 = _fn_src("_t1_kopier_auftraege")
+    check("aa1519 EINE Wahrheit: der Run planner und die Listen lesen "
+          "dieselbe Aufteilung und denselben Zusatzkopien-Job",
+          "_auf = self._science_aufteilung(needs, split, slots)" in _sb1519
+          and "industry.kopien_aufteilung(" not in _sb1519
+          and "_auf[_zk] = _zkj1519(_zz)" in _sb1519
+          and "self._science_aufteilung(" in _ka1519
+          and "zusatz_kopierjob(_zz)" in _ka1519
+          and "industry.kopien_aufteilung(" in _fn_src("_science_aufteilung"))
+    _f1519 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
+    check("aa1519 beide Knoepfe stehen unter 'T2 copies needed' und rufen "
+          "ihr Fenster ueber ein Lambda (kein Qt-Bool im Parameter)",
+          '_t1k_btn.clicked.connect(lambda: self._t1_listen_fenster("copies"))'
+          in _f1519
+          and '_t1o_btn.clicked.connect(lambda: self._t1_listen_fenster("originals"))'
+          in _f1519
+          and _f1519.find("_inv_side_v.addWidget(_t2_btn)")
+          < _f1519.find("_inv_side_v.addWidget(_t1k_btn)")
+          < _f1519.find("_inv_side_v.addWidget(_t1o_btn)"))
+except Exception as _x1519:
+    check("aa1519 T1-Listen: " + type(_x1519).__name__ + ": "
+          + str(_x1519), False)
+
+# ---- aa1517: VERGLEICHSTABELLE DER DECRYPTOR-EINSTELLUNGEN (emm1517) ----
+try:
+    _sw1517 = _fn_src("_inv_schnellste_wirklich")
+    _vz1517 = _fn_src("_inv_vergleich_zeigen")
+    check("aa1517 die Tabelle misst ueber DIESELBE Schleife wie 'fastest "
+          "build' (kein zweiter Mess-Weg) - und laesst beim Nur-Messen den "
+          "Stand vor dem Klick stehen",
+          "self._inv_schnellste_wirklich(nur_messen=True)" in _vz1517
+          and "if nur_messen:\n            sieger = \"start\"" in _sw1517
+          and "_inv_alle_besten" not in _vz1517)
+    check("aa1517 der Knopf steht im Invention-Reiter und ruft den Vergleich "
+          "ueber ein Lambda (kein Qt-Bool im Parameter)",
+          "_verg1517.clicked.connect(lambda: self._inv_vergleich_zeigen())"
+          in open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read())
+except Exception as _x1517:
+    check("aa1517 Vergleichstabelle: " + type(_x1517).__name__ + ": "
+          + str(_x1517), False)
+
+# ---- aa1516: ORIGINAL GERADE AUS DEM JOB ZURUECK (emm1516) ----
+# Nutzer 21.12.2026: vier Originale vor weniger als einer Stunde aus dem
+# Kopier-Job geholt - der Blueprints-Reiter meldete "too few (BPC)". ESIs
+# Blaupausen-Liste ist bis zu einer Stunde alt; der abgelieferte Job beweist
+# das Original. AUSGEFUEHRT an der reinen Funktion.
+try:
+    import datetime as _dt1516
+    from eve_trader import esi as _E1516
+    _jetzt1516 = 1_800_000_000.0
+    _iso1516 = lambda _sek: _dt1516.datetime.fromtimestamp(
+        _jetzt1516 - _sek, _dt1516.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _job1516(jid, bid, akt, status, vor_sek, typ=955):
+        return {"job_id": jid, "blueprint_id": bid, "blueprint_type_id": typ,
+                "activity_id": akt, "status": status, "station_id": 60003760,
+                "end_date": _iso1516(vor_sek + 60),
+                "completed_date": (_iso1516(vor_sek) if status == "delivered"
+                                   else None)}
+    _kopie1516 = {"item_id": 501, "type_id": 955, "quantity": 2, "runs": 2,
+                  "is_bpo": False, "location_id": 1}
+
+    def _lauf1516(jobs, liste=None):
+        _f, _b = _E1516.blaupausen_in_jobs(
+            [_kopie1516] if liste is None else liste, jobs, now=_jetzt1516)
+        return ([x["item_id"] for x in _f],
+                [(x["item_id"], x.get("is_bpo"),
+                  bool((x.get("in_job") or {}).get("zurueck"))) for x in _b])
+    eq("aa1516 sein Fall: Kopier-Job vor 40 Minuten abgeliefert, das Original "
+       "fehlt in der Liste -> es zaehlt als 'gehoert ihm, gerade zurueck' - "
+       "und NIE als frei (seine ME/TE sind Platzhalter)",
+       _lauf1516([_job1516(1, 900, 5, "delivered", 2400)]),
+       ([501], [(900, True, True)]))
+    eq("aa1516 nach gut einer Stunde gilt der Beweis nicht mehr (ESI hat die "
+       "Liste dann erneuert); eine abgelieferte Invention oder Fertigung "
+       "beweist kein Original; ohne Ablieferzeit nichts",
+       (_lauf1516([_job1516(1, 900, 5, "delivered", 4000)]),
+        _lauf1516([_job1516(1, 900, 8, "delivered", 600),
+                   _job1516(2, 901, 1, "delivered", 600)]),
+        _lauf1516([dict(_job1516(1, 900, 5, "delivered", 600),
+                        completed_date=None)])),
+       (([501], []), ([501], []), ([501], [])))
+    eq("aa1516 steht das Original schon wieder in der Liste, gibt es keinen "
+       "zweiten Eintrag; laeuft bereits der NAECHSTE Job mit ihm, gilt der "
+       "(kein doppeltes Zaehlen)",
+       (_lauf1516([_job1516(1, 900, 5, "delivered", 600)],
+                  [_kopie1516, {"item_id": 900, "type_id": 955, "quantity": 1,
+                                "runs": -1, "is_bpo": True, "location_id": 1}]),
+        _lauf1516([_job1516(1, 900, 5, "delivered", 600),
+                   _job1516(2, 900, 5, "active", -7200)])),
+       (([501, 900], []), ([501], [(900, True, False)])))
+    check("aa1516 der Abruf der Blaupausen holt die abgelieferten Jobs mit "
+          "(ein Abruf wie bisher)",
+          ("jobs = fetch_active_jobs(client_id, character_id,\n"
+           "                                     include_delivered=True)")
+          in open("eve_trader/esi.py", encoding="utf-8").read().replace(
+              "\r\n", "\n"))
+except Exception as _x1516:
+    check("aa1516 Original zurueck: " + type(_x1516).__name__ + ": "
+          + str(_x1516), False)
+
+# ---- aa1512-1514: HINWEISE, RANGLISTEN EINMAL, CHANCE IM AUTO-BAUPLAN ----
+try:
+    from eve_trader import industry as _I1512
+    from eve_trader.ui.mw_bauplan_tabs import BauplanTabs as _BT1514
+    _hw1512 = _fn_src("_sde_skill_hinweis")
+    check("aa1512 das Blinken von 'Load SDE' kennt zwei Gruende (Skill-Daten, "
+          "Run-Grenzen) mit je eigenem Merker; die Grenze fragt die Tabelle "
+          "selbst (kein Laden aller Rezepte beim Start)",
+          '_grund = "limit"' in _hw1512
+          and 'self.settings["sde_" + _grund + "_hinweis_gezeigt"] = True' in _hw1512
+          and "industry.bp_limit_geladen()" in _fn_src("_sde_limit_fehlen")
+          and callable(getattr(_I1512, "bp_limit_geladen", None)))
+    _ab1513 = _fn_src("_auto_bauplan")
+    _sw1513 = _fn_src("_inv_schnellste_wirklich")
+    check("aa1513 wer mehrere Decryptor-Ziele vergleicht, laesst die "
+          "Ranglisten EINMAL rechnen - und raeumt den Merker auch nach einem "
+          "Fehler wieder weg (sonst gaelten alte Ranglisten weiter)",
+          "self._bd_rang_fest = {}" in _sw1513
+          and _sw1513.count("self._bd_rang_fest = None") == 1
+          and "finally:" in _sw1513
+          and "self._bd_rang_fest = {}" in _ab1513
+          and _ab1513.count("self._bd_rang_fest = None") == 2)
+    eq("aa1514 Auto build plan (Schnell-Modus) vergleicht auch die "
+       "Chance-Decryptoren und nennt sie beim Namen",
+       ('for _dz in ("zeit", "runs", "chance"):' in _ab1513,
+        len({_BT1514._auto_dec_text(True, _z)
+             for _z in ("zeit", "runs", "chance", "profit")})),
+       (True, 4))
+except Exception as _x1512:
+    check("aa1512 Hinweise/Ranglisten: " + type(_x1512).__name__ + ": "
+          + str(_x1512), False)
+
+# ---- aa1511: "MEISTE RUNS" MEINT DIE WENIGSTEN T2-KOPIEN (emm1511) ----
+# Nutzer 21.12.2026: "ja wir wollen einen intelligenten Bauplan". Gemessen an
+# der Kopie seines Plans: der Runs-Decryptor stand auch auf den vier
+# XL-Torpedo-Karten, wo er keinen Job spart (72 Mio fuer nichts).
+try:
+    from eve_trader.ui.mw_helpers import decryptor_nach_ziel as _dnz1511
+    # (prob_mult, run_mod, me_mod, te_mod, type_id) - Werte wie im Spiel
+    _DV1511 = {"Process": (1.1, 0, 3, 6, 1), "Attainment": (1.8, 4, -1, 4, 2),
+               "Parity": (1.5, 3, 1, -2, 3), "OptAug": (0.9, 7, 2, 0, 4),
+               "Augmentation": (0.6, 9, -2, 2, 5), "Kein Decryptor": None}
+    _RK1511 = [{"name": _n} for _n in ("Process", "Kein Decryptor", "Attainment",
+                                       "Parity", "Augmentation", "OptAug")]
+    _w1511 = lambda _b: (_dnz1511(_RK1511, _DV1511, "runs", _b) or {}).get("name")
+    eq("aa1511 XL-Torpedo (10 Runs gebraucht, 10 je Kopie): JEDER Decryptor "
+       "braucht eine Kopie -> der guenstigste bleibt, kein Augmentation",
+       _w1511((10, 10)), "Process")
+    eq("aa1511 Schiff (200 Runs, 1 je Kopie): der Augmentation braucht die "
+       "wenigsten Kopien (20) und gewinnt, obwohl er weit hinten steht",
+       _w1511((200, 1)), "Augmentation")
+    eq("aa1511 11 Runs bei 10 je Kopie: ohne Zuschlag zwei Kopien, mit jedem "
+       "Zuschlag eine -> der GUENSTIGSTE unter denen mit einer Kopie",
+       _w1511((11, 10)), "Attainment")
+    eq("aa1511 8 Runs bei 1 je Kopie: Augmentation (10) und OptAug (8) "
+       "brauchen beide eine Kopie -> die guenstigere Zeile",
+       _w1511((8, 1)), "Augmentation")
+    eq("aa1511 ohne Bedarf (alte Aufrufer) und fuer andere Ziele gilt die "
+       "alte Regel: groesster Zuschlag, Gleichstand die guenstigere Zeile",
+       (_w1511(None), _w1511((0, 1)),
+        (_dnz1511(_RK1511, _DV1511, "chance", (10, 10)) or {}).get("name"),
+        (_dnz1511(_RK1511, _DV1511, "profit", (200, 1)) or {}).get("name")),
+       ("Augmentation", "Augmentation", "Attainment", "Process"))
+    _ib1511 = _fn_src("_inv_alle_besten")
+    check("aa1511 Verdrahtung: 'Best decryptor for all' reicht den Bedarf der "
+          "Karte mit, und die Karte legt ihn neben ihrer Rangliste ab",
+          '(getattr(self, "_bd_inv_bedarf", None) or {}).get(int(_bp))' in _ib1511
+          and "self._bd_inv_bedarf[int(bp_id)] = (int(runs_needed or 0)," in
+          open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read())
+except Exception as _x1511:
+    check("aa1511 wenigste T2-Kopien: " + type(_x1511).__name__ + ": "
+          + str(_x1511), False)
+
+# ---- aa1507: DRITTER AUTO-BAUPLAN "MOST PROFIT, FEWEST RESTARTS" (emm1507) ----
+# Nutzer 21.12.2026: "moeglichst viele Endprodukte mit einer T2 copy auf einmal
+# bauen ... damit ich nicht alle 3 stunden den Wecker stellen muss".
+try:
+    from eve_trader.ui.mw_helpers import auto_plan_tiefe as _apt1507
+    from eve_trader.ui.mw_bauplan_tabs import BauplanTabs as _BT1507
+    eq("aa1507 die Stufe waehlt das neue Ziel wie 'most profit': der hoechste "
+       "Gewinn, auch wenn eine andere Stufe schneller waere",
+       _apt1507([("a", 10.0, 5.0, 100.0), ("b", 30.0, 9.0, 900.0),
+                 ("c", 20.0, 50.0, 10.0)], "runs", 12),
+       ("b", "profit"))
+    _dt1507 = (_BT1507._auto_dec_text(False, "runs"),
+               _BT1507._auto_dec_text(False, "profit"),
+               _BT1507._auto_dec_text(True, "runs"))
+    check(f"aa1507 die Decryptor-Zeile nennt die Runs UND den Preis dafuer - "
+          f"nur beim neuen Ziel ({_dt1507[0]!r})",
+          len({*_dt1507}) == 3
+          and ("runs" in _dt1507[0].lower())
+          and ("chance" in _dt1507[0].lower())
+          and "chance" not in _dt1507[1].lower())
+    _ab1507 = _fn_src("_auto_bauplan")
+    check("aa1507 Verdrahtung: Ausgangslage UND Schritt 3 stellen die "
+          "Decryptoren des Ziels ein - nirgends mehr fest 'profit'",
+          '_dec_start1507 = "runs" if ziel == "runs" else "profit"' in _ab1507
+          and _ab1507.count("self._inv_alle_besten(_dec_start1507)") == 2
+          and "dec_ziel = _dec_start1507" in _ab1507
+          and 'self._inv_alle_besten("profit")' not in _ab1507)
+except Exception as _x1507:
+    check("aa1507 dritter Auto-Bauplan: " + type(_x1507).__name__ + ": "
+          + str(_x1507), False)
+
+# ---- aa1506: NACH DEM TIEFENWECHSEL NEU VERTEILEN (emm1506) ----
+# Nutzer 21.12.2026: Auto build plan zeigte 18 d, von Hand umgeschaltet
+# blieben es 24 d - die Invention-Regler standen noch auf der anderen Tiefe.
+try:
+    _mw1506 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
+    _nt1506 = _fn_src("_inv_nach_tiefe_verteilen")
+    _av1506 = _fn_src("_inv_auto_verteilen")
+    check("aa1506 Verdrahtung: Stufen-Knopf UND Einzelhaken stossen das "
+          "Neuverteilen an - ueber `clicked` (nur der Nutzer, nach dem "
+          "Neurechnen), nicht ueber `toggled` (das feuert auch Auto build plan)",
+          "rb.clicked.connect(lambda *_a: self._inv_nach_tiefe_verteilen())"
+          in _mw1506
+          and "cb.clicked.connect(lambda *_a: self._inv_nach_tiefe_verteilen())"
+          in _mw1506
+          and "toggled.connect(lambda *_a: self._inv_nach_tiefe_verteilen"
+          not in _mw1506)
+    check("aa1506 verteilt wird nur, wenn die Verteilung vom Knopf kam, und "
+          "ueber DENSELBEN Knopf-Weg (keine zweite Rechnung)",
+          '.get("inv") != "auto"' in _nt1506
+          and "self._inv_auto_verteilen()" in _nt1506
+          and 'self._auto_wahl_merken("inv", "auto")' in _av1506)
+except Exception as _x1506:
+    check("aa1506 neu verteilen: " + type(_x1506).__name__ + ": "
+          + str(_x1506), False)
+
+# ---- aa1505: "FASTEST BUILD" MISST DIE ECHTE BAUZEIT (emm1505) ----
+# Nutzer 21.12.2026: "ich habe auto decryptor fastest build gewaehlt und die
+# Bauzeit sprang von 24 Tagen auf 53 Tage". Die Wahl trifft EINE reine
+# Funktion; verglichen wird nach derselben Regel wie im Auto build plan.
+try:
+    from eve_trader.ui.mw_helpers import (
+        schnellste_decryptor_wahl as _sdw1505, auto_dec_schnell as _ads1505)
+    _T1505 = 86400.0
+    eq("aa1505 sein Fall: beste TE braucht 53 Tage statt 24 - sie gewinnt "
+       "NICHT; es gewinnt, was wirklich kuerzer ist",
+       _sdw1505([("start", 24 * _T1505, 3), ("zeit", 53 * _T1505, 3),
+                 ("runs", 30 * _T1505, 2), ("chance", 20 * _T1505, 3),
+                 ("profit", 24 * _T1505, 3)]), "chance")
+    eq("aa1505 nichts ist schneller: der Stand vor dem Klick bleibt (auch "
+       "bei Gleichstand - der Knopf macht einen Plan nie langsamer)",
+       (_sdw1505([("start", 24 * _T1505, 3), ("zeit", 53 * _T1505, 3),
+                  ("runs", 30 * _T1505, 3), ("profit", 24 * _T1505, 3)]),
+        _sdw1505([("start", 10.0, 0), ("zeit", 10.0, 0)])),
+       ("start", "start"))
+    eq("aa1505 etwa gleiche Zeit (innerhalb der Toleranz): weniger Runden "
+       "gewinnen; deutlich laenger verliert trotz weniger Runden (emm1078)",
+       (_sdw1505([("start", 100.0, 5), ("runs", 105.0, 1)]),
+        _sdw1505([("start", 100.0, 5), ("runs", 130.0, 1)])),
+       ("runs", "start"))
+    eq("aa1505 nicht messbare Lagen (0 s) zaehlen nicht; ist nichts messbar, "
+       "gibt es keine Wahl; Runden 0 = unbekannt -> nur die Zeit entscheidet",
+       (_sdw1505([("start", 0, 0), ("zeit", 50.0, 2), ("runs", 40.0, 2)]),
+        _sdw1505([("start", 0, 0), ("zeit", None, 0)]), _sdw1505([]),
+        _sdw1505([("start", 100.0, 0), ("runs", 95.0, 4)])),
+       ("runs", None, None, "runs"))
+    _wa1505 = _fn_src("_inv_auto_dec_waehlen")
+    _sw1505 = _fn_src("_inv_schnellste_wirklich")
+    check("aa1505 Verdrahtung: nur das Ziel 'zeit' geht den Mess-Weg; er "
+          "merkt den Stand VOR dem Klick als erste Lage, stellt jede der "
+          "vier Einstellungen wirklich ein; gemessen wird verteilt "
+          "(datiert 27.12.2026, emm1755: das Dropdown verteilt die "
+          "Invention-Jobs mit), nur die Vergleichstabelle laesst die Regler",
+          'if str(ziel) == "zeit":' in _wa1505
+          and "self._inv_schnellste_wirklich()" in _wa1505
+          and 'lagen = [("start", _sek0, _rnd0)]' in _sw1505
+          and "for _z in self.INV_SCHNELL_ZIELE:" in _sw1505
+          and "self._inv_alle_besten(_z)" in _sw1505
+          # (21.12.2026, emm1523: der Aufruf reicht jetzt den Gewinn je Lage
+          # mit - `lagen` selbst bleibt dreistellig.)
+          and "sieger = schnellste_decryptor_wahl(" in _sw1505
+          and "if nur_messen:\n                self._science_jetzt()" in _sw1505
+          and '_l1517 = self._auto_lage_verteilt("")' in _sw1505)
+except Exception as _x1505:
+    check("aa1505 fastest build: " + type(_x1505).__name__ + ": "
+          + str(_x1505), False)
+
+# ---- aa1503: RICHTPREISE - LETZTER GUTER STAND STATT GAR KEINER (emm1503) ----
+# Nachgestellt 20.12.2026: ein fehlgeschlagener Abruf blieb bis zum Neustart
+# haengen. Hier die esi-Seite, AUSGEFUEHRT gegen eine Attrappe des HTTP-Abrufs
+# und einen eigenen Ordner (nichts bleibt in .smoke_home liegen).
+try:
+    import tempfile as _tf1503, shutil as _sh1503, json as _js1503
+    import time as _ti1503
+    from eve_trader import esi as _e1503
+    _dir1503 = _tf1503.mkdtemp(prefix="aa1503_")
+    _pf1503 = os.path.join(_dir1503, "mp.json")
+    _bak1503 = {"datei": _e1503._marktpreise_datei, "sess": _e1503._session,
+                "ttl": dict(_e1503._TTL_CACHE), "sp": _e1503._MP_SPERRE["bis"]}
+
+    class _Antw1503:
+        def __init__(self, n):
+            self.n = n
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return [{"type_id": i, "adjusted_price": float(i),
+                     "average_price": 2.0 * i} for i in range(1, self.n + 1)]
+
+    class _Sess1503:
+        modus, n, rufe = "ok", 1200, 0
+
+        def get(self, *_a, **_k):
+            _Sess1503.rufe += 1
+            if _Sess1503.modus == "aus":
+                raise ConnectionError("aa1503")
+            return _Antw1503(_Sess1503.n)
+
+    def _wirft1503():
+        try:
+            _e1503.market_prices()
+            return False
+        except Exception:
+            return True
+    try:
+        _e1503._marktpreise_datei = lambda: _pf1503
+        _e1503._session = _Sess1503()
+        _e1503.cache_leeren()
+        _a1503 = _e1503.market_prices()
+        _da1503 = os.path.exists(_pf1503)
+        _e1503.cache_leeren(); _Sess1503.modus = "aus"
+        _b1503 = _e1503.market_prices()
+        eq("aa1503 Rueckfall: ein guter Abruf (1'200 Preise) legt den Stand "
+           "auf die Platte; scheitert der naechste Abruf, kommt GENAU dieser "
+           "Stand zurueck und traegt 'alt'",
+           (len(_a1503["adjusted"]), bool(_a1503.get("alt")), _da1503,
+            len(_b1503["adjusted"]), _b1503.get("alt"),
+            _b1503["adjusted"].get(7), _b1503["average"].get(7)),
+           (1200, False, True, 1200, True, 7.0, 14.0))
+        _v1503 = _Sess1503.rufe
+        _c1503 = _e1503.market_prices()
+        _n1503 = _Sess1503.rufe
+        _e1503.cache_leeren()
+        _e1503.market_prices()
+        eq("aa1503 Sperre: direkt nach einem Fehlschlag wird NICHT erneut "
+           "angefragt (der Stand kommt trotzdem); 'Alles aktualisieren' "
+           "(cache_leeren) hebt die Sperre auf",
+           (_n1503 - _v1503, _c1503.get("alt"), _Sess1503.rufe - _n1503),
+           (0, True, 1))
+
+        def _stand1503(tage):
+            _d = _js1503.load(open(_pf1503, encoding="utf-8"))
+            _d["ts"] = _ti1503.time() - tage * 86400
+            _js1503.dump(_d, open(_pf1503, "w", encoding="utf-8"))
+            _e1503.cache_leeren()
+        _stand1503(6); _sechs1503 = _wirft1503()
+        _stand1503(8); _acht1503 = _wirft1503()
+        eq("aa1503 zu alt: ein sechs Tage alter Stand wird noch benutzt, ein "
+           "acht Tage alter nicht mehr - dann fliegt der Fehler wie frueher",
+           (_sechs1503, _acht1503), (False, True))
+        os.remove(_pf1503)
+        _Sess1503.modus, _Sess1503.n = "ok", 5
+        _e1503.cache_leeren()
+        _kl1503 = _e1503.market_prices()
+        _klda1503 = os.path.exists(_pf1503)
+        _Sess1503.modus = "aus"; _e1503.cache_leeren()
+        eq("aa1503 kleine Antwort: fuenf Preise sind eine abgeschnittene "
+           "Antwort - sie kommt zurueck, wird aber NICHT als letzter guter "
+           "Stand gemerkt",
+           (len(_kl1503["adjusted"]), _klda1503, _wirft1503()),
+           (5, False, True))
+    finally:
+        _e1503._marktpreise_datei = _bak1503["datei"]
+        _e1503._session = _bak1503["sess"]
+        _e1503._TTL_CACHE.clear(); _e1503._TTL_CACHE.update(_bak1503["ttl"])
+        _e1503._MP_SPERRE["bis"] = _bak1503["sp"]
+        _sh1503.rmtree(_dir1503, ignore_errors=True)
+    _mw1503 = open("eve_trader/ui/main_window.py", encoding="utf-8").read()
+    check("aa1503 Verdrahtung: Bauplan-Job und Bau-Scan holen die Richtpreise "
+          "ueber DIE EINE Stelle; nirgends wird mehr ein leerer Stand gemerkt; "
+          "die Suche nach dem Grund kennt den Fall 'nicht geladen'",
+          "self._richtpreise_holen()" in _fn_src("open_build_detail")
+          and _mw1503.count("self._richtpreise_holen()") >= 2
+          and "self._adj_prices = {}" not in _mw1503
+          and '"richtpreise"' in _fn_src("_plan_hindernis"))
+except Exception as _x1503:
+    _fail.append(f"aa1503 Richtpreise: {type(_x1503).__name__}: {_x1503}")
+
+# ---- aa1502: WARUM KEIN BAUM? DIE MATERIALIEN OHNE PREIS (emm1502) ----
+# Discord 20.12.2026, Spaceballs 2: "Zirnitra cannot be built, or a material
+# cannot be priced". Mini-Rezept von aa374: A braucht X (Reaktion aus M) und M.
+try:
+    # eigener Import: `_I` ist weiter oben in der Suite laengst etwas
+    # anderes (eine Zaehlvariable) - vom ersten Lauf gefangen.
+    from eve_trader import industry as _I1502
+    _R1502 = _Rec374()
+    _ob1502 = dict(_o374, adjusted_prices={})           # KEIN Ersatzpreis
+    def _lage1502(preise, opts=None, tid=_A374):
+        _o = _ob1502 if opts is None else opts
+        return (_I1502.build_tree(tid, preise.get, _R1502, _o) is not None,
+                _I1502.baum_hindernis(tid, preise.get, _R1502, _o))
+    _alle1502 = {_M374: 100.0, _X374: 1e9, _A374: 1e12}
+    _ohneM1502 = {_A374: 1e12}                           # M und X ohne Preis
+    _heil1502 = dict(_ohneM1502); _heil1502[_M374] = 1.0
+    eq("aa1502 Hindernis: alles bepreist -> Baum, kein Schuldiger; der "
+       "Rohstoff M ohne Preis (und X nicht kaufbar) -> kein Baum, gemeldet "
+       "wird genau M; bekommt NUR M einen Preis -> Baum; X kaufbar, M ohne "
+       "Preis: A braucht M direkt -> weiter M; ein Item ohne Rezept -> "
+       "'rezept'",
+       (_lage1502(_alle1502), _lage1502(_ohneM1502), _lage1502(_heil1502),
+        _lage1502({_X374: 5.0, _A374: 1e12}),
+        _I1502.baum_hindernis(_M374, _alle1502.get, _R1502, _ob1502)),
+       ((True, ("preise", set())), (False, ("preise", {_M374})),
+        (True, ("preise", set())), (False, ("preise", {_M374})),
+        ("rezept", set())))
+    eq("aa1502 Ersatzpreis: M hat keinen Marktpreis, aber einen Ersatzpreis "
+       "von EVE -> der Baum steht und M ist KEIN Schuldiger (dieselbe Regel "
+       "wie in build_tree); ohne beides -> None",
+       (_lage1502(_ohneM1502, dict(_o374, adjusted_prices={_M374: 100.0})),
+        _I1502.kaufpreis_oder_ersatz(_M374, {}.get, {"adjusted_prices": {_M374: 7.0}}),
+        _I1502.kaufpreis_oder_ersatz(_M374, {_M374: 3.0}.get, {"adjusted_prices": {_M374: 7.0}}),
+        _I1502.kaufpreis_oder_ersatz(_M374, {_M374: 0.0}.get, {})),
+       ((True, ("preise", set())), 7.0, 3.0, None))
+    _aus1502 = dict(_ob1502, build_reactions=False)
+    eq("aa1502 Reaktionen aus: X ist ein Reaktionsprodukt ohne Preis, M ist "
+       "bepreist -> kein Baum, und gemeldet wird X selbst (nicht sein "
+       "Rohstoff - der hat ja einen Preis)",
+       _lage1502({_M374: 100.0, _A374: 1e12}, _aus1502),
+       (False, ("preise", {_X374})))
+    _jb1502 = _fn_src("open_build_detail")
+    check("aa1502 Verdrahtung: der Bauplan-Job sucht den Grund NUR ohne Baum "
+          "und reicht ihn mit; das Fenster baut seinen Text daraus; die "
+          "Suche liest kein Qt-Feld (sie laeuft im Hintergrund)",
+          "_hind1502 = self._plan_hindernis(type_id, pm, recipes, opts)" in _jb1502
+          and '"hindernis": _hind1502}' in _jb1502
+          and 'self._plan_hindernis_text(name, res.get("hindernis"))' in _jb1502
+          and "g_hub" not in _fn_src("_plan_hindernis")
+          and "industry.baum_hindernis(type_id, pm.get, recipes, opts)"
+              in _fn_src("_plan_hindernis"))
+except Exception as _e1502:
+    _fail.append(f"aa1502 Hindernis: {type(_e1502).__name__}: {_e1502}")
+
+# ---- aa1501: EINE REGEL FUER BEIDE BLAUPAUSEN-ABRUFE (emm1501) ----
+try:
+    _mf1501 = open(os.path.join("eve_trader", "ui", "mw_bauplan_fenster.py"),
+                   encoding="utf-8").read()
+    _gr1501 = _fn_src("_bd_fetch_all_owned_blueprints")
+    _te1501 = _fn_src("_bp_nach_ort_teilen")
+    check("aa1501 Verdrahtung: der grosse Abruf und der Bestands-Abruf im "
+          "Bauplan geben jeder Blaupause den Ort ueber DIESELBE Methode und "
+          "teilen ueber DIESELBE Regel; der Bestands-Abruf reicht 'woanders' "
+          "mit, und `bp_zaehlt_fuer_me` steht nur noch an der einen Stelle",
+          # datiert 22.12.2026 (emm1529): der Aufruf reicht jetzt die
+          # Behaelter-Sammlung aller Charaktere mit (zweite Zeile)
+          "self._bp_orte_eintragen(client_id, c, _bps1102," in _gr1501
+          and "self._bp_orte_nachziehen(" in _gr1501
+          and "woanders = self._bp_nach_ort_teilen(all_bp, im_job)" in _gr1501
+          and "bp_zaehlt_fuer_me" not in _gr1501
+          and "bp_zaehlt_fuer_me" in _te1501
+          and "self._bp_orte_eintragen(client_id, ch, _bps1501," in _mf1501
+          and "self._bp_orte_nachziehen(" in _mf1501
+          and "bp_woanders_fresh = self._bp_nach_ort_teilen(" in _mf1501
+          and _mf1501.count('"bp_woanders": bp_woanders_fresh,') == 2
+          and 'self._bd_bp_woanders = result.get("bp_woanders") or {}' in _mf1501)
+except Exception as _e1501:
+    _fail.append(f"aa1501 Blaupausen-Abrufe: {type(_e1501).__name__}: {_e1501}")
+
+# ---- aa1500: RUNS JE KOPIE SIND GEDECKELT (emm1500) ----
+# Nutzer 19.12.2026 (Bilder aus dem Spiel): Punisher hoechstens 30 Runs je
+# Kopie, Cormorant 20 - "MoMa will aber 41".
+try:
+    from eve_trader import industry as _I1500
+    _ka1500 = lambda *a, **k: (lambda d: (d["kopien"], d["runs_je_kopie"],
+                                          d["rest_reserve"]))(
+        _I1500.kopien_aufteilung(*a, **k))
+    eq("aa1500 Aufteilung: 41 Versuche, EINE Kopie gewuenscht, hoechstens 30 "
+       "-> 2 x 21 (nicht 1 x 41 und nicht 2 x 30); 100 bei 30 -> 4 x 25; "
+       "Gegenfall ohne Grenze -> 1 x 41; Grenze groesser als der Bedarf -> "
+       "unveraendert",
+       (_ka1500(41, 1, slots=10, kopien=1, max_runs_je_kopie=30),
+        _ka1500(100, 1, slots=10, kopien=1, max_runs_je_kopie=30),
+        _ka1500(41, 1, slots=10, kopien=1),
+        _ka1500(41, 1, slots=10, kopien=1, max_runs_je_kopie=100)),
+       ((2, 21, 1), (4, 25, 0), (1, 41, 0), (1, 41, 0)))
+    class _R1500:
+        bp_kopie_limit = {944: 30, 16239: 20}
+    eq("aa1500 Grenze nachschlagen: bekannt -> Zahl; unbekannte Blaupause, "
+       "Rezepte ohne das Feld, keine Rezepte -> None (unbekannt, nie 0)",
+       (_I1500.kopie_limit(_R1500(), 944), _I1500.kopie_limit(_R1500(), "16239"),
+        _I1500.kopie_limit(_R1500(), 5), _I1500.kopie_limit(object(), 944),
+        _I1500.kopie_limit(None, 944), _I1500.kopie_limit(_R1500(), None)),
+       (30, 20, None, None, None, None))
+    # ZUSATZKOPIEN (Fixtures von aa1123: Bauteil 10 mit 100 Runs, T1 = 77).
+    # Kopieren kostet hier 700 s je Run - GEMESSEN waehlt die Suche dann
+    # ohne Grenze 5 Jobs mit je 20 Runs; mit Grenze 15 scheidet das aus.
+    _ohne1500 = _H1123.zusatzkopien_vorschlag(
+        _pe1123, _fe1123(500.0), [(10, 77, 700.0)]).get(10) or {}
+    _fe1500 = dict(_fe1123(500.0), kopie_max={"77": 15})
+    _mit1500 = _H1123.zusatzkopien_vorschlag(
+        _pe1123, _fe1500, [(10, 77, 700.0)]).get(10) or {}
+    check(f"aa1500 Zusatzkopien: ohne Grenze schlaegt die Suche Jobs mit mehr "
+          f"als 15 Runs vor ({_ohne1500.get('k')} x {_ohne1500.get('runs')}), "
+          f"mit Grenze 15 nur noch Jobs bis 15 Runs ({_mit1500.get('k')} x "
+          f"{_mit1500.get('runs')}) - oder gar keine",
+          _ohne1500.get("runs", 0) > 15
+          and (not _mit1500 or (_mit1500["runs"] <= 15
+                                and _mit1500["k"] * _mit1500["runs"] >= 100)))
+    eq("aa1500 Forschungs-Eingabe: die Grenze steht nur drin, wenn sie "
+       "bekannt ist - sonst ist die Eingabe die alte",
+       (_H1123.forschung_eingabe_schlank((), {}, (), (), (),
+                                         kopie_max={77: 30, 78: None}).get("kopie_max"),
+        "kopie_max" in _H1123.forschung_eingabe_schlank((), {}, (), (), ()),
+        "kopie_max" in _H1123.forschung_eingabe_schlank(
+            (), {}, (), (), (), kopie_max={77: None})),
+       ({"77": 30}, False, False))
+    _ds1500 = open(os.path.join("eve_trader", "industry.py"),
+                   encoding="utf-8").read()
+    _tb1500 = open(os.path.join("eve_trader", "ui", "mw_bauplan_tabs.py"),
+                   encoding="utf-8").read()
+    check("aa1500 Verdrahtung: die Grenze kommt aus `industryBlueprints` in "
+          "eine EIGENE Tabelle (`activities.max_runs` bleibt unberuehrt - "
+          "ein Job aus dem Original ist nicht gedeckelt), Invention-Karte "
+          "und Run planner geben sie an dieselbe Aufteilung, nicht bei "
+          "Relics und eigenen T1-Kopien",
+          '"FROM industryBlueprints"' in _ds1500
+          and "INSERT OR REPLACE INTO bp_limit(blueprint_id,max_runs)" in _ds1500
+          and 'self.bp_kopie_limit[int(_bp)] = int(_mr)' in _ds1500
+          and "max_runs_je_kopie=(None if (_relic or _tq)" in _tb1500
+          and 'None if (info.get("relic_id") or _tq1453)' in _tb1500
+          and _tb1500.count("industry.kopie_limit(") == 3)
+except Exception as _e1500:
+    _fail.append(f"aa1500 Runs je Kopie: {type(_e1500).__name__}: {_e1500}")
+
+# ---- aa1499: "TICK ALL" / "UNTICK ALL" IM FUND-FENSTER (emm1499) ----
+try:
+    _fd1499 = _fn_src("_bau_funde_dialog")
+    check("aa1499 Fund-Fenster: die Haken-Knoepfe heissen 'Tick all' und "
+          "'Untick all' (nicht mehr 'All'/'None' - 'None' wurde als "
+          "'schliessen ohne etwas' gelesen), beide Texte stehen im Katalog",
+          'QPushButton(t("Tick all"))' in _fd1499
+          and 'QPushButton(t("Untick all"))' in _fd1499
+          and 'QPushButton(t("None"))' not in _fd1499
+          and 'QPushButton(t("All"))' not in _fd1499)
+except Exception as _e1499:
+    _fail.append(f"aa1499 Fund-Fenster: {type(_e1499).__name__}: {_e1499}")
+
+# ---- aa1498: GEFUNDENE ORTE SIND KEINE HANDELS-HUBS (emm1498) ----
+# Nutzer 19.12.2026: "ich wollte 2 Bau Strukturen hinzufuegen aber MoMa
+# zwingte mich alle bekannten hinzuzufuegen" / "keine neuen Tradehubs".
+# AUSGEFUEHRT gegen die echte SQLite in .smoke_home; raeumt vorher UND
+# hinterher auf (eine Pruefung, die schreibt, laeuft sonst nur einmal gruen).
+try:
+    from eve_trader import store as _st1498
+    _S1498, _T1498 = 991498001, 991498002
+    def _weg1498():
+        for _f in _st1498.list_favorites():
+            if _f.get("structure_id") in (_S1498, _T1498):
+                _st1498.remove_favorite(_f["id"])
+    def _lage1498(_sid):
+        _alle = [_f for _f in _st1498.list_favorites()
+                 if _f.get("structure_id") == _sid]
+        _hub = [_f for _f in _st1498.hub_favorites()
+                if _f.get("structure_id") == _sid]
+        return (len(_alle), len(_hub))
+    _weg1498()
+    try:
+        _fund1498 = {"kind": "structure", "name": "Probe 1498 Fund",
+                     "structure_id": _S1498, "character_id": 1,
+                     "region_id": 10000002, "station_id": None}
+        _r1 = _st1498.add_favorite(dict(_fund1498, discovered=True))
+        _l1 = _lage1498(_S1498)
+        # derselbe Ort noch einmal GEFUNDEN: bleibt ein blosser Ort
+        _r2 = _st1498.add_favorite(dict(_fund1498, discovered=True))
+        _l2 = _lage1498(_S1498)
+        # ... und jetzt SELBST hinzugefuegt ("+"): kein zweiter Eintrag, aber Hub
+        _r3 = _st1498.add_favorite(dict(_fund1498))
+        _l3 = _lage1498(_S1498)
+        # ein Fund macht aus einem Hub nie wieder einen blossen Ort
+        _r4 = _st1498.add_favorite(dict(_fund1498, discovered=True))
+        _l4 = _lage1498(_S1498)
+        eq("aa1498 Fund und Hub: gefunden -> gespeichert, aber kein Hub; "
+           "nochmal gefunden -> unveraendert; selbst hinzugefuegt -> derselbe "
+           "Eintrag wird Hub; danach wieder gefunden -> bleibt Hub",
+           ((_r1, _l1), (_r2, _l2), (_r3, _l3), (_r4, _l4)),
+           ((True, (1, 0)), (False, (1, 0)), (False, (1, 1)), (False, (1, 1))))
+        # Gegenfall: ohne das Merkmal hinzugefuegt = Hub, wie immer
+        _st1498.add_favorite(dict(_fund1498, structure_id=_T1498,
+                                  name="Probe 1498 Hub"))
+        eq("aa1498 Gegenfall: ein Ort ohne `discovered` ist ein Hub",
+           _lage1498(_T1498), (1, 1))
+    finally:
+        _weg1498()
+    # ALTE DATENBANK: Tabelle ohne die Spalte -> sie kommt dazu, und die
+    # alten Zeilen bleiben Hubs (fuer bestehende Nutzer verschwindet nichts).
+    import sqlite3 as _sq1498, tempfile as _tf1498, shutil as _sh1498
+    from eve_trader import config as _cfg1498
+    _dir1498 = _tf1498.mkdtemp(prefix="aa1498_")
+    _altpfad1498 = _cfg1498.db_path
+    try:
+        _db1498 = os.path.join(_dir1498, "alt.db")
+        _c1498 = _sq1498.connect(_db1498)
+        _c1498.execute("CREATE TABLE favorites (id INTEGER PRIMARY KEY "
+                       "AUTOINCREMENT, kind TEXT, name TEXT, region_id INTEGER, "
+                       "station_id INTEGER, structure_id INTEGER, "
+                       "character_id INTEGER)")
+        _c1498.execute("INSERT INTO favorites(kind,name,region_id,station_id,"
+                       "structure_id,character_id) VALUES "
+                       "('structure','Alt 1498',10000002,NULL,991498003,1)")
+        _c1498.commit(); _c1498.close()
+        _cfg1498.db_path = lambda: _db1498
+        _alt1498 = _st1498.list_favorites()
+        eq("aa1498 alte Datenbank: die Spalte kommt dazu, die alte Zeile "
+           "bleibt ein Hub",
+           ([_f.get("discovered") for _f in _alt1498],
+            [_f.get("structure_id") for _f in _st1498.hub_favorites()]),
+           ([0], [991498003]))
+    finally:
+        _cfg1498.db_path = _altpfad1498
+        _sh1498.rmtree(_dir1498, ignore_errors=True)
+    _bp1498 = _fn_src("_bau_pick_structure")
+    check("aa1498 Verdrahtung: Global Hub, Regional Trading, Firesales und "
+          "das '+' neben dem Hub lesen nur Hubs (`store.hub_favorites`); die "
+          "Suche markiert Strukturen UND Stationen als gefunden; Verknuepfen "
+          "und Bau-Ort-Waehler sehen weiter ALLE Orte",
+          "store.hub_favorites()" in _fn_src("_reload_hub_structures")
+          and "store.hub_favorites()" in _fn_src("_reload_locations")
+          and "store.hub_favorites()" in _fn_src("_fs_hub_fuellen")
+          and "store.hub_favorites()" in _fn_src("add_structure")
+          and _bp1498.count('"discovered": True') == 2
+          and "hub_favorites" not in _bp1498
+          and "store.list_favorites()" in _fn_src("_link_orte")
+          and "store.list_favorites()" in _fn_src("_reload_bau_loc")
+          and "store.list_favorites()" in _fn_src("_market_structures"))
+except Exception as _e1498:
+    _fail.append(f"aa1498 Fund ist kein Hub: {type(_e1498).__name__}: {_e1498}")
+
+# ---- aa1497: VERKAUFT OHNE BEKANNTEN EINKAUF (emm1497) ----
+# Discord 19.12.2026, Spaceballs 2: "sold 7x an item but in Profits ... it
+# shows only 4". Die Rechnung bleibt, wie sie ist - neu ist nur, dass der
+# Rest gezaehlt und genannt wird.
+try:
+    from eve_trader import market as _mk1497
+    import datetime as _dt1497
+    def _tx1497(_id, _c, _tid, _d, _q, _p, _buy):
+        return {"transaction_id": _id, "character_id": _c, "type_id": _tid,
+                "date": _d, "quantity": _q, "unit_price": _p,
+                "is_buy": _buy, "location_id": 60003760}
+    _a1497 = [_tx1497(1, 1, 5, "2026-12-01T10:00:00Z", 4, 10.0, 1),
+              _tx1497(2, 1, 5, "2026-12-02T10:00:00Z", 7, 20.0, 0)]
+    _o1497 = []
+    _ev1497 = _mk1497.realized_trades(_a1497, ohne_kauf=_o1497)
+    # Gegenfall anderer Art: alles gekauft / gar nichts gekauft / der Rest
+    # ist GEBAUT (dann ist er gedeckt und fehlt nicht).
+    _g1497, _nur1497, _b1497 = [], [], []
+    _mk1497.realized_trades(
+        [_tx1497(1, 1, 5, "2026-12-01T10:00:00Z", 7, 10.0, 1),
+         _tx1497(2, 1, 5, "2026-12-02T10:00:00Z", 7, 20.0, 0)],
+        ohne_kauf=_g1497)
+    _evn1497 = _mk1497.realized_trades(
+        [_tx1497(2, 1, 6, "2026-12-02T10:00:00Z", 5, 20.0, 0)],
+        ohne_kauf=_nur1497)
+    _mk1497.realized_trades(
+        _a1497, bau={5: [[0.0, 3, 12.0]]}, ohne_kauf=_b1497)
+    eq("aa1497 Rest ohne Einkauf: 4 gekauft, 7 verkauft -> der Gewinn zaehlt "
+       "4 Stueck (wie immer) und 3 stehen in der Liste; alles gekauft -> "
+       "leer; nie gekauft -> kein Ereignis, alle 5 in der Liste; der Rest "
+       "ist gebaut -> leer; und die Angabe aendert das Ergebnis nicht",
+       ([_e["qty"] for _e in _ev1497], _o1497, _g1497, _evn1497, _nur1497,
+        _b1497, _ev1497 == _mk1497.realized_trades(_a1497)),
+       ([4], [{"date": "2026-12-02", "type_id": 5, "qty": 3}], [], [],
+        [{"date": "2026-12-02", "type_id": 6, "qty": 5}], [], True))
+    _zc1497 = [_tx1497(1, 1, 5, "2026-12-02T10:00:00Z", 2, 20.0, 0),
+               _tx1497(2, 2, 5, "2026-12-03T10:00:00Z", 9, 20.0, 0)]
+    _c1497, _c2_1497 = [], []
+    _mk1497.realized_trades(_zc1497, nur_char=1, ohne_kauf=_c1497)
+    _mk1497.realized_trades(_zc1497, ohne_kauf=_c2_1497)
+    eq("aa1497 nur ein Charakter: gewaehlt ist Charakter 1 -> nur SEINE 2 "
+       "Stueck, nicht die 9 des anderen; ohne Wahl beide",
+       ([_x["qty"] for _x in _c1497], [_x["qty"] for _x in _c2_1497]),
+       ([2], [2, 9]))
+    _heute1497 = _dt1497.date.today().isoformat()
+    _zr1497 = [{"date": "2020-01-01", "type_id": 5, "qty": 3},
+               {"date": _heute1497, "type_id": 5, "qty": 2},
+               {"date": _heute1497, "type_id": 6, "qty": 1}]
+    eq("aa1497 Zeitraum: 30 Tage lassen den alten Verkauf weg, 'All' zaehlt "
+       "ihn; je Item addiert; leer -> (0, {})",
+       (_mk1497.ohne_kauf_summe(_zr1497, 30), _mk1497.ohne_kauf_summe(_zr1497, 0),
+        _mk1497.ohne_kauf_summe([], 0), _mk1497.ohne_kauf_summe(None, 7)),
+       ((3, {5: 2, 6: 1}), (6, {5: 5, 6: 1}), (0, {}), (0, {})))
+    from eve_trader.ui import tutorial as _tu1497
+    _rp1497 = _fn_src("_render_profit")
+    check("aa1497 Verdrahtung: `_render_profit` laesst sich die Stueck ohne "
+          "Einkauf aus DERSELBEN Rechnung geben und zeigt sie mit dem "
+          "Zeitraum der Seite; die Hilfe der Seite hat den Schritt dazu",
+          # datiert 27.12.2026 (emm1717): Rechnung in `_gewinn_ereignisse`
+          # datiert 28.12.2026 (emm1822): in Teilen
+          "self._gewinn_ereignisse_teile(\n            _nur1270, _ohne1497)"
+          in _rp1497
+          and "ohne_kauf=ohne_kauf" in _fn_src("_gewinn_ereignisse")
+          and "self._pr_ohne_zeigen(_ohne1497, days)" in _rp1497
+          and "market.ohne_kauf_summe(eintraege, days)"
+              in _fn_src("_pr_ohne_zeigen")
+          and any(_st[0] == "pr_table" and "MoMa" in _st[2]
+                  for _st in _tu1497.schritte("help:profit")))
+except Exception as _e1497:
+    _fail.append(f"aa1497 ohne Einkauf: {type(_e1497).__name__}: {_e1497}")
+
+# ---- aa1496: PROFITS HOLT SICH NEUE VERKAEUFE SELBST (emm1496) ----
+try:
+    _tc1496 = _fn_src("_on_tab_changed")
+    _sy1496 = _fn_src("sync_transactions_now")
+    check("aa1496 Verdrahtung: der Wechsel auf Profits ruft "
+          "`_pr_seite_geoeffnet`, Transactions und Profits holen ueber "
+          "dieselbe Stelle (`_tx_auto_holen`, kein zweiter Vergleich mit "
+          "einer eigenen Minutenzahl), und nach dem Abruf zieht "
+          "`_pr_nach_sync` Profits nach",
+          "self._pr_seite_geoeffnet()" in _tc1496
+          and "self._tx_auto_holen()" in _tc1496
+          and "tx_is_fresh" not in _tc1496
+          and "self._tx_auto_holen()" in _fn_src("_pr_seite_geoeffnet")
+          and "self._pr_nach_sync()" in _sy1496
+          and _sy1496.find("self._render_transactions()")
+              < _sy1496.find("self._pr_nach_sync()")
+          and "self._pr_alt = False" in _fn_src("_render_profit"))
+except Exception as _e1496:
+    _fail.append(f"aa1496 Profits holt selbst: {type(_e1496).__name__}: {_e1496}")
 
 # ---- aa1428: BENUTZERFREUNDLICHKEIT BLOCK 1 + 2 (emm1428) ----
 try:
@@ -57062,6 +62400,7 @@ try:
        sorted(_fb1441(_br1441, _bm1441, _je1441, {}, {})),
        [(_X1441, 400, 1000, 0, 600), (_M1441, 3000, 3000, 0, 0)])
     _tk_src1441 = _fn_src("_bd_teilkauf_anwenden")
+    _tb1441v = open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
     check("aa1441 Verdrahtung: das Fenster ruft `plan_mit_teilkauf` mit "
           "DERSELBEN Rechenkette (`_bd_plan_kette`, danach wieder die "
           "Tiefe), direkt nach der Tiefe und nur fuer nicht eingefrorene "
@@ -57076,8 +62415,10 @@ try:
           < _fe1040.find("plan = self._bd_teilkauf_anwenden(")
           < _fe1040.find("self._mb_vergleich_nachziehen()",
                          _fe1040.find("plan = self._bd_teilkauf_anwenden("))
-          and 'teil_kauf=(plan or {}).get("teil_kauf"),' in open(
-              "eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read())
+          # datiert 25.12.2026 (emm1653): derselbe Teil-Kauf, dazu was
+          # guenstiger gekauft als nachgebaut wird.
+          and '((plan or {}).get("teil_kauf") or {}).items()}' in _tb1441v
+          and "teil_kauf=_tk, regel=" in _tb1441v)
     # ---- aa1442: DER KAUF-TEIL DARF NIRGENDS VERLOREN GEHEN (emm1442) ----
     # Befund der Durchsicht + Nutzer-Bild 14.12.2026: im Einkaufsfenster
     # standen 11'350 Inferno XL Torpedo OHNE Haken ("this plan builds it")
@@ -57543,7 +62884,11 @@ try:
           and "< self.NAMEN_FRISCH_SEKUNDEN" in _tn1448
           and 'if _n:' in _tn1448
           and 'self.settings["namen_frisch_ts"] = _t1448.time()' in _tn1448
-          and "_posten = [(_t, (_nf1448.get(int(_t)) or _n0), _q0)" in _mw1448
+          # datiert 25.12.2026 (emm1646): eine Stelle `_frische_namen` fuer
+          # "Copy ALL" UND "Copy: <Hub>" (die kopierten den alten Namen).
+          and "_posten = [(_t, (_nf.get(int(_t)) or _n0), _q0)" in _mw1448
+          and "_posten, _dn1448 = _frische_namen(_posten)" in _mw1448
+          and "_posten_h, _dn_h = _frische_namen(_posten_h)" in _mw1448
           and "_nf1448.get(_tid1448)) or nm" in _mw1448
           and "if _dn1448:" in _mw1448
           and "and not comp.get(\"subtree\")):" in _fe1448)
@@ -57764,6 +63109,42 @@ try:
 except Exception as _e1450:                              # pragma: no cover
     _fail.append(f"aa1450 guenstigster Plan: {type(_e1450).__name__}: {_e1450}")
 
+# ---- aa1893: DAS ORDERBUCH FUER DEN ANGEBROCHENEN LETZTEN RUN (emm1893) ----
+# Befund 30.12.2026: `plan_mit_teilkauf` konnte die Stueck eines angebrochenen
+# letzten Runs kaufen statt bauen, das Fenster holte die Buecher dafuer aber
+# nie. 10 Ishtar: 107,6 statt 120,4 Mio Gewinn.
+try:
+    from eve_trader import industry as _I1893
+
+    def _ids1893(runs, made, ueber, kauf, bau, sperre=()):
+        return _I1893.teilkauf_buch_ids(
+            {"build_runs": {7: runs}, "build_made": {7: made},
+             "surplus": {7: ueber}},
+            {7: kauf}.get, {7: bau}.get, sperre)
+
+    eq("aa1893 230 von 300 gebraucht (3 Runs zu 100, Bau 100 je Stueck): "
+       "30 Stueck zu 135 kosten 4'050 statt 10'000 fuer den dritten Run - "
+       "das Buch wird gebraucht",
+       _ids1893(3, 300, 70, 135.0, 100.0), [7])
+    eq("aa1893 Gegenfaelle: 30 zu 400 sind teurer als der Run; genau volle "
+       "Runs; gesperrt; ohne Kaufpreis; ohne Baukosten - kein Buch",
+       [_ids1893(3, 300, 70, 400.0, 100.0), _ids1893(3, 300, 0, 135.0, 100.0),
+        _ids1893(3, 300, 70, 135.0, 100.0, {7}),
+        _ids1893(3, 300, 70, None, 100.0), _ids1893(3, 300, 70, 135.0, None)],
+       [[], [], [], [], []])
+    eq("aa1893 wie seit emm1450: je Stueck guenstiger zu kaufen - das Buch "
+       "wird auch ohne Ueberschuss gebraucht",
+       _ids1893(3, 300, 0, 90.0, 100.0), [7])
+    # DIESELBE GRENZE WIE DER TEIL-KAUF: was er am Flachpreis-Buch wirklich
+    # uebernimmt, danach wird auch gefragt.
+    eq("aa1893 der Teil-Kauf am selben Fall (Flachpreis 135) teilt - und "
+       "genau dafuer wird das Buch geholt",
+       (_restB1450(135.0, False)[2], _ids1893(3, 300, 70, 135.0, 100.0)),
+       ({_X1450: 30.0}, [7]))
+except Exception as _e1893:                              # pragma: no cover
+    _fail.append(f"aa1893 Orderbuch angebrochener Run: "
+                 f"{type(_e1893).__name__}: {_e1893}")
+
 # ---- aa1453: INVENTION AUS EIGENEN T1-KOPIEN (emm1453) ----
 # Discord-Meldung 15.12.2026: nur T1-KOPIEN im Besitz (Retriever 1 Run,
 # Badger 10 Runs), der Plan verlangte "Copying: Job Runs 1 / Runs/Copy 5".
@@ -57938,6 +63319,5213 @@ try:
           and '"auto_wahl", "t1_eigen"):' in _mu1457)
 except Exception as _e1457:                              # pragma: no cover
     _fail.append(f"aa1457 Own T1 BPC: {type(_e1457).__name__}: {_e1457}")
+
+# ---------------------------------------------------------------- (aa1601)
+# FEHLERSUCHE 24.12.2026 ("Ja, alle beheben", emm1586-emm1601): die reinen
+# Rechnungen. Das Fenster dazu steht in b1586-b1600.
+try:
+    from eve_trader import industry as _I1601
+    from eve_trader import market as _M1601
+
+    # (emm1601) CCPs Rig-Filter. `_wirkt` geht den echten Weg: Effektnamen
+    # des Rigs gegen die Domaenen des Items.
+    def _wirkt1601(_eff, _kat, _gruppe, _meta=1):
+        return bool(_I1601.rig_domains(_eff.split(","))
+                    & _I1601.item_domains(_kat, _gruppe, _meta))
+    _ST1601 = "rigStructureManufactureMaterialBonus"
+    _KO1601 = "rigAdvComponentManufactureMaterialBonus"
+    _EQ1601 = "rigEquipmentManufactureMaterialBonus"
+    eq("aa1601 Struktur-Rig wirkt auf Fuel Blocks, Starbase-Teile und "
+       "Sovereignty; Gegenfall: nicht auf R.A.M., Module und Capital-Teile",
+       [_wirkt1601(_ST1601, *_x) for _x in (
+           (4, "Fuel Block"), (23, "Control Tower"), (40, "Sovereignty Hub"),
+           (17, "Structure Components"), (17, "Tool"), (7, "Shield Extender"),
+           (17, "Capital Construction Components"))],
+       [True, True, True, True, False, False, False])
+    eq("aa1601 Komponenten-Rig wirkt auf R.A.M. und Hybrid-Teile; "
+       "Gegenfall: nicht auf Fuel Blocks und Capital-Teile",
+       [_wirkt1601(_KO1601, *_x) for _x in (
+           (17, "Tool"), (17, "Hybrid Tech Components"),
+           (17, "Construction Components"), (4, "Fuel Block"),
+           (17, "Capital Construction Components"))],
+       [True, True, True, False, False])
+    eq("aa1601 Equipment-Rig wirkt auf Implantate, Booster, Deployables und "
+       "Container; Gegenfall: nicht auf Munition, Drohnen und Schiffe",
+       [_wirkt1601(_EQ1601, *_x) for _x in (
+           (20, "Cyberimplant"), (20, "Booster"),
+           (22, "Encounter Surveillance System"), (2, "Freight Container"),
+           (7, "Shield Extender"), (8, "Hybrid Charge"), (18, "Combat Drone"),
+           (6, "Frigate"))],
+       [True, True, True, True, True, False, False, False])
+    # Sonder-Schiffe: die Metagruppe ist nicht 2/14, CCPs GRUPPE steht aber
+    # im Advanced-Filter. (Basic-Small, Advanced-Small, Basic-Medium,
+    # Advanced-Medium, alle Schiffe)
+    _EF1601 = ("rigSmallshipManufactureMaterialBonus",
+               "rigAdvSmshipManufactureMaterialBonus",
+               "rigMediumshipManufactureMaterialBonus",
+               "rigAdvMedShipManufactureMaterialBonus",
+               "rigAllShipManufactureMaterialBonus")
+    eq("aa1601 Schiffe: Fraktions-Assault-Frigate und -Logistics am "
+       "Advanced-Rig, Hauler am Basic-Medium-Rig, Expedition Command Ship an "
+       "beiden, Corvette nur am XL-Rig; Gegenfall Frigate bleibt Basic",
+       [[_wirkt1601(_e, 6, _g, _m) for _e in _EF1601] for _g, _m in (
+           ("Assault Frigate", 4), ("Logistics", 4), ("Hauler", 1),
+           ("Expedition Command Ship", 1), ("Corvette", 1), ("Frigate", 1))],
+       [[False, True, False, False, True], [False, False, False, True, True],
+        [False, False, True, False, True], [False, False, True, True, True],
+        [False, False, False, False, True], [True, False, False, False, True]])
+    # SPIEL-BILD des Nutzers (24.12.2026): Helium Fuel Block, 1 Run, ME 10,
+    # Sotiyo mit XL-Set Structure and Component I (-4.2 %), Rolle -1 %.
+    _bas1601 = {44: 4, 3683: 22, 3689: 4, 9832: 9, 9848: 1, 16272: 170,
+                16273: 350, 16274: 450, 16275: 20}
+    _me1601 = 0.9 * (1 - 0.042) * (1 - 0.01)      # Faktor, nicht Prozent
+    eq("aa1601 die neun Mengen aus seinem Industriefenster "
+       "(4/19/4/8/1/146/299/385/18)",
+       [_I1601.material_menge(_q, 1, _me1601) for _q in _bas1601.values()],
+       [4, 19, 4, 8, 1, 146, 299, 385, 18])
+
+    # (emm1592) Reaktor-Rigs: M-Set wirkt nur auf SEINE Art, L-Set auf alle.
+    _comp1601 = _I1601.rig_domains(["rigReactionCompMatBonus"])
+    _alle1601 = _I1601.rig_domains(["rigReactionCompMatBonus",
+                                    "rigReactionHybMatBonus",
+                                    "rigReactionBioMatBonus"])
+    eq("aa1592 Composite-Reaktor-Rig: Composite, Intermediate, Unrefined ja, "
+       "Hybrid und Biochemical nein; der L-Set-Rig (alle drei Effekte) wirkt "
+       "auf alles",
+       [(bool(_d & _comp1601), bool(_d & _alle1601)) for _d in (
+           _I1601.item_domains(4, _g, 1, True) for _g in (
+               "Composite", "Intermediate Materials", "Unrefined Mineral",
+               "Hybrid Polymers", "Biochemical Material"))],
+       [(True, True), (True, True), (True, True), (False, True),
+        (False, True)])
+
+    # (emm1591) Bau-Scan: Invention mit Kopier-/Invention-Gebuehr, und
+    # weniger als 1 Einheit Material je Run gibt es nicht.
+    class _R1591:
+        product_to_bp = {100: (900, _I1601.MANUFACTURING, 1)}
+        bp_materials = {(900, _I1601.MANUFACTURING): [(300, 1), (301, 10)],
+                        (890, _I1601.MANUFACTURING): [(301, 5)]}
+        reaction_products = set()
+        invention_for_bpc = {900: (890, 10, 0.5, [(500, 2)])}
+    _pr1591 = {300: 1000.0, 301: 10.0, 500: 100.0}
+    _o1591 = {"me": 10, "job_pct": 0, "invention": True,
+              "adjusted_prices": dict(_pr1591)}
+    _pt1591 = {}
+    _ohne1591 = _I1601.build_cost(100, _pr1591.get, _R1591, dict(_o1591), {},
+                                  parts_memo=_pt1591)
+    _mit1591 = _I1601.build_cost(
+        100, _pr1591.get, _R1591,
+        dict(_o1591, sci_index_invention=0.10, sci_index_copying=0.05), {})
+    _fee1591 = _I1601._science_gebuehr(
+        900, 890, 1, _R1591,
+        dict(_o1591, sci_index_invention=0.10, sci_index_copying=0.05),
+        _pr1591)
+    # (Kopie aus Invention: ME 2 -> 10 x 0,98 = 9,8)
+    check(f"aa1591 Bau-Scan: Material 1x1000 (nie 0,98) + 9,8x10 = 1098, "
+          f"Datacores 40 ({_pt1591[100]}); mit Indizes kommt genau die "
+          f"Science-Gebuehr dazu ({_mit1591} - {_ohne1591} = {_fee1591} / 5)",
+          abs(_pt1591[100]["mat_market"] - 1098.0) < 1e-6
+          and abs(_pt1591[100]["inv"] - 40.0) < 1e-6 and _fee1591 > 0
+          and abs((_mit1591 - _ohne1591) - _fee1591 / 0.5 / 10) < 1e-6)
+
+    # (emm1599) die gezahlten Aenderungsgebuehren in Profits
+    _heute1599 = __import__("datetime").date.today().isoformat()
+    _or1599 = [
+        {"order_id": 1, "character_id": 5, "type_id": 10,
+         "issued": _heute1599 + "T10:00:00Z", "wallet_summe": 300.0,
+         "wallet_issued": _heute1599 + "T10:00:00Z"},
+        {"order_id": 2, "character_id": 5, "type_id": 10,
+         "issued": _heute1599 + "T11:00:00Z", "wallet_summe": 300.0,
+         "wallet_issued": _heute1599 + "T09:00:00Z"},
+        {"order_id": 3, "character_id": 6, "type_id": 10,
+         "issued": _heute1599 + "T12:00:00Z", "wallet_summe": 0,
+         "wallet_issued": None},
+        {"order_id": 4, "character_id": 5, "type_id": 11,
+         "issued": _heute1599 + "T12:00:00Z", "wallet_summe": 0,
+         "wallet_issued": None}]
+    _wa1599 = {1: ("changed", 300.0), 2: ("changed", 50.0),
+               3: ("changed", 70.0), 4: ("unchanged", 0.0)}
+    _ae1599 = _M1601.verkauf_aenderungen(_or1599, _wa1599)
+    eq("aa1599 je Order nur Belegtes: dieselbe Buchung einmal (300), eine "
+       "neue kommt dazu (350), nie geaendert faellt weg",
+       [(_a["character_id"], _a["type_id"], _a["isk"]) for _a in _ae1599],
+       [(5, 10, 300.0), (5, 10, 350.0), (6, 10, 70.0)])
+
+    def _ev1599(_char, _tid=10, _tag=_heute1599):
+        return {"date": _tag, "type_id": _tid, "qty": 1, "sell": 1.0,
+                "buy": 1.0, "gross": 0.0, "net": 1000.0, "revenue": 5000.0,
+                "fracht": 0.0, "verkaeufer": _char}
+    eq("aa1599 je Verkaeufer: nur Charakter 5 hat verkauft -> 650, die 70 von "
+       "Charakter 6 zaehlen erst, wenn ER verkauft (Summe der Einzelansichten "
+       "= alle); ein Verkauf ausserhalb des Zeitraums zaehlt nicht",
+       (_M1601.aenderung_je_item(_ae1599, [_ev1599(5)]),
+        _M1601.aenderung_je_item(_ae1599, [_ev1599(5), _ev1599(6)]),
+        _M1601.aenderung_je_item(_ae1599, [_ev1599(5), _ev1599(6)],
+                                 nur_char=6),
+        _M1601.aenderung_je_item(_ae1599, [_ev1599(5, _tag="2020-01-01")],
+                                 30)),
+       ({10: 650.0}, {10: 720.0}, {10: 70.0}, {}))
+    _to1599, _ze1599 = _M1601.realized_summary([_ev1599(5)], 0, {10: 650.0})
+    _t0_1599, _z0_1599 = _M1601.realized_summary([_ev1599(5)], 0)
+    eq("aa1599 Profits: Netto der Zeile und der Summe sinken um genau diese "
+       "650; ohne Angabe wie bisher",
+       (_ze1599[0]["net"], _to1599["net"], _to1599["aenderung"],
+        _z0_1599[0]["net"], _t0_1599["net"]),
+       (350.0, 350.0, 650.0, 1000.0, 1000.0))
+    _tx1599 = [{"transaction_id": 1, "character_id": 5, "type_id": 10,
+                "is_buy": 1, "date": "2026-12-01T10:00:00Z", "quantity": 1,
+                "unit_price": 10.0, "location_id": 1},
+               {"transaction_id": 2, "character_id": 6, "type_id": 10,
+                "is_buy": 0, "date": "2026-12-02T10:00:00Z", "quantity": 1,
+                "unit_price": 20.0, "location_id": 1}]
+    eq("aa1599 `realized_trades` nennt den VERKAEUFER, nicht den Kaeufer",
+       [_e.get("verkaeufer") for _e in _M1601.realized_trades(
+           _tx1599, paar=(5, 6))], [6])
+
+    # (emm1597) ein gescheiterter Volumen-Abruf ist keine Null
+    from eve_trader import esi as _es1597, store as _st1597
+    _alt1597 = (_es1597._session, _st1597.cached_volumes,
+                _st1597.save_volumes, set(_es1597._volumen_null))
+    _rufe1597, _gesp1597 = [], []
+
+    class _Antw1597:
+        def __init__(self, vol):
+            self.vol = vol
+
+        def raise_for_status(self):
+            if self.vol is None:
+                raise RuntimeError("503")
+
+        def json(self):
+            return {"volume": self.vol}
+
+    class _Sess1597:
+        def get(self, url, **_k):
+            _t = int(url.rstrip("/").rsplit("/", 1)[1])
+            _rufe1597.append(_t)
+            return _Antw1597({1: 5.0, 2: None, 3: 0.0, 4: 2.5}[_t])
+    try:
+        _es1597._volumen_null.clear()
+        _es1597._session = _Sess1597()
+        _st1597.cached_volumes = lambda ids: {4: 0.0, 9: 1.0}
+        _st1597.save_volumes = lambda d: _gesp1597.append(dict(d))
+        _v1_1597 = _es1597.resolve_volumes([1, 2, 3, 4, 9])
+        _n1_1597 = sorted(_rufe1597)
+        _st1597.cached_volumes = lambda ids: {1: 5.0, 3: 0.0, 4: 2.5, 9: 1.0}
+        del _rufe1597[:]
+        _es1597.resolve_volumes([1, 2, 3, 4, 9])
+        eq("aa1597 der gescheiterte Abruf (2) fehlt und wird NICHT als 0 "
+           "gespeichert, die alte falsche 0 (4) wird geheilt; beim naechsten "
+           "Mal fragt es nur noch 2 - die echte 0 (3) kein zweites Mal",
+           (_v1_1597, _gesp1597[0], _n1_1597, _rufe1597),
+           ({1: 5.0, 3: 0.0, 4: 2.5, 9: 1.0}, {1: 5.0, 3: 0.0, 4: 2.5},
+            [1, 2, 3, 4], [2]))
+    finally:
+        (_es1597._session, _st1597.cached_volumes,
+         _st1597.save_volumes) = _alt1597[:3]
+        _es1597._volumen_null.clear()
+        _es1597._volumen_null.update(_alt1597[3])
+
+    # (emm1598) Firesales: der Verkauf kostet Gebuehren
+    from eve_trader.scanner import firesale_bewertung as _fb1598
+    _ct1598 = {"price": 100.0, "contract_id": 7, "volume": 0,
+               "date_issued": "", "title": ""}
+    _it1598 = [{"type_id": 587, "quantity": 1, "is_included": True}]
+    _f1598 = [_fb1598(_ct1598, _it1598, {587: 200.0}.get, gebuehr=_g)
+              for _g in (0.0, 0.05)]
+    eq("aa1598 Firesale: Wert 200, Preis 100, 5 % Gebuehr -> Gewinn 90 statt "
+       "100; Wert und Rabatt bleiben Marktwert gegen Preis",
+       [(_x["wert"], round(_x["gewinn"], 6), _x["rabatt_pct"])
+        for _x in _f1598],
+       [(200.0, 100.0, 50.0), (200.0, 90.0, 50.0)])
+except Exception as _e1601:                              # pragma: no cover
+    import traceback as _tb1601
+    _fail.append(f"aa1601 Fehlersuche: {type(_e1601).__name__}: {_e1601} | "
+                 + _tb1601.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (aa1603)
+# "STOCK COUNTS AS ALREADY PAID" GILT AUCH FUER DATACORES, DECRYPTOREN UND
+# ERZ (Nutzer 24.12.2026: "Nur wenn man den hacken setzt dass bestand als
+# schon bezahl werden soll. Wenn die datacores und Decrypotren da schon
+# liegen"). Rezept aus aa110: 4 Versuche x 2 Datacores zu 5'000 = 40'000.
+try:
+    from eve_trader import industry as _I1603a      # `_I` ist hier belegt
+
+    def _p1603(stock, **k):
+        return _I1603a.production_plan(100, 10, _pr110.get, _R110,
+                                  dict(_o110, stock=stock, **k))
+    _an1603 = {_n: _p1603({500: _n}, stock_at_market=False)
+               for _n in (0, 3, 8, 50)}
+    _aus1603 = _p1603({500: 8})
+    eq("aa1603 mit Haken faellt genau der Anteil aus dem Lager heraus: 0 / 3 "
+       "/ 8 / 50 von 8 Datacores -> 40'000 / 25'000 / 0 / 0 Invention",
+       [round(_an1603[_n]["inv_cost"], 6) for _n in (0, 3, 8, 50)],
+       [40000.0, 25000.0, 0.0, 0.0])
+    eq("aa1603 OHNE Haken bleibt alles beim Alten (volle 40'000, kein neues "
+       "Feld im Plan)",
+       (_aus1603["inv_cost"], "inv_bezahlt_items" in _aus1603,
+        _aus1603["total_cost"]), (40000.0, False, _p110["total_cost"]))
+    check("aa1603 Gesamtkosten sinken genau so viel, die Posten je Item "
+          "gehen auf, Mengen und Einkauf bleiben gleich",
+          all(abs(_v["total_cost"] - (_v["mat_cost"] + _v["job_cost"]
+                                      + _v["inv_cost"] + _v["stock_cost"]))
+              < 1e-6
+              and abs(sum(_v["inv_cost_items"].values()) - _v["inv_cost"])
+              < 1e-6
+              and _v["buy"] == _aus1603["buy"]
+              and _v["build_runs"] == _aus1603["build_runs"]
+              for _v in _an1603.values())
+          and _an1603[8]["inv_buy"] == _aus1603["inv_buy"]
+          and _an1603[3]["inv_buy"] == _p110b["inv_buy"])
+    # GEGENFALL ANDERER ART: ein Decryptor (1 je Versuch) neben den Datacores
+    _dc1603 = dict(_o110, inv_manual_attempts={900: 4},
+                   inv_decryptor_map={900: (1.0, 0, 0, 0, 600)})
+    _pd1603 = {**_pr110, 600: 1000.0}
+    _dv1603 = [_I1603a.production_plan(100, 10, _pd1603.get, _R110,
+                                  dict(_dc1603, stock={600: 2}, **_x))
+               for _x in ({}, {"stock_at_market": False})]
+    eq("aa1603 Gegenfall Decryptor: 4 Versuche (40'000 Datacores + 4 x 1'000 "
+       "Decryptor), 2 Decryptoren im Lager -> 44'000 ohne, 42'000 mit Haken",
+       [round(_v["inv_cost"], 6) for _v in _dv1603], [44000.0, 42000.0])
+    # Erz: was die Einkaufsliste nennt, aber schon bezahlt daliegt
+    _kz1603 = _I1603a.kauf_zu_bezahlen
+    _pl1603 = {"buy": {7: 1000, 8: 5}, "buy_cost_items": {7: 10000.0, 8: 50.0},
+               "mat_cost": 10050.0, "total_cost": 10050.0}
+    eq("aa1603 kauf_zu_bezahlen: ohne Haken dieselbe Liste, mit bezahltem Erz "
+       "nur der Rest (auch mit Text-Schluesseln aus der Datei)",
+       (_kz1603(_pl1603) is _pl1603["buy"],
+        _kz1603(dict(_pl1603, buy_bezahlt={"7": 400})),
+        _kz1603(dict(_pl1603, buy_bezahlt={7: 1000})), _kz1603(None)),
+       (True, {7: 600, 8: 5}, {8: 5}, {}))
+    _ob1603 = {7: [(10.0, 500), (20.0, 5000)]}
+    eq("aa1603 Markttiefe: nur was noch gekauft wird, laeuft ins Orderbuch "
+       "(1'000 -> 5'000 mehr, davon 400 bezahlt -> 1'000 mehr)",
+       [round(_I1603a.plan_mit_markttiefe(dict(_pl1603, **_x1603), _ob1603,
+                                     {7: 10.0, 8: 10.0}.get)["tiefe"]["mehr"], 6)
+        for _x1603 in ({}, {"buy_bezahlt": {7: 400}})], [5000.0, 1000.0])
+    # Alle Aufrufer geben den Haken mit (Regel 9)
+    _q1603 = [open(os.path.join(_here222, "eve_trader", "ui", _n),
+                   encoding="utf-8").read()
+              for _n in ("main_window.py", "mw_bauplan_fenster.py")]
+    eq("aa1603 jede Stelle, die das Erz im Bestand mitgibt, gibt auch den "
+       "Haken mit (Oeffnen, Karte, Fenster) - ausser dem Vorlauf der "
+       "Kauf-Hubs, der nur Mengen liest",
+       (sum(_x.count('bestand=opts.get("stock")') for _x in _q1603),
+        sum(_x.count("bezahlt=not opts.get(") for _x in _q1603)), (4, 3))
+except Exception as _e1603:                              # pragma: no cover
+    import traceback as _tb1603
+    _fail.append(f"aa1603 Bestand als bezahlt: {type(_e1603).__name__}: "
+                 f"{_e1603} | " + _tb1603.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (aa1604)
+# "COMPLETELY MISSING": ORIGINAL ODER WIE VIELE KOPIEN (Discord-Wunsch
+# Spaceballs 2, 24.12.2026; Nutzer: "Ja, alle drei").
+try:
+    from eve_trader.ui.mw_helpers import bp_fehlt_text as _bf1604
+
+    def _st1604(*a, **k):
+        _x = _bf1604(*a, **k)
+        return None if _x is None else "".join(
+            _c if _c.isdigit() else " " for _c in _x[0]).split()
+    eq("aa1604 6 Avalanche zu 1 Run je Kopie -> 6 Kopien; 41 Runs zu 40 -> 2; "
+       "40 zu 40 -> 1; T2 nur als Kopie; ohne Grenze oder ohne Runs: kein "
+       "Text (der alte bleibt)",
+       [_st1604(6, 1), _st1604(41, 40), _st1604(40, 40),
+        _st1604(25, 10, nur_kopie=True), _st1604(1, 10, nur_kopie=True),
+        _st1604(6, None), _st1604(0, 10)],
+       [["1", "6"], ["1", "2"], ["1", "1"], ["3"], ["1"], None, None])
+    check("aa1604 der Tooltip nennt Runs, Grenze und Kopien; der Satz vom "
+          "Original fehlt bei T2",
+          all(_z in _bf1604(41, 40)[1] for _z in ("41", "40", "2"))
+          and len(_bf1604(41, 40)[1]) > len(_bf1604(41, 40, True)[1]) + 20)
+except Exception as _e1604:                              # pragma: no cover
+    import traceback as _tb1604
+    _fail.append(f"aa1604 fehlende Blaupause: {type(_e1604).__name__}: "
+                 f"{_e1604} | " + _tb1604.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------- (aa1605 - aa1611)
+# BAUPLAN -> SELL LIST -> PORTFOLIO -> PROFITS (Nutzer 24.12.2026: "auch die
+# verbindung zur verkaufsliste hin ueber Portfolio genau anschauen").
+try:
+    from eve_trader.ui import mw_helpers as _H1605
+    from eve_trader import store as _S1605, config as _C1605, market as _M1605
+    import tempfile as _tf1605
+    _e1605 = [{"type_id": 7, "plan_id": "P", "plan_name": "Plan P", "qty": 50,
+               "cost_unit": 100.0, "frozen": True, "ts": 1.0,
+               "rueckfracht": True},
+              {"type_id": 7, "plan_id": "Q", "plan_name": "Plan Q", "qty": 50,
+               "cost_unit": 200.0, "frozen": True, "ts": 1.0,
+               "rueckfracht": False}]
+    _n1605 = _H1605.bau_kostenbasis_je_item(_e1605)[7]
+    _o1605 = _H1605.bau_kostenbasis_je_item(
+        _e1605, offen={(7, "P"): 10, (7, "Q"): 30})[7]
+    eq("aa1605 zwei Plaene, nur einer traegt die Rueckfracht im Preis: die "
+       "Fracht gilt fuer den Anteil des anderen (Haelfte; von 10 + 30 "
+       "unverkauften drei Viertel)",
+       (_n1605["fracht_anteil"], _o1605["fracht_anteil"],
+        _H1605.bau_kostenbasis_je_item(_e1605[:1])[7]["fracht_anteil"]),
+       (0.5, 0.75, 0.0))
+    eq("aa1610 gewichtet nach UNVERKAUFTEN Stueck: 10 zu 100 und 30 zu 200 "
+       "-> 175; die Plan-Mengen bleiben (daran erkennt das Order update eine "
+       "Order); ohne die Angabe zaehlt die Plan-Menge -> 150; mehr offen als "
+       "geplant zaehlt hoechstens die Plan-Menge",
+       (_o1605["cost_unit"], _o1605["qty"], [_t[0] for _t in _o1605["teile"]],
+        _n1605["cost_unit"], _H1605.bau_kostenbasis_je_item(
+            _e1605, offen={(7, "P"): 500, (7, "Q"): 50})[7]["cost_unit"]),
+       (175.0, 100, [50, 50], 150.0, 150.0))
+    eq("aa1610 Order ueber alle Plaene zusammen: derselbe Schnitt wie im "
+       "Portfolio (175); passt sie zu ZWEI gleich grossen Plaenen, weiss "
+       "niemand, welcher es ist: auch der Schnitt (28.12.2026, emm1804 - "
+       "vorher still der erste)",
+       [_H1605.bau_kosten_fuer_order(_o1605, 0.0, _q)[0] for _q in (100, 50)],
+       [175.0, 175.0])
+    # (aa1804) ein erledigter Plan zaehlt ab dem ersten Endprodukt-Job
+    _e1804 = {"plan_id": "P", "type_id": 7, "ts": 900.0, "start_ts": 100.0,
+              "auto": True}
+    eq("aa1804 erledigter Plan (eingefroren 100, Done 900): Endprodukt-Jobs "
+       "bei 500 und 700 -> ab 500; Job VOR dem Einfrieren, einer anderen "
+       "Stufe, eines anderen Plans oder nach dem Done -> bleibt 900; ein "
+       "Sell-list-Klick bleibt; die Eingabe bleibt unveraendert",
+       ([_H1605.bau_ab_erstem_ende([_e], {
+           _i: {"plan_id": _p, "type_id": _t, "ts": _s}
+           for _i, (_p, _t, _s) in enumerate(_z)})[0]["ts"]
+         for _e, _z in (
+             (_e1804, (("P", 7, 700.0), ("P", 7, 500.0))),
+             (_e1804, (("P", 7, 50.0),)), (_e1804, (("P", 8, 500.0),)),
+             (_e1804, (("X", 7, 500.0),)), (_e1804, (("P", 7, 950.0),)),
+             (dict(_e1804, auto=False), (("P", 7, 500.0),)))],
+        _e1804["ts"]),
+       ([500.0, 900.0, 900.0, 900.0, 900.0, 900.0], 900.0))
+    eq("aa1608 Fracht einer Order: Plan mit Rueckfracht im Preis 0, ohne 1, "
+       "beide zusammen der Anteil, gekauft (kein Plan) 1",
+       [_H1605.bau_fracht_anteil(_o1605, _p) for _p in (
+           ["Plan P"], ["Plan Q"], ["Plan P", "Plan Q"], None)],
+       [0.0, 1.0, 0.75, 1.0])
+    # (aa1609) ein Klick zaehlt erst ab dem ersten Endprodukt-Job
+    _k1609 = [{"plan_id": "P", "type_id": 7, "ts": 100.0}]
+    _j1609 = lambda *_z: {_i: {"plan_id": _p, "type_id": _t, "ts": _s}
+                          for _i, (_p, _t, _s) in enumerate(_z)}
+    eq("aa1609 Klick zaehlt erst, wenn ein Endprodukt laeuft: kein Job "
+       "bekannt -> bleibt (100); nur eine Zwischenstufe laeuft -> zaehlt "
+       "nicht; Endprodukt seit 500 -> ab 500; Endprodukt schon seit 50 -> "
+       "bleibt 100; Jobs eines ANDEREN Plans aendern nichts",
+       [[_e["ts"] for _e in _H1605.bau_klicks_ab_erstem_ende(_k1609, _z)]
+        for _z in (None, _j1609(("P", 99, 300.0)),
+                   _j1609(("P", 99, 300.0), ("P", 7, 700.0), ("P", 7, 500.0)),
+                   _j1609(("P", 7, 50.0)), _j1609(("X", 7, 900.0)))],
+       [[100.0], [], [500.0], [100.0], [100.0]])
+    _dir1605, _alt1605 = _tf1605.mkdtemp(prefix="aa1605_"), _C1605.db_path
+    try:
+        _C1605.db_path = lambda: os.path.join(_dir1605, "t.db")
+        _S1605.init_db()
+
+        def _klick1609(_plan, _ts, _fest, _runde, **_kw):
+            _S1605.bau_kostenbasis_setzen(
+                _plan, "Plan", [(7, "W", 10, 100.0, 0.0)], ts=_ts,
+                eingefroren=_fest, runde=_runde, **_kw)
+            return [(_r["ts"], _r["rueckfracht"])
+                    for _r in _S1605.bau_kostenbasis_alle()
+                    if _r["plan_id"] == _plan][0]
+        eq("aa1609 Speicher: Klick als Entwurf (1000), eingefroren um 5000, "
+           "noch einmal geklickt -> zaehlt ab 5000 statt 1000; GEGENFALL: war "
+           "schon der erste Klick eingefroren, bleibt der erste Zeitpunkt",
+           [_klick1609("E", 1000.0, False, 0.0)[0],
+            _klick1609("E", 9000.0, True, 5000.0)[0],
+            _klick1609("F", 1000.0, True, 900.0)[0],
+            _klick1609("F", 9000.0, True, 5000.0)[0]],
+           [1000.0, 5000.0, 1000.0, 1000.0])
+        eq("aa1605 Speicher: der Klick merkt sich, ob die Rueckfracht im "
+           "Baupreis steckt (ja / nein / unbekannt)",
+           [_klick1609("G", 1.0, True, 1.0, rueckfracht=_x)[1]
+            for _x in (True, False, None)], [True, False, None])
+    finally:
+        _C1605.db_path = _alt1605
+    # (aa1611) "All characters": Einkauf zuerst, der Rest ist gebaut
+    _mix1611 = {}
+    _h1611 = _M1605.mit_fremdem_einkauf(
+        {7: {"quantity": 10, "avg_buy": 20.0, "oldest": "", "lot_qty": 2},
+         8: {"quantity": 10, "avg_buy": 20.0, "oldest": "", "lot_qty": 10}},
+        None, mix=_mix1611, gesamt={7: 10, 8: 10}, fremd={},
+        bau={7: {"cost_unit": 50.0}, 8: {"cost_unit": 50.0}})
+    eq("aa1611 2 von 10 gekauft zu 20, Baukosten 50 -> 44 und '2 gekauft, 8 "
+       "gebaut'; alle 10 gekauft -> 20, keine Mischung",
+       ([_h1611[_t]["avg_buy"] for _t in (7, 8)], _mix1611),
+       ([44.0, 20.0], {7: (2, 8)}))
+except Exception as _x1605:                              # pragma: no cover
+    import traceback as _tb1605
+    _fail.append(f"aa1605 Bauplan bis Profits: {type(_x1605).__name__}: "
+                 f"{_x1605} | " + _tb1605.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------- (aa1612 - aa1615)
+# VIER RECHENFEHLER IM BAUPLAN (24.12.2026, Nutzer: "Ja, beheben").
+try:
+    from eve_trader import industry as _I1612
+    _is1612 = _I1612.inv_sicherheit_aus
+    eq("aa1612 Sicherheit gespeicherter Plaene: Wert des Plans, ohne Feld "
+       "75 %, mehrere -> der hoechste, Unsinn und Grenzen abgefangen",
+       (_is1612({"inv_sicherheit": 0.6}), _is1612({}), _is1612(None), _is1612(),
+        _is1612({"inv_sicherheit": 0.6}, {"inv_sicherheit": 0.9}),
+        _is1612({"inv_sicherheit": 0.6}, {}),
+        _is1612({"inv_sicherheit": "x"}), _is1612({"inv_sicherheit": 7})),
+       (0.6, 0.75, 0.75, 0.75, 0.9, 0.75, 0.75, 0.99))
+    _q1612 = open(os.path.join(_here222, "eve_trader", "ui", "main_window.py"),
+                  encoding="utf-8").read()
+    check("aa1612 die Plan-Karte rechnet mit der Sicherheit des Plans",
+          '"inv_confidence": industry.inv_sicherheit_aus(p)' in _q1612)
+    _kf1615 = _I1612.kauf_zu_fahren
+    _p1615 = {"buy": {7: 1000, 8: 5}}
+    eq("aa1615 kauf_zu_fahren: ohne Merker dieselbe Liste; Erz im Hangar "
+       "faellt heraus (mit und ohne Haken, auch mit Text-Schluesseln), sein "
+       "Wert bleibt ohne Haken stehen",
+       (_kf1615(_p1615) is _p1615["buy"], _kf1615(None),
+        _kf1615(dict(_p1615, buy_liegt_da={"7": 400})),
+        _kf1615(dict(_p1615, buy_bezahlt={7: 1000})),
+        _I1612.kauf_zu_bezahlen(dict(_p1615, buy_liegt_da={7: 400}))),
+       (True, {}, {7: 600, 8: 5}, {8: 5}, {7: 1000, 8: 5}))
+    # jede Stelle, die m3 der Einkaufsliste rechnet, nimmt diese Liste
+    _v1615 = []
+    for _n1615 in ("mw_bauplan_fenster.py", "mw_multi_bauplan.py"):
+        _s1615 = open(os.path.join(_here222, "eve_trader", "ui", _n1615),
+                      encoding="utf-8").read()
+        # datiert 25.12.2026 (emm1651): im Bauplan-Fenster gibt es eine zweite
+        # Frachtrechnung NUR fuer "still to buy" (eingefrorener Plan). Sie muss
+        # aus der Einkaufsliste kommen; die uebrigen weiter `kauf_zu_fahren`.
+        _r1651 = _s1615.find("    def _transport_rest1651(")
+        if _r1651 >= 0:
+            _e1651 = _s1615.find("\n    def ", _r1651 + 10)
+            _f1651 = _s1615[_r1651:_e1651]
+            check("aa1651 'still to buy' rechnet aus der Einkaufsliste des "
+                  "Plans, genau einmal",
+                  _f1651.count("industry.transport_estimate(") == 1
+                  and "self._einkauf_jetzt(immer_rest=True)" in _f1651)
+            _s1615 = _s1615[:_r1651] + _s1615[_e1651:]
+        _i1615 = _s1615.find("industry.transport_estimate(")
+        _v1615.append((_s1615.count("industry.transport_estimate("),
+                       "kauf_zu_fahren(plan)" in _s1615[_i1615 - 1500:_i1615]))
+    eq("aa1615 Frachtzeile und 'Fill up freighter' rechnen mit dem, was noch "
+       "gefahren wird", _v1615, [(1, True), (1, True)])
+except Exception as _x1612:                              # pragma: no cover
+    import traceback as _tb1612
+    _fail.append(f"aa1612 Bauplan-Rechenfehler: {type(_x1612).__name__}: "
+                 f"{_x1612} | " + _tb1612.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------- (aa1616 - aa1635)
+# FEHLERSUCHE 24.12.2026 ABENDS, TEILE E BIS G (Nutzer: "Ja, beheben").
+try:
+    import datetime as _dt1616
+    import sqlite3 as _sq1616
+    import tempfile as _tf1616
+    from eve_trader import (config as _cf1616, industry as _I1616,
+                            market as _M1616, scanner as _S1616)
+    from eve_trader.ui import mw_helpers as _H1616
+    _HM1616 = _H1616.MainWindowHelpers
+
+    def _q1616(*teile):
+        return open(os.path.join(_here222, "eve_trader", *teile),
+                    encoding="utf-8").read()
+    _mw1616 = _q1616("ui", "main_window.py")
+    _bf1616 = _q1616("ui", "mw_bauplan_fenster.py")
+    _op1616 = _q1616("ui", "mw_optimizer.py")
+
+    # --- emm1618: Kopien, die zum Erfinden gebraucht werden
+    _p2b1618 = {11: (1, 1, 1), 12: (2, 1, 1), 13: (3, 1, 1)}
+    eq("aa1618 T1-Bauteile, aus denen erfunden wird: nur mit eigener Kopie",
+       (_H1616.je_job_t1({11: 200, 12: 10}, _p2b1618, {9: (1, 5), 8: (3, 5)}),
+        _H1616.je_job_t1({}, _p2b1618, {9: (1, 5)}),
+        _H1616.je_job_t1({11: 5}, _p2b1618, None)), ([11], [], []))
+    _re1618 = {"jobs": {1: 8}, "runs_cap": {11: 200, 12: 50},
+               "auch_slots": [11]}
+    eq("aa1618 Mengenregel: 200 Runs auf 8 Slots -> 8 Jobs statt 1; ohne "
+       "Erfindung bleibt der Deckel (4 Jobs); mehr Kopien als Slots bleiben",
+       (_I1616.je_job_jobs(_re1618, 11, 1, 200),
+        _I1616.je_job_jobs(_re1618, 12, 1, 200),
+        _I1616.je_job_jobs(_re1618, 11, 1, 4000)), (8, 4, 20))
+
+    # --- emm1619: Verteilung und 30-Tage-Grenze
+    _ch1619 = [{"id": _c, "name": f"C{_c}", "mfg_slots": 10, "can_mfg": True}
+               for _c in (1, 2)]
+    _r1619 = _I1616.schedule_build(
+        [{"tid": 5, "name": "Lang", "runs": 100, "activity": 1,
+          "base_time": 86400.0}], [dict(_ch1619[0], mfg_slots=1)], mfg_bp=1)
+    check(f"aa1619 kein Job laenger als 30 Tage, kein Run verloren "
+          f"({[(a['jobs'], a['runs']) for a in _r1619['assignments']]})",
+          sum(a["runs"] for a in _r1619["assignments"]) == 100
+          and sum(a["jobs"] for a in _r1619["assignments"]) >= 4)
+    _r1619b = _I1616.schedule_build(
+        [{"tid": 100 + _k, "name": f"S{_k}", "runs": (400 if _k < 4 else 4),
+          "activity": 1, "base_time": 3600.0} for _k in range(24)], _ch1619,
+        mfg_bp=40)
+    check(f"aa1619 mehr Sorten (24) als Slots (20): die grossen Sorten werden "
+          f"trotzdem geteilt ({_r1619b['total_seconds'] / 3600:.0f} h, die "
+          "groesste Sorte allein braucht 400 h)",
+          _r1619b["total_seconds"] / 3600 < 200
+          and sum(a["runs"] for a in _r1619b["assignments"]) == 1680)
+
+    # --- emm1620: Kopien neben einem Original
+    _o1620 = {"type_id": 1, "is_bpo": True, "quantity": 1, "runs": -1}
+    _k1620 = lambda n, r: [{"type_id": 1, "quantity": 1, "runs": r}] * n
+    _t1620 = lambda e, r: len(_HM1616.bp_kopien_tragen(e, r))
+    eq("aa1620 neben einem Original zaehlt nur, was seinen Teil schafft: "
+       "3 leere Kopien nicht, 14 volle alle, 3 a 10 bei 40 Runs alle; ohne "
+       "Original oder ohne Runs unveraendert",
+       (_t1620([_o1620] + _k1620(3, 1), 40),
+        _t1620([_o1620] + _k1620(14, 40), 480),
+        _t1620([_o1620] + _k1620(3, 10), 40),
+        _t1620(_k1620(3, 1), 40), _t1620([_o1620] + _k1620(3, 1), 0)),
+       (1, 15, 4, 3, 4))
+    eq("aa1620 ... gemischt: die grosse Kopie zaehlt, die kleinen nicht",
+       [b["runs"] for b in _HM1616.bp_kopien_tragen(
+           [_o1620] + _k1620(2, 1) + _k1620(1, 30), 40)], [-1, 30])
+
+    # --- emm1621: Lagerwert und Fracht im Optimiser
+    _nk1621 = _I1616.optimiser_nebenkosten
+    _pl1621 = {"buy": {7: 100, 8: 10}, "stock_cost": 500.0}
+    _a1621 = _nk1621(_pl1621, {7: 2.0, 8: 1.0}, satz=10.0, fahrt=300.0,
+                     zusatz=7.0)
+    eq("aa1621 Nebenkosten: 210 m3 x 10 + eine Fahrt 300 + Lager 500 + "
+       "Zusatz 7", (_a1621["volumen"], _a1621["fracht"], _a1621["summe"]),
+       (210.0, 2400.0, 2907.0))
+    eq("aa1621 Gegenfaelle: nichts zu fahren -> keine Fahrt; Mindestpauschale "
+       "der Fuhre; Einkaufspuffer zaehlt mit",
+       (_nk1621({"buy": {}}, {}, satz=10.0, fahrt=300.0)["summe"],
+        _nk1621({"buy": {7: 1}}, {7: 2.0}, satz=10.0, cap=1000.0,
+                min_vol=100.0, pauschale=900.0)["fracht"]
+        == 20.0 + _I1616.fracht_fuhren(2.0, 10.0, 1000.0, 100.0,
+                                       900.0)["zuschlag"],
+        _nk1621({"buy": {7: 10}}, {7: 1.0}, satz=1.0,
+                menge_fn=lambda q: q * 2)["volumen"]), (0.0, True, 20.0))
+    check("aa1621 der Optimiser rechnet JEDE Menge damit, auch die Vorschau",
+          'c["total_cost"] += _nk1621["summe"]' in _op1616
+          and "_nk1621 = neben1621(p, q)" in _op1616)
+    # --- emm1622: Knopf "Optimal quantity"
+    _i1622 = _op1616.index("def _refine_all_optimal_qty")
+    _s1622 = _op1616[_i1622:_op1616.find("\n    def ", _i1622 + 10)]
+    check("aa1622 'Optimal quantity': Preis des Verkaufs-Hubs, ISK/h neu, "
+          "Gewinn/Tag hoechstens, was die eigene Bauzeit hergibt",
+          'sell = float(d.get("sell_min") or pm.get(tid, 0) or 0)' in _s1622
+          and "snap_ts, sell)" in _s1622
+          and "min(24.0 / _bh1622, _dv1622)" in _s1622
+          and 'nd["isk_per_hour"] = cached["profit_unit"] / _bh1622' in _s1622)
+
+    # --- emm1623: TE je Blaupause
+    eq("aa1623 TE je Blaupause: die schlechteste Kopie zaehlt, die Struktur "
+       "kommt dazu, Reaktionen und Unbekanntes bleiben draussen",
+       _H1616.te_je_blaupause(
+           [{"type_id": 1, "time_efficiency": 20},
+            {"type_id": 1, "time_efficiency": 10},
+            {"type_id": 2, "time_efficiency": 20}, {"type_id": 3}],
+           {11: (1, 1, 1), 12: (2, 11, 1), 13: (3, 1, 1)}, 0.5), {11: 0.45})
+    check("aa1623 My Blueprints fragt nicht mehr die TE des zuletzt offenen "
+          "Bauplans", '"te_factor": self._bau_role_time_factor_mfg(),' in _mw1616
+          and "_tjb1623(" in _mw1616)
+    check("aa1624 der Bau-Scan sagt, was seine schnelle Rechnung nicht kennt",
+          "Quick estimate: T1 with ME 10" in _mw1616
+          and "Base time: without blueprint TE" in _mw1616)
+
+    # --- emm1625: Kalendertage im Swing Trade
+    _heu1625 = _dt1616.datetime.now(_dt1616.timezone.utc).date()
+
+    def _h1625(paare):
+        return [{"date": (_heu1625 - _dt1616.timedelta(days=t)).isoformat(),
+                 "average": p, "lowest": p, "highest": p, "volume": 1,
+                 "order_count": 1} for t, p in paare]
+    # vor 200-300 Tagen teuer, seit 80 Tagen nur zehnmal gehandelt, billig
+    _dn1625 = _h1625([(t, 200.0) for t in range(300, 200, -1)]
+                     + [(t, 100.0) for t in range(80, 0, -8)])
+    _tg1625 = _h1625([(t, 200.0) for t in range(300, 90, -1)]
+                     + [(t, 100.0) for t in range(90, 0, -1)])
+    eq("aa1625 Normalpreis ueber 90 KALENDERTAGE: das duenne Item 100 statt "
+       "200, das taeglich gehandelte wie bisher 100",
+       (_S1616.trend_stats(_dn1625, 90)["normal"],
+        _S1616.trend_stats(_tg1625, 90)["normal"]), (100.0, 100.0))
+    eq("aa1625 zu wenig Handel im Fenster -> kein Normalpreis statt eines alten",
+       _S1616.trend_stats(_h1625([(t, 200.0) for t in range(300, 200, -1)]
+                                 + [(5, 100.0)]), 90)["normal"], 0.0)
+    eq("aa1625 Jahrestief: nur die letzten 365 Kalendertage",
+       _S1616.year_low(_h1625([(500, 1.0)] + [(t, 50.0) for t in
+                                              range(300, 0, -20)])), 50.0)
+    eq("aa1625 Basislinie: 36 Handelstage ueber 180 Tage genuegen, 40 in den "
+       "letzten 40 Tagen nicht",
+       (_S1616.long_baseline(_h1625([(t, 70.0) for t in range(180, 0, -5)])),
+        _S1616.long_baseline(_h1625([(t, 70.0) for t in range(40, 0, -1)]))),
+       (70.0, 0.0))
+    check("aa1625 'seit Monaten am Boden' zaehlt Kalendertage (20 Handelstage "
+          "in 190 Tagen = ueber 6 Monate)",
+          _S1616.months_at_bottom(
+              _h1625([(t, 50.0) for t in range(191, 0, -10)]), 50.0) > 6.0)
+    eq("aa1625 Erholungsdauer in Kalendertagen",
+       _S1616.recovery_days_estimate(
+           _h1625([(100, 100.0), (90, 50.0), (60, 100.0), (1, 60.0)]),
+           100.0, 60.0), 30.0)
+    _ab1625 = _I1616.market_absorption(_h1625([(20, 9), (10, 9)]))
+    eq("aa1625 Absatz: 2 Handelstage in 30 Tagen a 1 Stueck -> 0,07 am Tag, "
+       "nicht 1", round(_ab1625["avg_daily"], 3), 0.067)
+    # Historien ohne Datum rechnen wie immer
+    eq("aa1625 ohne Datum: das alte Fenster nach Eintraegen",
+       _S1616.trend_stats([{"average": 5.0}] * 10 + [{"average": 9.0}] * 10,
+                          10)["normal"], 9.0)
+
+    # --- emm1627: gepacktes Volumen
+    _tmp1627 = _tf1616.mkdtemp()
+    _db1627 = os.path.join(_tmp1627, "industry.db")
+    _c1627 = _sq1616.connect(_db1627)
+    _c1627.execute("CREATE TABLE item_cat (type_id INTEGER, category_id "
+                   "INTEGER, volume REAL, packaged_volume REAL)")
+    _c1627.executemany("INSERT INTO item_cat VALUES (?,?,?,?)", [
+        (1, 6, 20000.0, None), (2, 7, 4000.0, None), (3, 7, 25.0, None),
+        (4, 2, 325.0, None), (5, 23, 4000.0, None), (6, 7, 4000.0, 1000.0)])
+    _c1627.commit(); _c1627.close()
+    from eve_trader import store as _st1627
+    _alt1627 = (_I1616._db_path, _I1616._sde_merk, _st1627.cached_volumes)
+    try:
+        _I1616._db_path = lambda: _db1627
+        _I1616._sde_merk = lambda n, laden: laden()
+        _st1627.cached_volumes = lambda ids: {
+            t: v for t, v in {1: 2500.0, 2: 1000.0, 3: 99.0}.items() if t in ids}
+        _alle1627 = [1, 2, 3, 4, 5, 6]
+        eq("aa1627 aufgebaute Groesse: Schiffe, Capital-Module und Container - "
+           "kleine Module und Starbase-Teile nicht",
+           _I1616.ships_with_unpackaged_volume(_alle1627), {1, 2, 4})
+        eq("aa1627 dort gilt das gepackte ESI-Volumen, sonst die SDE",
+           _I1616.item_volume_map(_alle1627),
+           {1: 2500.0, 2: 1000.0, 3: 25.0, 4: 325.0, 5: 4000.0, 6: 1000.0})
+    finally:
+        (_I1616._db_path, _I1616._sde_merk, _st1627.cached_volumes) = _alt1627
+    check("aa1627 Container bekommen weiter nie Fracht",
+          "ships_with_unpackaged_volume(ids) - _cont1627" in _mw1616)
+
+    # --- emm1628: gekauft vom anderen Charakter ist nicht gebaut
+    check("aa1628 die Kauf-Lose der anderen Charaktere zaehlen vor den "
+          "gebauten, wenn sie den Rest decken",
+          "if _zus1628 >= int(mengen.get(_t) or 0):" in _mw1616
+          and "_lose1540[_t] = _zus1628" in _mw1616)
+
+    # --- emm1630: "Min profit" samt Gebuehr dieser Aenderung
+    _ov1630 = _H1616.order_preis_vorschlag
+    _pr1630 = _ov1630(100.0, 0.04, 0.03, 0.0, 5.0,
+                      relist=(90.0, 10000, 3.0, 0))[0]
+    _fe1630 = _cf1616.relist_gebuehr(90.0 * 10000, _pr1630 * 10000, 3.0, 0) / 1e4
+    check(f"aa1630 Min profit: nach der Aenderung bleiben wirklich 5 % "
+          f"({_pr1630})",
+          (_pr1630 * 0.93 - 100.0 - _fe1630) / (100.0 + _fe1630) >= 0.05 - 1e-9
+          and _pr1630 > _HM1616.min_gewinn_preis(100.0, 0.07, 5.0))
+    check("aa1630 ... und das Order update nimmt diesen Weg",
+          "_minp926 = _opv1630(" in _mw1616
+          and "self._adv_broker_level(char_id))" in _mw1616)
+
+    # --- emm1631: Kaeufe derselben Sekunde
+    _tx1631 = [{"transaction_id": n, "character_id": 1, "type_id": 7,
+                "is_buy": b, "quantity": 1, "unit_price": p, "date": d,
+                "location_id": 5}
+               for n, b, p, d in ((3, 1, 30.0, "2026-12-01T10:00:00Z"),
+                                  (2, 1, 20.0, "2026-12-01T10:00:00Z"),
+                                  (1, 1, 10.0, "2026-12-01T10:00:00Z"),
+                                  (4, 0, 50.0, "2026-12-02T10:00:00Z"))]
+    eq("aa1631 Kaeufe derselben Sekunde: das ZUERST gekaufte Los geht zuerst "
+       "(10, nicht 30) - in jeder Reihenfolge der Datenbank",
+       ([e["buy"] for e in _M1616.realized_trades(_tx1631)],
+        [e["buy"] for e in _M1616.realized_trades(_tx1631[::-1])]),
+       ([10.0], [10.0]))
+    check("aa1631 alle drei FIFO-Rechnungen nehmen dieselbe Reihenfolge",
+          # datiert 29.12.2026 (emm1830): zwei davon sortieren in Teilen
+          (_q1616("market.py").count(
+              "ordered = sorted(transactions, key=_tx_folge)"),
+           _q1616("market.py").count(
+               "ordered = yield from _nach_folge_teile(transactions)"))
+          == (1, 2))
+
+    check("aa1616 die ME/TE-Vorbelegung eines neuen T1-Plans rechnet auch",
+          _bf1616.count("self._ende_me_in_opts(type_id)") >= 4
+          and "for _sp1616, _w1616 in ((me_spin, _e_me), (te_spin, _e_te)):"
+          in _bf1616)
+    check("aa1634 kein zweiter, falscher Gewinn im Gebuehren-Tooltip",
+          not any("Exact net profit" in _z for _z in _mw1616.splitlines()
+                  if not _z.lstrip().startswith("#")))
+except Exception as _x1616:                              # pragma: no cover
+    import traceback as _tb1616
+    _fail.append(f"aa1616 Fehlersuche E bis G: {type(_x1616).__name__}: "
+                 f"{_x1616} | " + _tb1616.format_exc().splitlines()[-3].strip())
+
+# (aa1636) ORDER UPDATE: EIGENE ORDERS SIND KEINE KONKURRENZ (24.12.2026,
+# "also ja"). A steht auf 100, B (eigen) auf 98, der billigste Fremde auf 99.
+try:
+    from eve_trader.ui.mw_helpers import preise_ohne_andere_eigene as _poe1636
+    _b1636 = {"sell": [(98.0, 5), (99.0, 5), (100.0, 5)],
+              "buy": [(50.0, 1), (50.0, 2), (49.0, 3)],
+              "ids": {1: 100.0, 2: 98.0, 3: 99.0, 7: 50.0, 8: 50.0, 9: 49.0}}
+    eq("aa1636 A sieht den Fremden (99), nicht die eigene Order B (98); fuer "
+       "B selbst bleibt B drin",
+       (_poe1636(_b1636, "sell", {1, 2}, 1), _poe1636(_b1636, "sell", {1, 2}, 2)),
+       (([99.0, 100.0], [98.0]), ([98.0, 99.0], [100.0])))
+    eq("aa1636 ein Fremder mit demselben Preis bleibt Konkurrenz: von zwei "
+       "Orders zu 50 faellt genau eine weg",
+       _poe1636(_b1636, "buy", {7, 9}, 9), ([50.0, 49.0], [50.0]))
+    eq("aa1636 ohne Buch, ohne ids und bei Orders, die nicht im Buch stehen, "
+       "geht nichts verloren",
+       (_poe1636(None, "sell", {1}, 2), _poe1636({"sell": [(5.0, 1)]}, "sell",
+        {1}, 2), _poe1636(_b1636, "sell", {777}, 1)[0]),
+       (([], []), ([5.0], []), [98.0, 99.0, 100.0]))
+except Exception as _e1636:                              # pragma: no cover
+    _fail.append(f"aa1636: {type(_e1636).__name__}: {_e1636}")
+
+# (aa1637) WELCHE JOBS DARF DIE COPYING-/INVENTION-ZEILE ZAEHLEN (24.12.2026,
+# "Baupl\u00e4ne die nichts machen zeigen Bauschleifen anderer Pl\u00e4ne an").
+try:
+    class _W1637(MW):
+        def __init__(self, pid, frozen=None):
+            self.settings = {"bau_saved_plans": [
+                {"id": 1, "frozen": {"ts": 5.0}}, {"id": 2}]}
+            self._bd_open_plan_id = pid
+            self._bd_frozen = frozen
+            self._bd_active_jobs_alle = {700: [{"job_id": 71}]}
+    _j1637 = {700: [{"job_id": 71}]}
+    eq("aa1637 ungespeichert: alle; eingefroren: alle (der Zeitstempel "
+       "filtert); gespeichert und nicht eingefroren: keine; unbekannte "
+       "Plan-Id: alle",
+       tuple(_W1637(_p, _f)._science_jobs_dieses_plans() for _p, _f in
+             ((None, None), (1, None), (1, {"ts": 5.0}), (2, None), (9, None))),
+       (_j1637, _j1637, _j1637, {}, _j1637))
+    _q1637 = _fn_src("_science_block")
+    check("aa1637 der Science-Block liest die Jobs nur ueber diese Stelle",
+          "aktiv = self._science_jobs_dieses_plans()" in _q1637)
+    _f1638 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
+    _i1638 = _f1638.find('self._bd_active_jobs_alle = result.get("active")')
+    check("aa1638 die Jobs stehen, bevor der Bestand gerechnet wird",
+          0 < _i1638 < _f1638.find("agg, _src = self._recompute_bd_stock()"))
+except Exception as _e1637:                              # pragma: no cover
+    _fail.append(f"aa1637: {type(_e1637).__name__}: {_e1637}")
+
+# (aa1639/1640/1641) ZWEI PLAENE GLEICHZEITIG (25.12.2026, Nutzer: "sieh genau
+# hin was passiert wenn ich 2 verschiedene Bauplaene pararell laufen lasse").
+from eve_trader.ui import mw_helpers as _H1639
+from eve_trader import store as _st1639
+_MH1639 = _H1639.MainWindowHelpers
+_alt1639 = {_k: getattr(_st1639, _k) for _k in (
+    "job_zuordnung_fuer_plan", "job_zuordnung_alle", "job_zuordnung_setzen",
+    "run_klicks_fuer_plan", "run_klicks_andere")}
+_altb1639 = _MH1639.__dict__["bestand_gesehen_bis"]
+try:
+    import datetime as _dt1639
+    import time as _tm1639
+
+    def _iso1639(_ts):
+        return _dt1639.datetime.fromtimestamp(
+            _ts, _dt1639.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _jetzt1639 = int(_tm1639.time())
+    _frost1639 = float(_jetzt1639 - 7200)
+    _st1639.job_zuordnung_fuer_plan = lambda pid: {}
+    _st1639.job_zuordnung_alle = lambda: {}
+
+    def _plan1639(_id, _snap, **kw):
+        return dict({"id": _id, "label": _id, "reserve": True,
+                     "reserve_map": {}, "frozen": {
+                         "ts": _frost1639, "stock_seen_ts": _frost1639,
+                         "plan_snapshot": _snap}}, **kw)
+
+    def _paar1639(**kwb):
+        # Plan A baut 50 Stueck von Item 10 selbst, Plan B KAUFT 30 davon.
+        return [_plan1639("A", {"build_runs": {"10": 5},
+                                "build_made": {"10": 50},
+                                "build_mats": {"10": [[1, 5]]},
+                                "buy": {"1": 5}}),
+                _plan1639("B", {"build_runs": {"20": 1},
+                                "build_made": {"20": 1},
+                                "build_mats": {"20": [[10, 30]]},
+                                "buy": {"10": 30}}, **kwb)]
+
+    class _W1639(MW):
+        def __init__(self, plaene, offen, hangar, jobs=(), voll=True):
+            self.settings = {"bau_saved_plans": plaene}
+            self._bd_open_plan_id = offen
+            self._bd_frozen = {"ts": _frost1639}
+            self._bd_active_jobs_alle = {}
+            self._bd_delivered_jobs = list(jobs)
+            self._bd_jobs_voll = voll
+            self._bd_pipeline_live = {}
+            self._bd_recipes = None
+            self._bd_esi_stock_ts = None
+            self._fehler = []
+            self._bd_opts = {"stock": {10: hangar}}
+            self._reservierungen_anwenden(self._bd_opts["stock"])
+
+        def _log_exception(self, *a, **k):
+            self._fehler.append(a)
+
+    def _sicht1639(hangar, jobs=(), voll=True, **kwb):
+        """(was B sieht, womit A seine Bau-Runs deckt)"""
+        _b = _W1639(_paar1639(**kwb), "B", hangar, jobs, voll)
+        _a = _W1639(_paar1639(**kwb), "A", hangar, jobs, voll)
+        if _a._fehler or _b._fehler:
+            return _a._fehler + _b._fehler
+        return (int(_b._bd_opts["stock"].get(10, 0) or 0),
+                int(_a._bestand_fuer_deckung().get(10, 0) or 0))
+    _job1639 = [{"job_id": 163901, "product_type_id": 10, "runs": 5,
+                 "activity_id": 1, "status": "delivered",
+                 "start_date": _iso1639(_jetzt1639 - 3600),
+                 "completed_date": _iso1639(_jetzt1639 - 60)}]
+    eq("aa1639 B hat 30 gekauft, A baut sein Teil erst: die 30 gehoeren B, "
+       "A deckt damit keinen Run; bei 80 im Hangar bleiben A die uebrigen 50",
+       (_sicht1639(30), _sicht1639(80)), ((30, 0), (30, 50)))
+    eq("aa1639 A hat seine 50 gebaut (Job noch keinem Plan zugeordnet): sie "
+       "gehoeren A - bei 60 im Hangar bekommt B nur 10, bei 80 seine 30; "
+       "zusammen nie mehr als da ist",
+       (_sicht1639(60, _job1639), _sicht1639(80, _job1639)),
+       ((10, 50), (30, 50)))
+    # LAUFENDER Job von A: seine 50 sind noch nicht da - im Hangar liegen
+    # nur die 30 von B. Ist die Endzeit vorbei, koennte A abgeliefert haben.
+    def _lauf1639(ende, zugeordnet):
+        _j = dict(_job1639[0], status="active", completed_date=None,
+                  end_date=_iso1639(_jetzt1639 + ende))
+        _st1639.job_zuordnung_alle = lambda: {163901: "A"} if zugeordnet else {}
+        _st1639.job_zuordnung_fuer_plan = lambda pid: (
+            {163901: {"type_id": 10, "runs": 5, "ts": _frost1639 + 60}}
+            if zugeordnet and pid == "A" else {})
+        _w = _W1639(_paar1639(), "B", 30, [_j])
+        _s = {10: 30}
+        _w._reservierungen_anwenden(_s, pipeline={})
+        return int(_s.get(10, 0) or 0)
+    _e1639l = [_lauf1639(3600, _z) for _z in (True, False)] + [
+        _lauf1639(-60, True)]
+    _st1639.job_zuordnung_alle = lambda: {}
+    _st1639.job_zuordnung_fuer_plan = lambda pid: {}
+    eq("aa1639 der Job von A laeuft noch (zugeordnet oder nicht): die 30 im "
+       "Hangar gehoeren B; ist seine Endzeit vorbei, gilt er als fertig",
+       _e1639l, [30, 30, 0])
+    eq("aa1639 Gegenfaelle wie bisher: Jobs nicht vollstaendig geladen -> "
+       "voller Anspruch von A; B nicht reserviert -> A nimmt alles, B nichts",
+       (_sicht1639(30, voll=False)[0], _sicht1639(30, reserve=False)),
+       (0, (0, 30)))
+
+    # ---- emm1640: Klicks aller Plaene, Zeitpunkt = Jobstart
+    _gesetzt1640 = []
+    _st1639.job_zuordnung_setzen = (
+        lambda jid, pid, t, r, q, ts=None:
+        _gesetzt1640.append((int(jid), pid, int(t), int(r), q, ts)) or True)
+    _start1640 = _jetzt1639 - 600
+    _kl1640 = {"A": [{"tid": 10, "runs": 5, "ts": _start1640 - 30.0,
+                      "reaktion": False}], "B": []}
+    _st1639.run_klicks_fuer_plan = lambda pid, aelter_als=None: _kl1640[pid]
+    _st1639.run_klicks_andere = lambda pid, aelter_als=None: [
+        _k for _p, _ks in _kl1640.items() if _p != pid for _k in _ks]
+
+    def _lauf1640(runs=5, n=1):
+        del _gesetzt1640[:]
+        _w = _W1639(_paar1639(), "B", 0)
+        _w._bd_active_jobs_alle = {10: [
+            {"job_id": 164001 + _i, "product_type_id": 10, "runs": runs,
+             "activity_id": 1, "status": "active",
+             "start_date": _iso1639(_start1640)} for _i in range(n)]}
+        return _w._klicks_aller_plaene(), list(_gesetzt1640)
+    eq("aa1640 Plan B ist offen, der Job wurde in Plan A angeklickt: er wird "
+       "A zugeordnet, Zeitpunkt = Start des Jobs",
+       _lauf1640(), (1, [(164001, "A", 10, 5, "klick", float(_start1640))]))
+    eq("aa1640 ohne passenden Klick (andere Run-Zahl) nichts; zwei gleiche "
+       "Jobs: der Deckel (5 Runs im Plan) laesst nur einen zu",
+       (_lauf1640(runs=4)[0], _lauf1640(n=2)[0]), (0, 1))
+    _st1639.job_zuordnung_fuer_plan = lambda pid: (
+        {1: {"type_id": 10, "runs": 5, "ts": _frost1639 + 1}}
+        if pid == "A" else {})
+    eq("aa1640 sind die 5 Runs von A schon vergeben, bekommt A keinen "
+       "weiteren Job", _lauf1640()[0], 0)
+    _st1639.job_zuordnung_fuer_plan = lambda pid: {}
+    eq("aa1640 Zeitpunkt: Start nach dem Einfrieren zaehlt; davor, ohne "
+       "Einfrieren oder unbekannt: jetzt",
+       (_H1639.zuordnung_ts(150, 100), _H1639.zuordnung_ts(50, 100),
+        _H1639.zuordnung_ts(150, None), _H1639.zuordnung_ts(None, 100)),
+       (150.0, None, None, None))
+    _f1640 = open("eve_trader/ui/mw_bauplan_fenster.py", encoding="utf-8").read()
+    _i1640 = _f1640.find("self._klicks_aller_plaene()")
+    check("aa1640 beim Abruf: erst alle Jobs, dann die Klicks, dann Bestand",
+          0 < _f1640.find('self._bd_delivered_jobs = result.get("delivered")')
+          < _i1640 < _f1640.find("agg, _src = self._recompute_bd_stock()"))
+
+    # ---- emm1641: Invention-Material nach dem gemerkten Restbedarf
+    _MH1639.bestand_gesehen_bis = staticmethod(lambda p: _frost1639 + 500)
+
+    def _anspr1641(stand):
+        _p = _plan1639("I", {"build_runs": {"10": 5}, "build_made": {"10": 5},
+                             "build_mats": {"10": [[1, 50]]},
+                             "buy": {"1": 50}, "inv_buy": {"501": 20,
+                                                           "601": 10},
+                             "inv_stock_used": {"501": 4}})
+        if stand is not None:
+            _p["inv_rest_stand"] = stand
+        _r = _MH1639.plan_anspruch_mitlaufend(_p)
+        return _r.get(501, 0), _r.get(601, 0), _r.get(1, 0)
+    _ok1641 = {"frozen_ts": _frost1639, "jobs_ts": _frost1639 + 400,
+               "mats": {"501": 6, "601": 0}}
+    eq("aa1641 der Plan braucht laut eigenem Stand noch 6 Datacores und "
+       "keinen Decryptor mehr: nur das bleibt reserviert, Baumaterial "
+       "unveraendert; nach Fehlschlaegen (30) auch MEHR als geplant (24)",
+       (_anspr1641(_ok1641),
+        _anspr1641(dict(_ok1641, mats={"501": 30, "601": 10}))),
+       ((6, 0, 50), (30, 10, 50)))
+    eq("aa1641 im Zweifel alles festhalten: kein Stand / Bestand aelter als "
+       "der letzte Invention-Job / Stand eines frueheren Einfrierens",
+       (_anspr1641(None),
+        _anspr1641(dict(_ok1641, jobs_ts=_frost1639 + 900)),
+        _anspr1641(dict(_ok1641, frozen_ts=1.0))),
+       ((24, 10, 50),) * 3)
+    # ---- emm1884: Bestand aelter als der letzte Invention-Job
+    _j1884 = dict(_ok1641, jobs_ts=_frost1639 + 900, jung=[
+        [_frost1639 + 450, {"501": 100, "601": 50}],     # im Bestand schon weg
+        [_frost1639 + 900, {"501": 4, "601": 2}]])
+    eq("aa1884 Bestand aelter als der letzte Job: fest bleibt der Rest (6) "
+       "plus das Material der eigenen Jobs seit dem Bestand (4/2), nicht die "
+       "ganze Anfangsmenge; der neue Job war von einem anderen Plan: nur der "
+       "Rest",
+       (_anspr1641(_j1884), _anspr1641(dict(_j1884, jung=[]))),
+       ((10, 2, 50), (6, 0, 50)))
+    eq("aa1884 Bestand aelter als der Merker reicht, oder Material eines "
+       "Jobs unbekannt (kein Merker): alles bleibt fest",
+       (_anspr1641(dict(_j1884, jobs_ts=_frost1639 + 500 + 86401)),
+        _anspr1641({_k: _v for _k, _v in _j1884.items() if _k != "jung"})),
+       ((24, 10, 50),) * 2)
+
+    class _Rec1884:
+        product_to_bp = {10: (9010, 1, 1)}
+        bp_materials = {}
+        invention_for_bpc = {9010: (1, 1, 0.3, [(501, 2)]),
+                             9077: (1, 1, 0.3, [(501, 2)])}
+
+    def _jung1884(jobs, je=None, rec=_Rec1884):
+        _p = _plan1639("I", {"build_runs": {"10": 5}, "build_made": {"10": 5},
+                             "build_mats": {"10": [[1, 50]]},
+                             "inv_buy": {"501": 20, "601": 10}})
+        _w = _W1639([_p], "I", 0)
+        _w._bd_recipes, _w._bd_inv_je1575 = rec, je
+        _w._bd_active_jobs_alle = {_b: [
+            {"job_id": _n, "activity_id": 8, "product_type_id": _b,
+             "runs": _r, "start_date": _iso1639(_ts)}]
+            for _n, _b, _r, _ts in jobs}
+        return _w._inv_jobs_jung(_p, _frost1639 + 900, {501, 601}), _p, _w
+    _js1884 = [(1, 9010, 7, _frost1639 + 900), (2, 9077, 7, _frost1639 + 800)]
+    from eve_trader import config as _cfg1641
+    _altsave1641 = _cfg1641.save_settings
+    _cfg1641.save_settings = lambda s: None
+    try:
+        _, _p1884, _w1884 = _jung1884(_js1884, {9010: {501: 2, 601: 1}})
+        _w1884._inv_rest_stand_merken({501: 7})
+    finally:
+        _cfg1641.save_settings = _altsave1641
+    eq("aa1884 gemerkt werden nur die Jobs DIESES Plans, mit dem Material je "
+       "Versuch; aelter als ein Tag faellt weg; am Plan gespeichert",
+       (_jung1884(_js1884, {9010: {501: 2, 601: 1}})[0],
+        _jung1884([(1, 9010, 7, _frost1639 + 900 - 86400)])[0],
+        (_p1884.get("inv_rest_stand") or {}).get("jung")),
+       ([[_frost1639 + 900.0, {"501": 14, "601": 7}]], [],
+        [[_frost1639 + 900.0, {"501": 14, "601": 7}]]))
+    class _Rec1884b(_Rec1884):
+        invention_for_bpc = {}
+    eq("aa1884 unbekanntes Material: kein Merker; ohne die Zahl je Versuch "
+       "gelten Datacores nach Rezept und je Versuch ein Decryptor",
+       (_jung1884(_js1884, rec=_Rec1884b)[0], _jung1884(_js1884)[0]),
+       (None, [[_frost1639 + 900.0, {"501": 14, "601": 7}]]))
+    _altsave1641 = _cfg1641.save_settings
+    _ges1641 = []
+    _cfg1641.save_settings = lambda s: _ges1641.append(1)
+    try:
+        _w1641 = _W1639([_plan1639("I", {"inv_buy": {"501": 20},
+                                         "inv_stock_used": {"601": 1}})],
+                        "I", 0)
+        _w1641._bd_delivered_jobs = [
+            {"job_id": 1, "activity_id": 8,
+             "start_date": _iso1639(_frost1639 + 300)},
+            {"job_id": 2, "activity_id": 1,
+             "start_date": _iso1639(_frost1639 + 800)}]
+        _w1641._inv_rest_stand_merken({501: 7})
+        _w1641._inv_rest_stand_merken({501: 7})      # unveraendert
+        _p1641 = _w1641.settings["bau_saved_plans"][0]
+        _s1641 = dict(_p1641.get("inv_rest_stand") or {})
+        # (emm1866) Fehlschlaege, die erst nach der Runde nachgekauft werden:
+        # `mats` haelt sie fest, `runde` ist die Zahl der Shopping list
+        _w1641._bd_inv_je1575 = {9010: {501: 2}}
+        _w1641._bd_inv_start_live = {9010: 15}
+        _w1641._bd_inv_rest_stand = {"to_start": {9010: 3, 9011: 1}}
+        _w1641._inv_rest_stand_merken({501: 7})
+        _s1866 = dict(_p1641.get("inv_rest_stand") or {})
+        _w1641._bd_inv_start_live = {}
+        _w1641._inv_rest_stand_merken({501: 7})
+        del _ges1641[1:]        # die zwei Speicherungen von emm1866
+        _w1641._bd_bp_abruf_fehl = True              # emm1868
+        _w1641._inv_rest_stand_merken({501: 1})
+        _s1868 = _p1641.get("inv_rest_stand") == _s1641
+        _w1641._bd_bp_abruf_fehl = False
+        eq("aa1868 ohne die Blaupausen merkt sich der Plan keinen neuen "
+           "Invention-Rest", _s1868, True)
+        _w1641._bd_jobs_voll = False
+        _w1641._inv_rest_stand_merken({501: 1})      # Jobs unvollstaendig
+        _s1641b = _p1641.get("inv_rest_stand") == _s1641
+        _w1641._bd_jobs_voll = True
+        _w1641._inv_rest_stand_merken(None)
+        eq("aa1641 der offene Plan merkt sich den Rest: juengster INVENTION-"
+           "Job, alle Materialien; gespeichert nur bei Aenderung; ohne "
+           "vollstaendige Jobs bleibt der Stand; nicht rechenbar -> weg",
+           (_s1641, _s1641b, "inv_rest_stand" in _p1641, len(_ges1641)),
+           ({"frozen_ts": _frost1639, "jobs_ts": _frost1639 + 300,
+             # datiert 25.12.2026 (emm1647): dazu, bis wann abgelieferte
+             # Versuche schon mitgezaehlt sind (hier keiner)
+             "gel_ts": _frost1639,
+             "mats": {"501": 7, "601": 0}}, True, False, 2))
+        eq("aa1866 der Plan merkt sich beides: was er festhaelt (30) und was "
+           "die Shopping list in dieser Runde verlangt (7, noch 4 Versuche)",
+           (_s1866.get("mats"), _s1866.get("runde")),
+           ({"501": 30, "601": 0},
+            {"mats": {"501": 7, "601": 0}, "gel_ts": _frost1639, "offen": 4}))
+    finally:
+        _cfg1641.save_settings = _altsave1641
+except Exception as _e1639:                              # pragma: no cover
+    import traceback as _tb1639
+    _fail.append(f"aa1639 zwei Plaene: {type(_e1639).__name__}: {_e1639} | "
+                 + _tb1639.format_exc().splitlines()[-3].strip())
+finally:
+    for _k, _v in _alt1639.items():
+        setattr(_st1639, _k, _v)
+    _MH1639.bestand_gesehen_bis = _altb1639
+
+# (aa1647) MEHRERE PLAENE, DIE RAENDER (25.12.2026, Nutzer: "schick die
+# maeuse zum elefanten" -> neun Funde, "Ja, beheben"). Der Zustand nach dem
+# Bestands-Abruf wird mit den ECHTEN Funktionen nachgestellt; nur die
+# Zuordnungs-Tabelle liegt im Speicher.
+_alt1647 = {_k: getattr(_st1639, _k) for _k in (
+    "job_zuordnung_fuer_plan", "job_zuordnung_alle", "job_zuordnung_setzen",
+    "run_klicks_fuer_plan", "run_klicks_andere", "asset_snapshot_info")}
+_Z1647, _K1647 = {}, {}
+try:
+    from eve_trader import esi as _es1647, config as _cfg1647
+    from eve_trader.ui.mw_helpers import restbedarf_map as _rb1647
+    _st1639.job_zuordnung_setzen = (
+        lambda j, p, t, r, q, ts=None: _Z1647.__setitem__(int(j), {
+            "plan_id": str(p), "type_id": int(t), "runs": int(r),
+            "quelle": q, "ts": float(ts or _jetzt1639)}) or True)
+    _st1639.job_zuordnung_fuer_plan = lambda p: {
+        _j: dict(_e) for _j, _e in _Z1647.items() if _e["plan_id"] == str(p)}
+    _st1639.job_zuordnung_alle = lambda: {
+        _j: _e["plan_id"] for _j, _e in _Z1647.items()}
+    _st1639.asset_snapshot_info = lambda *a, **k: {}
+    _st1639.run_klicks_fuer_plan = (
+        lambda p, aelter_als=None: list(_K1647.get(str(p)) or []))
+    _st1639.run_klicks_andere = lambda p, aelter_als=None: [
+        _k for _q, _ks in _K1647.items() if _q != str(p) for _k in _ks]
+    _ST1647 = _jetzt1639 - 600             # Hangar-Stand
+
+    class _Rec1647:
+        def __init__(self, plaene, out):
+            self.product_to_bp = {_t: (_t + 9000, 1, _q)
+                                  for _t, _q in out.items()}
+            self.bp_materials, self.invention_for_bpc = {}, {}
+            for _p in plaene:
+                _s = (_p.get("frozen") or {}).get("plan_snapshot") or {}
+                for _t, _v in (_s.get("build_mats") or {}).items():
+                    _r = int(_s["build_runs"][_t])
+                    self.bp_materials.setdefault((int(_t) + 9000, 1), [
+                        (_m, -(-_x // _r)) for _m, _x in _v])
+
+    def _pl1647(_id, build, made, mats, buy, genutzt=None, **kw):
+        return dict({"id": _id, "label": "P%d" % _id, "reserve": True,
+                     "reserve_map": {}, "frozen": {
+                         "ts": float(kw.pop("frost", _frost1639)),
+                         "stock_seen_ts": float(_ST1647), "stock": {},
+                         "plan_snapshot": _MH1639._plan_snapshot_pack({
+                             "build_runs": build, "build_made": made,
+                             "build_mats": mats, "buy": buy,
+                             "stock_used": genutzt or {}})}}, **kw)
+
+    def _j1647(_id, t, runs, start, ende=None, geliefert=None):
+        _j = {"job_id": _id, "product_type_id": t, "runs": runs,
+              "activity_id": 1, "start_date": _iso1639(start), "char": "X"}
+        if geliefert:
+            return dict(_j, status="delivered",
+                        completed_date=_iso1639(geliefert))
+        return dict(_j, status="active", end_date=_iso1639(ende))
+
+    class _W1647(MW):
+        def __init__(self, plaene, pid, hangar, aktiv=(), geliefert=(),
+                     out=None, stand=_ST1647, stand_je=None):
+            self._fehler = []
+            self.settings = {"bau_saved_plans": plaene}
+            self._bd_open_plan_id = pid
+            _ich = next(_p for _p in plaene if _p["id"] == pid)
+            _fz = self._bd_frozen = _ich["frozen"]
+            self._bd_recipes = _Rec1647(plaene, out or {10: 10})
+            self._bd_plan_ref = {"plan": _MH1639._plan_snapshot_unpack(
+                _fz["plan_snapshot"])} if _fz else {}
+            self._bd_esi_stock_ts, self._bd_opts = stand, {}
+            _pipe = {}
+            for _j in list(aktiv) + [
+                    _g for _g in geliefert
+                    if _MH1639._iso_job_ts(_g["completed_date"]) > stand]:
+                _t = _j["product_type_id"]
+                _pipe[_t] = _pipe.get(_t, 0) + _j["runs"] * (
+                    self._bd_recipes.product_to_bp.get(_t, (0, 0, 1))[2])
+            _agg = dict(hangar)
+            for _t, _q in _pipe.items():
+                _agg[_t] = _agg.get(_t, 0) + _q
+            self._bd_live_stock = dict(_agg)
+            self._bd_esi_stock_base = (self._merge_frozen_stock({}, _agg)
+                                       if _fz else dict(hangar))
+            self._bd_virt_stock = {} if _fz else dict(_pipe)
+            _alle = {}
+            for _j in aktiv:
+                _alle.setdefault(_j["product_type_id"], []).append(_j)
+            self._bd_active_jobs_alle = _alle
+            self._bd_active_jobs_map = dict(_alle)
+            self._bd_delivered_jobs = list(geliefert)
+            self._bd_jobs_voll = True
+            self._bd_ready_offen = {
+                _j["job_id"] for _j in aktiv
+                if _MH1639._iso_job_ts(_j["end_date"]) <= _jetzt1639}
+            self._bd_nach_stand = _H1639.jobs_nach_stand(
+                {1: list(aktiv) + list(geliefert)}, stand_je or {},
+                _MH1639._iso_job_ts, rueckfall=stand)
+            self._klicks_aller_plaene()
+            self._aktive_jobs_filtern()
+            self._recompute_bd_stock()
+            self._bd_pipeline_live = dict(_pipe)
+            if _fz:
+                _br = self._bd_plan_ref["plan"]["build_runs"]
+                _seit = float(_fz["ts"])
+                _drin = _H1639.jobs_drin_von(_fz)
+                _gel = _H1639.ohne_jobs(geliefert, _drin)
+                _, _runs = _MH1639._frozen_auto_checked(
+                    _gel, [{"tid": _t, "runs": _r, "stage": "component",
+                            "char_id": 1} for _t, _r in _br.items()], _seit,
+                    vergeben=_st1639.job_zuordnung_alle(), plan_id=pid)
+                _zu = _st1639.job_zuordnung_fuer_plan(pid)
+                _bel = {}
+                for _g in _gel:
+                    if _g["job_id"] in _zu:
+                        _t = _g["product_type_id"]
+                        _bel[_t] = _bel.get(_t, 0) + _g["runs"]
+                self._bd_runplan_delivered_sicher = _H1639.delivered_sicher(
+                    _runs, _br,
+                    _MH1639._umstrittene_items(self.settings, pid), _bel)
+            self._bd_runplan_checked = set()
+            self._bd_runplan_runs_by_key = {}
+
+        def _log_exception(self, *a, **k):
+            self._fehler.append(a)
+
+        def _log_step(self, *a, **k):
+            pass
+
+        def _haken_stand_jetzt(self, *a, **k):
+            return {}
+
+        def fehlt(self):
+            _r = {_x[0]: _x[1] for _x in self._fehlbedarf_jetzt()}
+            return self._fehler or _r
+
+    def _ab1647(**kwa):
+        """Plan 1 baut 50 Stueck Item 10 selbst, Plan 2 kauft 30 davon."""
+        return [_pl1647(1, {10: 5, 100: 1}, {10: 50, 100: 1},
+                        {10: [(1, 50)], 100: [(10, 50)]}, {1: 50}, **kwa),
+                _pl1647(2, {200: 1}, {200: 1}, {200: [(10, 30)]}, {10: 30})]
+
+    def _leer1647(*zu):
+        _Z1647.clear()
+        _K1647.clear()
+        for _x in zu:
+            _st1639.job_zuordnung_setzen(*_x)
+
+    # ---- fertig, nicht abgeholt
+    _e1647 = []
+    for _akt, _gel in (
+            ([_j1647(1, 10, 5, _jetzt1639 - 3600, _jetzt1639 + 3600)], []),
+            ([_j1647(1, 10, 5, _jetzt1639 - 3600, _jetzt1639 - 60)], []),
+            ([], [_j1647(1, 10, 5, _jetzt1639 - 3600,
+                         geliefert=_jetzt1639 - 60)])):
+        _leer1647((1, 1, 10, 5, "klick", _jetzt1639 - 3600))
+        _e1647.append(_W1647(_ab1647(), 2, {10: 30}, _akt, _gel).fehlt())
+    eq("aa1647 Plan 2 hat seine 30 gekauft: ihm fehlt nichts, egal ob der Job "
+       "von Plan 1 laeuft, FERTIG aber nicht abgeholt oder schon abgeholt ist",
+       _e1647, [{}, {}, {}])
+    # ---- eigener laufender Job des unteren Plans
+    _e1647 = []
+    for _h, _ende in ((0, 3600), (0, -60), (30, 3600), (70, 3600)):
+        _leer1647((1, 2, 10, 2, "klick", _jetzt1639 - 3600))
+        _p = [_pl1647(1, {100: 1}, {100: 1}, {100: [(10, 60)]}, {10: 60}),
+              _pl1647(2, {10: 2, 200: 1}, {10: 20, 200: 1},
+                      {10: [(1, 20)], 200: [(10, 60)]}, {10: 40, 1: 20})]
+        _js = [_j1647(1, 10, 2, _jetzt1639 - 3600, _jetzt1639 + _ende)]
+        _e1647.append(tuple(_W1647(_p, _i, {10: _h}, _js).fehlt().get(10, 0)
+                            for _i in (1, 2)))
+    eq("aa1647 Plan 2 baut 20 von 60 gerade selbst: zusammen fehlt genau 100 "
+       "minus Hangar (vorher zaehlte sein Ofen fuer den Plan darueber)",
+       _e1647, [(60, 40), (60, 40), (30, 40), (0, 30)])
+    # ---- Job lief beim Einfrieren
+    _drin = _H1639.jobs_drin_beim_einfrieren(
+        {1: {"pid": 10}, 2: {"pid": 20}, 3: {"pid": 30}, 4: {"pid": 40}},
+        {"stock_used": {10: 50, 20: 0, 30: 7}}, fremd={30: 1})
+    eq("aa1647 beim Einfrieren gemerkt: nur Jobs, deren Ware der Plan als "
+       "Bestand abzog; nichts Fremdes", _drin, [1])
+    _e1647 = []
+    for _klick in (False, True):
+        for _akt, _gel in (
+                ([_j1647(1, 10, 5, _frost1639 - 600, _jetzt1639 + 3600)], []),
+                ([], [_j1647(1, 10, 5, _frost1639 - 600,
+                             geliefert=_jetzt1639 - 3000)])):
+            _leer1647()
+            if _klick:
+                _K1647["1"] = [{"tid": 10, "runs": 5, "reaktion": False,
+                                "ts": _frost1639 - 630.0}]
+            _p = _pl1647(1, {10: 5, 100: 1}, {10: 50, 100: 1},
+                         {10: [(1, 50)], 100: [(10, 100)]}, {1: 50},
+                         genutzt={10: 50})
+            _p["frozen"]["jobs_drin"] = _drin
+            _w = _W1647([_p], 1, {1: 50, **({10: 50} if _gel else {})},
+                        _akt, _gel)
+            _e1647.append((_w.fehlt(), _w._rest_runs_jetzt().get(10),
+                           dict(_Z1647)))
+    eq("aa1647 5 Runs liefen beim Einfrieren, 5 sind geplant: sie bleiben "
+       "offen, nichts fehlt, kein Klick nimmt den alten Job",
+       _e1647, [({}, 5, {})] * 4)
+    # ---- nach dem Hangar-Stand verbraucht
+    _leer1647((1, 2, 200, 1, "klick", _jetzt1639 - 300))
+    _p = [_pl1647(1, {100: 1}, {100: 1}, {100: [(1, 50)]}, {1: 50}),
+          _pl1647(2, {200: 1}, {200: 1}, {200: [(1, 50)]}, {1: 50})]
+    _js = [_j1647(1, 200, 1, _jetzt1639 - 300, _jetzt1639 + 3000)]
+    _o = {10: 10, 100: 1, 200: 1}
+    _e1647 = [_W1647(_p, _i, {1: 50}, _js, out=_o).fehlt() for _i in (1, 2)]
+    _p[1]["frozen"]["stock_seen_ts"] = float(_jetzt1639 - 100)
+    _e1647.append(_W1647(_p, 1, {1: 50}, _js, out=_o,
+                         stand=_jetzt1639 - 100).fehlt())
+    eq("aa1647 Plan 2 startete NACH dem Hangar-Stand: Plan 1 sieht die 50 "
+       "nicht mehr; Gegenfall: ist der Stand neuer, zaehlen sie",
+       _e1647, [{1: 50}, {}, {}])
+    _leer1647((1, 1, 10, 2, "klick", _jetzt1639 - 300))
+    _js = [_j1647(1, 10, 2, _jetzt1639 - 300, _jetzt1639 + 3000)]
+    eq("aa1647 der eigene Job nach dem Stand aendert die eigene Einkaufsliste "
+       "um kein Stueck (weder mit genug noch mit zu wenig Material)",
+       [(_W1647(_ab1647(), 1, {1: _h}, _js).fehlt(),
+         _W1647(_ab1647(), 1, {1: _h - 20}, _js, stand=_jetzt1639 - 100
+                ).fehlt()) for _h in (50, 35)],
+       [({}, {}), ({1: 15}, {1: 15})])
+    _js = {7: [_j1647(1, 10, 1, 1000, 9000)], 8: [_j1647(2, 10, 1, 1000, 9000)],
+           9: [dict(_j1647(3, 10, 1, 1000, 9000), facility_id=77)]}
+    eq("aa1647 je Besitzer gegen SEINEN Hangar-Stand (Corp = Charakter); "
+       "unbekannt -> der Rueckfall; Job an einem anderen Ort zaehlt nicht",
+       (_H1639.jobs_nach_stand(_js, {7: 900, 8: 1100}, _MH1639._iso_job_ts),
+        _H1639.jobs_nach_stand(_js, {7: 1100, 8: 1100}, _MH1639._iso_job_ts,
+                               rueckfall=500),
+        _H1639.jobs_nach_stand(_js, {}, _MH1639._iso_job_ts, rueckfall=500,
+                               orte=[55])),
+       ({1}, {3}, {1, 2}))
+    # ---- Klick-Deckel im Run planner
+    _leer1647()
+    _K1647["1"] = [{"tid": 10, "runs": 5, "reaktion": False,
+                    "ts": _jetzt1639 - 4000.0}]
+    _p = _ab1647()
+    _p[1] = _pl1647(2, {10: 5, 200: 1}, {10: 50, 200: 1},
+                    {10: [(1, 50)], 200: [(10, 50)]}, {1: 50})
+    _w = _W1647(_p, 1, {}, [
+        _j1647(1, 10, 5, _jetzt1639 - 3900, _jetzt1639 + 900),
+        _j1647(2, 10, 5, _jetzt1639 - 1000, _jetzt1639 + 900)])
+    _w._job_plan_kandidaten = lambda _t: []
+    _w._job_zuordnung_nachfuehren(
+        [{"tid": 10, "runs": 5, "stage": "component"},
+         {"tid": 100, "runs": 1, "stage": "end"}], _frost1639)
+    eq("aa1647 ein Klick auf 5 Runs, zwei gleiche Jobs: Plan 1 bekommt nur "
+       "den ersten - auch beim zweiten Durchgang im Run planner",
+       ([_j for _j, _e in _Z1647.items() if _e["plan_id"] == "1"],
+        _w._fehler), ([1], []))
+    # ---- Buendel ohne eigenes Schloss
+    _e1647 = []
+    for _sch in (True, False):
+        _leer1647()
+        _p = _ab1647(type_id=-1, quellen=[4], reserve=_sch)
+        _p.append(dict(_ab1647()[0], id=4))
+        _e1647.append(_W1647(_p, 1, {10: 60, 1: 50}).fehlt())
+    eq("aa1647 das Schloss eines Mitglieds nimmt dem eigenen Buendel nichts "
+       "weg - mit und ohne Schloss am Buendel fehlt nichts",
+       _e1647, [{}, {}])
+    # ---- Auftauen und neu einfrieren
+    _e1647 = []
+    for _h in (20, 30, 50, 80):
+        _leer1647()
+        _p = _ab1647()
+        _p[0]["auftau_fest"] = _MH1639.auftau_fest(_p[0], [])
+        _p[0]["reserve_map"], _p[0]["frozen"] = {1: 50, 10: 50, 100: 1}, None
+        _w = _W1647(_p, 1, {10: _h, 1: 50})
+        _ohne = dict(_p[0])
+        _ohne.pop("auftau_fest")
+        _e1647.append((_w._bd_opts["stock"].get(10, 0),
+                       _W1647([_ohne, _p[1]], 1, {10: _h, 1: 50}
+                              )._bd_opts["stock"].get(10, 0)))
+    eq("aa1647 Plan 1 aufgetaut: was Plan 2 gekauft hat (30), rechnet er sich "
+       "nicht an, nur den Rest (ohne die Marke: alles, der alte Fehler)",
+       (_e1647, _w._bd_reserved_plans),
+       ([(0, 20), (0, 30), (20, 50), (50, 80)], ["P2"]))
+    # ---- abgebrochene Jobs, belegte Runs
+    _alt_ab = set(_es1647._jobs_abgebrochen)
+    _es1647._jobs_abgebrochen.clear()
+    _es1647._abgebrochen_merken([
+        {"job_id": 1, "status": "cancelled"}, {"job_id": 2, "status": "active"},
+        {"job_id": 3, "status": "reverted"}, {"status": "cancelled"}])
+    _ist = set(_es1647._jobs_abgebrochen)
+    _es1647._jobs_abgebrochen.clear()
+    _es1647._jobs_abgebrochen.update(_alt_ab)
+    eq("aa1647 gemerkt werden nur Jobs mit dem Status abgebrochen",
+       _ist, {1, 3})
+    # ---- Invention: Fehlschlaege nach dem gemerkten Stand
+    _sv1647, _cfg1647.save_settings = _cfg1647.save_settings, lambda s: None
+    try:
+        _p = _plan1639("I", {"build_runs": {"30": 1}, "inv_buy": {
+            "501": 20, "601": 10}})
+        _p["inv_rest_stand"] = {"frozen_ts": _frost1639, "gel_ts": 5000.0,
+                                "jobs_ts": 4000.0,
+                                "mats": {"501": 0, "601": 0}}
+        _w = _W1639([_p], "I", 0)
+        _w._bd_recipes = _Rec1647([], {30: 1})
+        _w._bd_recipes.invention_for_bpc = {9030: (0, 0, 0, [(501, 2)])}
+        _inv = {"activity_id": 8, "product_type_id": 9030, "runs": 5}
+        _w._bd_delivered_jobs = [
+            dict(_inv, job_id=1, successful_runs=2,
+                 completed_date=_iso1639(6000)),
+            dict(_inv, job_id=2, successful_runs=0,        # schon im Stand
+                 completed_date=_iso1639(4500)),
+            dict(_inv, job_id=3, successful_runs=0,        # fremde Blaupause
+                 product_type_id=9031, completed_date=_iso1639(7000))]
+        _w._inv_staende_nachziehen()
+        _w._inv_staende_nachziehen()                       # nur einmal
+        eq("aa1647 nach dem gemerkten Invention-Stand schlugen 3 Versuche "
+           "fehl: 3 x 2 Datacores und 3 Decryptors bleiben reserviert - "
+           "einmal, und nur fuer die eigene Blaupause",
+           (_p["inv_rest_stand"]["mats"], _p["inv_rest_stand"]["gel_ts"],
+            _w._fehler), ({"501": 6, "601": 3}, 6000.0, []))
+    finally:
+        _cfg1647.save_settings = _sv1647
+    # ---- Zufall: nie mehr anrechnen, als da ist
+    import random as _rnd1647
+    _rnd = _rnd1647.Random(1647)
+    _schlecht = []
+    for _fall in range(40):
+        _leer1647()
+        _n, _p, _lage, _js, _gl = _rnd.choice([2, 3]), [], [], [], []
+        _hg, _t0 = {1: 0, 10: 0}, _jetzt1639 - 6000
+        for _i in range(1, _n + 1):
+            _e, _c = _rnd.randint(1, 4), _rnd.randint(5, 20)
+            _b = _rnd.choice([0, _rnd.randint(1, -(-_e * _c // 10))])
+            _br, _md = {_i * 100: _e}, {_i * 100: _e}
+            _bm, _bu = {_i * 100: [(10, _e * _c)]}, {}
+            if _b:
+                _br[10], _md[10], _bm[10] = _b, 10 * _b, [(1, 10 * _b)]
+                _bu[1] = 10 * _b
+            if _e * _c > 10 * _b:
+                _bu[10] = _e * _c - 10 * _b
+            _p.append(_pl1647(_i, _br, _md, _bm, _bu))
+            if _rnd.random() < .7:                       # hat eingekauft
+                for _t, _q in _bu.items():
+                    _hg[_t] += _q
+                if _b:                                   # ... und startet
+                    _s = _t0 + _i * 100 + _rnd.choice([0, 5800])
+                    _hg_weg = 10 * _b
+                    _zu_ende = _rnd.choice(["laeuft", "fertig", "geholt"])
+                    if _s > _ST1647:
+                        _zu_ende = "laeuft"
+                    else:
+                        _hg[1] -= _hg_weg
+                    if _zu_ende == "geholt":
+                        _gl.append(_j1647(_i, 10, _b, _s, geliefert=_s + 50))
+                        _hg[10] += 10 * _b
+                    else:
+                        _js.append(_j1647(
+                            _i, 10, _b, _s, _jetzt1639 + (
+                                900 if _zu_ende == "laeuft" else -30)))
+                    if _rnd.random() < .7:
+                        _st1639.job_zuordnung_setzen(_i, _i, 10, _b,
+                                                     "klick", _s)
+                    _lage.append((_i, _b, _s > _ST1647))
+        _da = {10: _hg[10] + sum(10 * _x["runs"] for _x in _js),
+               1: _hg[1] - sum(10 * _b for _i, _b, _nach in _lage if _nach)}
+        _an = {1: 0, 10: 0}
+        for _i in range(1, _n + 1):
+            _w = _W1647(_p, _i, dict(_hg), _js, _gl,
+                        out={10: 10, 100: 1, 200: 1, 300: 1})
+            _f = _w.fehlt()
+            if isinstance(_f, list):
+                _schlecht.append((_fall, _f))
+                break
+            _pp = _w._bd_plan_ref["plan"]
+            _rem, _need = _rb1647(_pp["build_runs"], _pp["build_mats"],
+                                  _w._rest_geliefert_jetzt(), None)
+            for _m in (1, 10):
+                _an[_m] += max(0, _need.get(_m, 0) - (
+                    10 * _rem.get(10, 0) if _m == 10 else 0) - _f.get(_m, 0))
+        for _m in (1, 10):
+            if _an[_m] > _da[_m]:
+                _schlecht.append((_fall, _m, _an[_m], _da[_m]))
+    eq("aa1647 40 zufaellige Lagen mit 2-3 Plaenen: alle zusammen rechnen nie "
+       "mehr an, als wirklich da ist (sonst kauft jemand zu wenig)",
+       _schlecht, [])
+
+    # (aa1817/aa1818) JOBS NEHMEN AUCH AUS EINGEFUEGTEM BESTAND - und ohne
+    # Einfrieren sofort aus dem Hangar. Item 10 (5 Runs) und Item 100 brauchen
+    # je 50 vom Material 1; da sind 50. Der Job fuer Item 10 nimmt sie: fuer
+    # Item 100 fehlen danach IMMER 50.
+    class _P1817(_W1647):
+        def __init__(self, man, ts, plan, hangar, aktiv=(), geliefert=(),
+                     nur=False, **k):
+            self._bd_manual_stock, self._bd_manual_ts = dict(man), ts
+            self._bd_manual_perm, self._bd_manual_only = True, nur
+            self._bd_jobs_am_ort = {_j["job_id"] for _j in
+                                    list(aktiv) + list(geliefert)}
+            super().__init__([plan], 1, hangar, aktiv, geliefert, **k)
+
+    def _plan1817(fest=True):
+        _p = _pl1647(1, {10: 5, 100: 1}, {10: 50, 100: 1},
+                     {10: [(1, 50)], 100: [(10, 50), (1, 50)]}, {1: 50})
+        return _p if fest else dict(_p, frozen=None, reserve=False)
+    _T1817 = _ST1647 - 4000                      # eingefuegt
+    _lauf1817 = [_j1647(1, 10, 5, _ST1647 - 1800, _jetzt1639 + 3600)]
+    _gel1817 = [_j1647(1, 10, 5, _ST1647 - 1800, geliefert=_ST1647 - 60)]
+    _leer1647((1, 1, 10, 5, "klick", _ST1647 - 1800))
+    eq("aa1817 eingefuegt, Plan eingefroren: was ein Job seither nahm, ist weg "
+       "(vor dem Start, laufend, geliefert, nur Eingefuegtes gezaehlt)",
+       [_P1817({1: 50}, _T1817, _plan1817(), {}).fehlt().get(1),
+        _P1817({1: 50}, _T1817, _plan1817(), {}, _lauf1817).fehlt(),
+        _P1817({1: 50}, _T1817, _plan1817(), {10: 50}, [], _gel1817).fehlt(),
+        _P1817({1: 50}, _T1817, _plan1817(), {}, [], _gel1817,
+               nur=True).fehlt()],
+       [50, {1: 50}, {1: 50}, {1: 50}])
+    eq("aa1817 eingefuegt, Deckung der Bau-Runs: der Job hat es schon genommen",
+       [_P1817({1: 50}, _T1817, _plan1817(), {}, *_x1817)
+        ._bestand_fuer_deckung().get(1, 0)
+        for _x1817 in ((), (_lauf1817,), ([], _gel1817))], [50, 0, 0])
+    eq("aa1817 ein Job von VOR dem Einfuegen nimmt nichts mehr weg",
+       _P1817({1: 50}, _ST1647 - 900, _plan1817(), {}, _lauf1817).fehlt(), {})
+
+    def _frei1818(man, hangar, start, **k):
+        _w = _P1817(man, _T1817, _plan1817(False), hangar,
+                    [_j1647(1, 10, 3, start, _jetzt1639 + 3600)], **k)
+        # die Attrappe kennt Rezepte nur aus eingefrorenen Plaenen
+        _w._bd_recipes.bp_materials = {(9010, 1): [(1, 10)]}
+        _w._recompute_bd_stock()
+        return _w._fehler or {_t: _q for _t, _q in
+                              _w._bd_opts["stock"].items() if _q}
+    eq("aa1818 nicht eingefroren: ein Job, den der Hangar-Stand noch nicht "
+       "kennt, nimmt sein Material sofort (50 - 30), einer von davor nichts",
+       [_frei1818({}, {1: 50}, _ST1647 + 60),
+        _frei1818({}, {1: 50}, _ST1647 - 60)],
+       [{1: 20, 10: 30}, {1: 50, 10: 30}])
+    eq("aa1818 ... und aus Eingefuegtem auch noch, wenn der Hangar-Stand "
+       "juenger ist als der Job",
+       _frei1818({1: 50}, {}, _ST1647 - 60), {1: 20, 10: 30})
+except Exception as _e1647x:                             # pragma: no cover
+    import traceback as _tb1647
+    _fail.append(f"aa1647 mehrere Plaene: {type(_e1647x).__name__}: {_e1647x}"
+                 " | " + _tb1647.format_exc().splitlines()[-3].strip())
+finally:
+    for _k, _v in _alt1647.items():
+        setattr(_st1639, _k, _v)
+
+# (aa1647) DIE STELLEN: Jobs, deren Ware im eingefrorenen Bestand steckt, sind
+# nirgends Fortschritt (Regel 9 - gegen das Muster, nicht gegen die Zeile).
+_q1647 = {_n: open("eve_trader/" + _n, encoding="utf-8").read() for _n in (
+    "ui/mw_helpers.py", "ui/main_window.py", "ui/mw_bauplan_tabs.py",
+    "ui/mw_bauplan_fenster.py", "ui/mw_multi_bauplan.py", "lagerorte.py")}
+check("aa1647 jobs_drin wird in jeder Datei beachtet, die Jobs als "
+      "Fortschritt zaehlt; jeder Leser von belegte_runs_seit sagt es",
+      all("jobs_drin_von" in _s for _n, _s in _q1647.items()
+          if _n != "ui/mw_bauplan_fenster.py")
+      and "_jde1647(" in _q1647["ui/mw_bauplan_fenster.py"]
+      and _q1647["ui/mw_helpers.py"].count("belegte_runs_seit(") - 1
+      == sum(1 for _x in _q1647["ui/mw_helpers.py"].split(
+          "belegte_runs_seit(")[1:] if "ohne=" in _x[:420]) - 1)
+_ff1647 = _q1647["ui/mw_bauplan_fenster.py"]
+check("aa1647 beim Abruf: abgebrochene Jobs fliegen raus, BEVOR Klicks und "
+      "Bestand gerechnet werden; der Corp-Hangar geht ins Alter ein",
+      0 < _ff1647.find("store.job_zuordnung_jobs_loeschen(esi._jobs_abgebr")
+      < _ff1647.find("self._klicks_aller_plaene()")
+      and _ff1647.count('"nach_stand": _nach_stand1647(') == 2
+      and '(_corp.get("asset_ts") or {}).values())' in _ff1647)
+
+
+# ---------------------------------------------------------------- (aa1648)
+# DIE ECHTEN KOPIEN IM RUN PLANNER (Discord 25.12.2026, Spaceballs 2; Nutzer:
+# "Ja, umbauen"). 154 Runs auf 9 Kopien (5 5 10 10 16 20 35 40 40): der
+# Planer nahm fuer jede Kopie 5 an -> 31 Jobs und 42 h, die es im Spiel nicht
+# gibt. Die Materialmenge bleibt, wie sie war (angesagt).
+try:
+    from eve_trader import industry as _I1648
+    from eve_trader.ui import mw_helpers as _H1648
+    import random as _rn1648
+    _MH1648 = _H1648.MainWindowHelpers
+    _K1648 = [10, 40, 35, 10, 16, 20, 5, 5, 40]
+    _ch1648 = [{"id": 1, "name": "A", "mfg_slots": 10, "reaction_slots": 1}]
+
+    def _lauf1648(runs, ks, chars=None, cap=None, rcap=None, **kw):
+        _j = {"tid": 7, "name": "Cargo Bay", "runs": runs, "base_time": 3600.0,
+              "activity": _I1648.MANUFACTURING, "bpc_runs": ks}
+        return _I1648.schedule_build(
+            [_j] + list(kw.pop("dazu", ())), chars or _ch1648,
+            per_item_cap={7: len(ks) if cap is None else cap},
+            per_item_runs_cap={7: min(ks) if rcap is None else rcap}, **kw)
+
+    def _teile1648(r):
+        return sorted((x for a in r["assignments"] if a["tid"] == 7
+                       for x in a["parts"]), reverse=True)
+    _r1648 = _lauf1648(154, _K1648)
+    _a1648 = _r1648["assignments"][0]
+    eq("aa1648 154 Runs auf 9 verschieden grosse Kopien: 9 Jobs, je Kopie "
+       "hoechstens ihre Runs, die Stufe dauert so lang wie der laengste",
+       (_teile1648(_r1648), len(_r1648["assignments"]), _a1648["runs"],
+        _a1648["jobs"], _a1648["max_runs"],
+        round(_r1648["stage_times"]["component"] / 3600)),
+       ([30, 30, 30, 20, 16, 10, 10, 5, 3], 1, 154, 9, 30, 30))
+    eq("aa1648 37 Runs auf 7/10/10/10: genau diese vier Kopien",
+       _teile1648(_lauf1648(37, [7, 10, 10, 10])), [10, 10, 10, 7])
+    eq("aa1648 dauert die Stufe ohnehin laenger, braucht es weniger Kopien - "
+       "die Stufe wird davon nicht laenger",
+       (lambda r: (_teile1648(r), round(r["stage_times"]["component"] / 3600)))(
+           _lauf1648(154, _K1648, dazu=[{
+               "tid": 8, "name": "Lang", "runs": 1, "base_time": 180000.0,
+               "activity": _I1648.MANUFACTURING}])),
+       ([40, 40, 35, 20, 16, 3], 50))
+    eq("aa1648 die Zielzeit zieht die Jobs lang (hoechstens bis zur Kopie), "
+       "der Regler beginnt weiter bei der kuerzesten Dauer",
+       (lambda r: (_teile1648(r),
+                   round(r["stage_min_times"]["component"] / 3600),
+                   round(r["stage_max_times"]["component"] / 3600)))(
+           _lauf1648(154, _K1648, stage_ziel={"component": float("inf")})),
+       ([40, 40, 35, 20, 16, 3], 30, 40))
+    eq("aa1648 wenige Runs: nicht auf alle Kopien verkruemeln (5 Runs = ein "
+       "Job, 12 Runs = hoechstens drei)",
+       (_teile1648(_lauf1648(5, _K1648)),
+        len(_teile1648(_lauf1648(12, _K1648)))), ([5], 3))
+    # REICHEN DIE KOPIEN NICHT: volle Kopien, der Rest in Stuecken der
+    # kleinsten HINTER ihnen - nie mehr Jobs gleichzeitig als Kopien.
+    _z1648 = _lauf1648(40, [5, 10])
+    eq("aa1648 zu wenig Kopien (15 von 40 Runs): Rest in 5er-Stuecken, zwei "
+       "Slots wie zwei Kopien", (_teile1648(_z1648),
+       round(_z1648["stage_times"]["component"] / 3600)),
+       ([10, 5, 5, 5, 5, 5, 5], 20))
+    # UNVERAENDERT, WO DIE LISTE NICHT GILT
+
+    def _wie_alt1648(runs, ks, **kw):
+        _mit = _lauf1648(runs, ks, **kw)
+        _alt = _I1648.schedule_build(
+            [{"tid": 7, "name": "Cargo Bay", "runs": runs, "base_time": 3600.0,
+              "activity": _I1648.MANUFACTURING}], _ch1648,
+            per_item_cap={7: kw.get("cap") or len(ks)},
+            per_item_runs_cap={7: kw.get("rcap") or min(ks)})
+        return _mit == _alt
+    eq("aa1648 gleich grosse Kopien, ein Deckel von woanders (erfunden, von "
+       "Hand) oder nur die kleinsten Kopien frei: Zeile fuer Zeile wie bisher",
+       (_wie_alt1648(154, [10] * 9), _wie_alt1648(154, _K1648, rcap=10),
+        _wie_alt1648(154, _K1648, cap=2)), (True, True, True))
+    eq("aa1648 der Plan darf nur 4 von 9 Kopien benutzen: es zaehlen die "
+       "kleinsten; 'eine mehr' zaehlt so gross wie die kleinste",
+       (_I1648.kopien_gemischt([{"tid": 7, "runs": 154, "bpc_runs": _K1648}],
+                               {7: 4}, {7: 5}),
+        _I1648.kopien_gemischt([{"tid": 7, "runs": 154, "bpc_runs": [5, 10]}],
+                               {7: 3}, {7: 5})),
+       ({7: [10, 10, 5, 5]}, {7: [10, 5, 5]}))
+    # EIN ITEM BLEIBT BEI EINEM CHARAKTER (Discord 25.12.2026, Spaceballs 2:
+    # "spread on multiple character"): 13 Jobs auf 3 x 10 Slots - vorher
+    # lagen die kleinen Kopien beider Items beim naechsten Charakter.
+    _ch3_1648 = [{"id": i, "name": f"C{i}", "mfg_slots": 10,
+                  "reaction_slots": 1} for i in (1, 2, 3)]
+
+    def _zwei1648(wer=None):
+        _r = _I1648.schedule_build(
+            [{"tid": 7, "name": "Cargo Bay", "runs": 154, "base_time": 3600.0,
+              "activity": 1, "bpc_runs": _K1648},
+             {"tid": 9, "name": "Engine", "runs": 37, "base_time": 3600.0,
+              "activity": 1, "bpc_runs": [10, 10, 10, 7]}], _ch3_1648,
+            per_item_cap={7: 9, 9: 4}, per_item_runs_cap={7: 5, 9: 7},
+            **({"per_item_chars": wer} if wer else {}))
+        _d = {}
+        for a in _r["assignments"]:
+            _d.setdefault(a["tid"], []).append((a["char_id"], a["parts"]))
+        return _d, round(_r["stage_times"]["component"] / 3600)
+    _zw1648 = _zwei1648()
+    eq("aa1648 zwei Items auf drei Charaktere: jedes bleibt bei EINEM, die "
+       "Stufe wird davon nicht laenger",
+       ({t: [p for _c, p in v] for t, v in _zw1648[0].items()}, _zw1648[1]),
+       ({7: [[30, 30, 30, 20, 16, 10, 10, 5, 3]], 9: [[10, 10, 10, 7]]}, 30))
+    eq("aa1648 ... und nie bei einem, der es nicht bauen darf",
+       ([c for c, _p in _zwei1648({7: {2}, 9: {2, 3}})[0][7]],
+        {c for c, _p in _zwei1648({7: {2}, 9: {2, 3}})[0][9]} <= {2, 3}),
+       ([2], True))
+    def _tempo1648():
+        _schl = 0
+        _rr = _rn1648.Random(48)
+        for _ in range(60):
+            _cs = [{"id": i, "name": f"C{i}", "mfg_slots": _rr.randint(1, 5),
+                    "reaction_slots": 1,
+                    "mfg_time": _rr.choice([1.0, 0.8, 0.6])} for i in (1, 2, 3)]
+            _js, _ca, _rc = [], {}, {}
+            for _t in range(1, _rr.randint(3, 6)):
+                _ks = [_rr.choice([5, 10, 20, 40]) for _ in range(6)] + [7]
+                _js.append({"tid": _t, "name": f"I{_t}", "activity": 1,
+                            "runs": _rr.randint(5, sum(_ks)),
+                            "base_time": 3600.0, "bpc_runs": _ks})
+                _ca[_t], _rc[_t] = 7, min(_ks)
+            _x = _I1648.schedule_build(_js, _cs, per_item_cap=_ca,
+                                       per_item_runs_cap=_rc)
+            _mix = {j["tid"]: _I1648.kopien_gemischt([j], _ca, _rc)[j["tid"]]
+                    for j in _js}
+            _f = min(c["mfg_time"] for c in _cs)
+            _sl = sum(c["mfg_slots"] for c in _cs)
+            _min = max([sum(j["runs"] for j in _js) * _f / _sl] + [
+                max(map(sum, _I1648.kopien_teilen(_mix[j["tid"]], j["runs"])))
+                * _f for j in _js])
+            _schl = max(_schl, _x["stage_times"]["component"] / 3600 / _min)
+        return round(_schl, 2)
+    _tp1648 = _tempo1648()
+    check(f"aa1648 schneller Charakter bleibt schnell: 60 Lagen mit "
+          f"verschiedenem Tempo, die Stufe hoechstens 2,0-mal so lang wie "
+          f"theoretisch noetig ({_tp1648})", _tp1648 <= 2.0)
+    # DAS VERSPRECHEN BEIM MATERIAL: nie mehr Jobs, als die Mengenregel
+    # annimmt; und nie ein Job, der auf keine Kopie passt.
+    _rnd1648, _schlecht1648 = _rn1648.Random(1648), []
+    for _f in range(120):
+        _ks = [_rnd1648.choice([1, 5, 7, 10, 20, 40]) for _ in range(
+            _rnd1648.randint(2, 14))]
+        # jede zweite Lage mit WENIG Runs: nur dort waeren mehr Jobs als
+        # die Mengenregel ueberhaupt moeglich (Rotprobe blieb sonst blind)
+        _R = _rnd1648.randint(1, 2 * sum(_ks) if _f % 2 else 3 * min(_ks))
+        _cs = [{"id": i, "name": f"C{i}", "mfg_slots": _rnd1648.randint(1, 11),
+                "reaction_slots": 1, "mfg_time": _rnd1648.choice([1.0, 0.8])}
+               for i in range(1, _rnd1648.randint(2, 5))]
+        _x = _lauf1648(_R, _ks, chars=_cs, dazu=[{
+            "tid": 8, "name": "B", "runs": _rnd1648.randint(1, 90),
+            "base_time": 9000.0, "activity": _I1648.MANUFACTURING}])
+        _t = _teile1648(_x)
+        _grenze = _I1648.je_job_jobs({"runs_cap": {7: min(_ks)}, "jobs": {}},
+                                     7, _I1648.MANUFACTURING, _R)
+        _platz = sorted(_ks, reverse=True) + [min(_ks)] * len(_t)
+        if (sum(_t) != _R or len(_t) > _grenze
+                or any(a > b for a, b in zip(_t, _platz))
+                or {a["tid"] for a in _x["assignments"]} != {7, 8}):
+            _schlecht1648.append((_R, _ks, _t))
+    eq("aa1648 120 zufaellige Lagen: alle Runs verplant, nie mehr Jobs als "
+       "die Materialrechnung annimmt, jeder Job passt auf eine Kopie",
+       _schlecht1648[:2], [])
+    # NACH FORTSCHRITT: uebrig sind genau die anderen Jobs
+    _P1648 = [30, 30, 30, 20, 16, 10, 10, 5, 3]
+    eq("aa1648 geliefert 30+16+5: es bleiben genau die uebrigen Jobs; anders "
+       "geschnitten: kleine zuerst; Nachlauf: der Rest auf die kleinste",
+       (_MH1648._bp_teile(154 - 51, 9, 30, _P1648)[1],
+        _MH1648._bp_teile(4, 2, 30, [30, 20, 20])[1],
+        _MH1648._bp_teile(160, 9, 30, _P1648)[1][-3:]),
+       ([30, 30, 20, 10, 10, 3], [4], [3, 3, 3]))
+    # WOHER DIE LISTE KOMMT
+    _bp1648 = lambda t, runs, **k: dict(
+        {"type_id": t, "is_bpo": False, "quantity": 1, "runs": runs}, **k)
+    _own1648 = [_bp1648(70, 5), _bp1648(70, 40), _bp1648(80, 5), _bp1648(80, 9),
+                {"type_id": 80, "is_bpo": True, "quantity": 1, "runs": -1},
+                _bp1648(90, 10), _bp1648(90, 10), _bp1648(60, 2),
+                _bp1648(60, 3), _bp1648(50, 4), _bp1648(50, 8)]
+    _p1648 = {7: (70, 1, 1), 8: (80, 1, 1), 9: (90, 1, 1), 6: (60, 1, 1),
+              5: (50, 1, 1)}
+
+    class _S1648(_MH1648):
+        def __init__(self):
+            pass
+    _s1648 = _S1648.__new__(_S1648)
+    _s1648.__dict__.update(
+        _bd_owned_bp_cache=_own1648,
+        _bd_recipes=type("R", (), {"product_to_bp": _p1648})(),
+        _bd_plan_ref={"plan": {"build_runs": {t: 9 for t in _p1648}}},
+        _bd_invention_needs={5: {"t1": 60}},
+        _erfundene_enden=lambda *a: set())
+    _alt1648 = _MH1648._erfundene_enden
+    _MH1648._erfundene_enden = lambda self, e=None: {5}
+    try:
+        _res1648 = (_s1648._resolve_per_item_kopien(),
+                    _s1648._resolve_per_item_kopien(alle=True))
+    finally:
+        _MH1648._erfundene_enden = _alt1648
+    eq("aa1648 Liste nur, wo NUR verschieden grosse Kopien da sind: nicht "
+       "neben einem Original, nicht fuer Erfundenes, nicht fuer T1-Kopien, "
+       "die der Plan zum Erfinden braucht",
+       _res1648, ({7: [40, 5]}, {7: [40, 5], 9: [10, 10]}))
+    # FESTGEHALTENER STAND
+    _st1648 = _H1648.bp_stand_packen({7: 2}, {7: 5}, {7: 9}, 1000.0, {7: [40, 5]})
+    _st1648 = __import__("json").loads(__import__("json").dumps(_st1648))
+    eq("aa1648 der eingefrorene Plan merkt sich die Kopien; ein Stand von "
+       "frueher hat keine und verteilt wie bisher",
+       (_H1648.bp_stand_kopien(_st1648),
+        _H1648.bp_stand_lesen(_st1648, {7: 9}, 1000.0),
+        _H1648.bp_stand_kopien(_H1648.bp_stand_packen(
+            {7: 2}, {7: 5}, {7: 9}, 1000.0)), _H1648.bp_stand_kopien(None)),
+       ({7: [40, 5]}, ({7: 2}, {7: 5}), {}, {}))
+    # PARALLELE PLAENE: die Angabe reist in der gespeicherten Eingabe mit; ein
+    # frueher festgeschriebener Plan bekommt sie NICHT untergeschoben.
+    _j1648 = [{"tid": 7, "name": "X", "runs": 45, "activity": 1,
+               "base_time": 10.0, "bpc_runs": [40, 5]}]
+    _pe1648 = _H1648.planer_eingabe_schlank(_j1648, _ch1648, {
+        "per_item_cap": {7: 2}, "per_item_runs_cap": {7: 5}})
+    _pe0_1648 = _H1648.planer_eingabe_schlank(
+        [{k: v for k, v in _j1648[0].items() if k != "bpc_runs"}], _ch1648, {})
+    eq("aa1648 Planer-Eingabe: mit Kopien gespeichert und gelesen, ohne sie "
+       "gibt es kein Feld; der feste Plan nimmt SEINE",
+       (_H1648.planer_eingabe_aufruf(_pe1648)[0][0].get("bpc_runs"),
+        "bpc_runs" in _pe0_1648["jobs"][0],
+        _H1648.planer_fest_anwenden(_pe1648, [dict(_j1648[0], bpc_runs=[1, 2])],
+                                    _ch1648)[0][0].get("bpc_runs"),
+        "bpc_runs" in _H1648.planer_fest_anwenden(
+            _pe0_1648, _j1648, _ch1648)[0][0]), ([40, 5], False, [40, 5], False))
+    eq("aa1648 zu kleine Kopien: 37 Runs gegen hoechstens 10 wird gemeldet; "
+       "passt der Job, laeuft das Item schon oder fehlt die Liste: nichts",
+       (_H1648.kopien_zu_klein([(7, "Engine", 37), (7, "Engine", 12)],
+                               {7: [10, 7]}),
+        _H1648.kopien_zu_klein([(7, "Engine", 10)], {7: [10, 7]}),
+        _H1648.kopien_zu_klein([(7, "Engine", 37)], {7: [10, 7]}, [7]),
+        _H1648.kopien_zu_klein([(7, "Engine", 37)], {})),
+       ([("Engine", 37, 10)], [], [], []))
+except Exception as _e1648x:                             # pragma: no cover
+    import traceback as _tb1648
+    _fail.append(f"aa1648 echte Kopien: {type(_e1648x).__name__}: {_e1648x} | "
+                 + _tb1648.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (aa1649)
+# DAS ME DER EIGENEN BLAUPAUSEN KOMMT AUCH NACH DEM OEFFNEN AN (25.12.2026,
+# Nutzer: "verschiedene ME/TEs werden korrekt zugeordnet?"). Der Weg durchs
+# Fenster steht in b1649; hier die reinen Rechnungen.
+try:
+    from eve_trader import industry as _i1649
+    from eve_trader.ui.mw_helpers import (bp_me_te as _bmt1649,
+                                          bp_me_te_zusatz as _bmz1649)
+    from eve_trader.ui.main_window import MainWindow as _MW1649
+    _reg1649 = {"je_job": {"jobs": {"1": 10}},
+                "roh": {"597": {"34": [32000, 0.9], "35": [6000, 0.9]}},
+                "akt": {"597": 1}}
+    eq("aa1649 200 Runs mit ME 10 gerechnet, Blaupause ME 0: 640'000 bzw. "
+       "120'000 Stueck fehlen (Schluessel wie im gespeicherten Plan: Text)",
+       _i1649.me_fehlmenge(_reg1649, 597, 200, 0), {34: 640000, 35: 120000})
+    eq("aa1649 ... Blaupause ME 8: 2 von 100",
+       _i1649.me_fehlmenge(_reg1649, 597, 200, 8), {34: 128000, 35: 24000})
+    eq("aa1649 gleich gut, besser, fertig gebaut, unbekannt: nichts fehlt",
+       [_i1649.me_fehlmenge(_reg1649, 597, 200, 10),
+        _i1649.me_fehlmenge(_reg1649, 597, 200, 12),
+        _i1649.me_fehlmenge(_reg1649, 597, 0, 0),
+        _i1649.me_fehlmenge(_reg1649, 598, 200, 0),
+        _i1649.me_fehlmenge(None, 597, 200, 0)], [{}, {}, {}, {}, {}])
+    eq("aa1649 ME/TE einer Kopie; der Platzhalter eines Bau-Jobs nennt keine",
+       [_bmz1649({"material_efficiency": 4, "time_efficiency": 8}),
+        _bmt1649({"material_efficiency": 0, "time_efficiency": 0,
+                  "geist": True}), _bmz1649({"runs": 5})],
+       [" \u00b7 ME 4 / TE 8", None, ""])
+    _f1649 = {"me": 4.0, "te": 8.0, "me_q": "esi", "te_q": "esi", "n": 3,
+              "werte": [(4, 8), (10, 20)]}
+    _z1649, _t1649 = _MW1649.bp_forschung_text(_f1649)
+    check("aa1649 verschieden erforscht: die Zelle nennt die schlechteste und "
+          "dass sie gemischt sind, der Hinweis alle Werte",
+          _z1649.startswith("4 / 8 (") and "ME 4 / TE 8, ME 10 / TE 20" in _t1649)
+    eq("aa1649 alle gleich, oder fest 'voll ausgeforscht': kein Zusatz",
+       [_MW1649.bp_forschung_text(dict(_f1649, werte=[(4, 8)]))[0],
+        _MW1649.bp_forschung_text(dict(_f1649, me=10, te=20, me_q="fest",
+                                       te_q="fest"))[0]],
+       ["4 / 8", "10 / 20"])
+except Exception as _e1649x:                             # pragma: no cover
+    import traceback as _tb1649
+    _fail.append(f"aa1649 ME der Blaupausen: {type(_e1649x).__name__}: "
+                 f"{_e1649x} | " + _tb1649.format_exc().splitlines()[-3].strip())
+
+
+# ---------------------------------------------------------------- (aa1653)
+# KAUFEN ODER NACHBAUEN, JE NACHDEM WAS MIT FRACHT GUENSTIGER IST (Nutzer
+# 25.12.2026). Seine Zahlen: 294 Helium Fuel Block (4247) fehlen, 8 Runs zu 40
+# Stueck; 1 Robotics (9848) je Run, 0 da; Kerne (16272) sind da.
+try:
+    from eve_trader import industry as _i1653
+    from eve_trader.ui import mw_helpers as _h1653
+    _pr1653 = {4247: 19530.0, 9848: 85910.0, 16272: 5884.0}
+    _vo1653 = {4247: 5.0, 9848: 6.0, 16272: 0.2}
+    _zu1653 = {4247: [(9848, 1.0), (16272, 100.0)]}
+    _jo1653 = {4247: 27350.0}
+
+    def _ko1653(pr=_pr1653, bezahlt=True, sonst=0.0, je_m3=300.0, mind=0.0,
+                fehlt=None):
+        return _i1653.nachlauf_kosten(
+            4247, ({4247: 8}, {9848: 8} if fehlt is None else fehlt),
+            ({}, {4247: 294}), pr, _vo1653, _jo1653, _zu1653,
+            lambda v: _i1653.fracht_fuhren(v, je_m3, 350000, 50000,
+                                           mind)["kosten"],
+            sonst, bezahlt=bezahlt)
+    eq("aa1653 bezahlter Bestand: Kauf 294 Stueck + 1'470 m3 Fracht, Bau nur "
+       "die 8 Robotics + 48 m3 + Jobkosten; sonst zaehlen ALLE Zutaten",
+       [tuple(round(x) for x in _ko1653()),
+        round(_ko1653(bezahlt=False)[1])],
+       [(294 * 19530 + 441000, 8 * 85910 + 14400 + 8 * 27350),
+        8 * (85910 + 588400) + 14400 + 8 * 27350])
+    _ohne1653 = _ko1653(mind=10e6, fehlt={})
+    _mit1653 = _ko1653(mind=10e6, fehlt={}, sonst=29.0)
+    eq("aa1653 Mindestpauschale: der Kauf traegt sie nur, wenn sonst keine "
+       "Lieferung faehrt",
+       (round(_ohne1653[0] - 294 * 19530), round(_mit1653[0] - 294 * 19530),
+        round(_ohne1653[1])), (10000000, 0, 8 * 27350))
+    eq("aa1653 ohne Preis: fuer das Item -> kein Kauf, fuer eine fehlende "
+       "Zutat -> kein Bau",
+       (_ko1653(pr={9848: 1.0})[0], _ko1653(pr={4247: 1.0})[1]), (None, None))
+    _w1653 = _i1653.nachlauf_weg
+    eq("aa1653 Weg: der guenstigere, bei Gleichstand bauen; ein genannter Weg "
+       "wechselt erst ab 10 %",
+       [_w1653(5, 6), _w1653(6, 5), _w1653(5, 5), _w1653(None, 9),
+        _w1653(9, None), _w1653(None, None), _w1653(95, 100, "bau"),
+        _w1653(85, 100, "bau"), _w1653(100, 95, "kauf"),
+        _w1653(100, 85, "kauf")],
+       ["kauf", "bau", "bau", "bau", "kauf", "bau", "bau", "kauf", "kauf",
+        "bau"])
+
+    # Kette: 1 <- 10x 2 <- 5x 3 <- Rohstoff 4; je Run 1 Stueck, alles gebaut.
+    def _re1653(kaufen):
+        return _h1653.nachlauf_runs(
+            {1: 10, 2: 100, 3: 500},
+            {1: [(2, 100)], 2: [(3, 500)], 3: [(4, 500)]}, {1: 1, 2: 1, 3: 1},
+            {1: 0, 2: 100, 3: 500}, {2: 60, 4: 0},
+            teil_kauf={t: 1 for t in kaufen})
+    _za1653 = {1: [(2, 10)], 2: [(3, 5)], 3: [(4, 1)]}
+    _fr1653 = []
+
+    def _wa1653(regel):
+        del _fr1653[:]
+        return _h1653.nachlauf_waehlen(
+            _re1653, _za1653,
+            lambda t, b, k: (_fr1653.append(t), regel.get(t, "bau"))[1])
+    eq("aa1653 Kette: der Verbraucher wird zuerst gefragt; wird er gekauft, "
+       "faellt die Vorstufe ganz weg",
+       [_wa1653({})[:2] + (list(_fr1653),),
+        _wa1653({2: "kauf"})[:2] + (list(_fr1653),),
+        _wa1653({3: "kauf"})[:2] + (list(_fr1653),)],
+       [({2: 40, 3: 200}, {4: 200}, [2, 3]), ({}, {2: 40}, [2]),
+        ({2: 40}, {3: 200}, [2, 3])])
+except Exception as _e1653x:                             # pragma: no cover
+    import traceback as _tb1653
+    _fail.append(f"aa1653 kaufen oder nachbauen: {type(_e1653x).__name__}: "
+                 f"{_e1653x} | " + _tb1653.format_exc().splitlines()[-3].strip())
+
+
+# ---- aa1657: DER START LIEST NUR, WAS ER BRAUCHT (emm1657) ----
+# Nutzer 25.12.2026: "beim oeffnen von MoMa wartet man darauf fast 1 minute".
+try:
+    import datetime as _dt1657
+    from eve_trader import market as _mk1657, scanner as _sc1657
+    from eve_trader import store as _st1657
+    _h1657 = _dt1657.datetime.now(_dt1657.timezone.utc).date()
+
+    def _z1657(vor, preis):
+        return {"date": (_h1657 - _dt1657.timedelta(days=vor)).isoformat(),
+                "average": preis, "highest": preis, "lowest": preis,
+                "volume": 5, "order_count": 1}
+    _alt1657 = [_z1657(v, 900.0) for v in (400, 300, 200, 120, 95)]
+    _neu1657 = [_z1657(v, 100.0 + v) for v in (90, 60, 30, 10, 2)]
+    # datiert 26.12.2026: `.smoke_home` ueberlebt Laeufe - am naechsten Tag
+    # lagen die Zeilen von gestern daneben (20 statt 10, reiner Kalender).
+    with _st1657._conn() as _c1657:
+        _c1657.execute("DELETE FROM history WHERE type_id IN "
+                       "(991657001, 991657002, 991657003)")
+    _st1657.save_history(991657001, _alt1657 + _neu1657, 10000002)
+    _st1657.save_history(991657002, _alt1657, 10000002)
+    _ids1657 = [991657001, 991657002, 991657003]
+    _ab1657 = (_h1657 - _dt1657.timedelta(days=91)).isoformat()
+    _g1657 = _st1657.get_histories(_ids1657, 10000002)
+    _f1657 = _st1657.get_histories(_ids1657, 10000002, ab=_ab1657)
+    eq("aa1657 Historien ab einem Tag: nur das Fenster, jedes gefragte Item "
+       "steht drin (auch leer); ohne Angabe wie bisher alles",
+       ([len(_g1657[i]) for i in _ids1657], [len(_f1657[i]) for i in _ids1657]),
+       ([10, 5, 0], [5, 0, 0]))
+    eq("aa1657 der Normalpreis ueber 90 Tage ist mit und ohne Grenze gleich",
+       [_sc1657.trend_stats(_f1657[i], 90) for i in _ids1657],
+       [_sc1657.trend_stats(_g1657[i], 90) for i in _ids1657])
+    _los1657 = {1: [{"key": 11, "menge": 5, "preis": 10.0, "ort": 7,
+                     "datum": "2026-12-01T"},
+                    {"key": 12, "menge": 3, "preis": 20.0, "ort": 7,
+                     "datum": "2026-11-01T"},
+                    {"key": 12, "menge": 9, "preis": 99.0, "ort": 8},
+                    {"key": "paar", "menge": 2, "preis": 5.0, "ort": 7},
+                    {"key": 13, "menge": 0, "preis": 5.0, "ort": 7}],
+                2: [{"key": 11, "menge": None, "preis": "x", "ort": 7}]}
+    _si1657 = _mk1657.hub_lose_gesiebt(_los1657, {7})
+    eq("aa1657 fremde Hub-Lose: einmal gesiebt und je Charakter gefragt "
+       "gibt dasselbe wie einzeln (auch fuer das Paar und einen Fremden)",
+       [_mk1657.fremde_hub_lose(_los1657, {7}, e, gesiebt=_si1657)
+        for e in ({11}, {12}, {"paar"}, {99})],
+       [_mk1657.fremde_hub_lose(_los1657, {7}, e)
+        for e in ({11}, {12}, {"paar"}, {99})])
+    eq("aa1657 ... und die Werte stimmen: ohne 11 und ohne Struktur-Ware",
+       _mk1657.fremde_hub_lose(_los1657, {7}, {11}, gesiebt=_si1657),
+       {1: {"quantity": 5, "avg_buy": 14.0, "oldest": "2026-11-01",
+            "orte": {7: 5}}})
+except Exception as _e1657x:                             # pragma: no cover
+    import traceback as _tb1657
+    _fail.append(f"aa1657 Start: {type(_e1657x).__name__}: {_e1657x} | "
+                 + _tb1657.format_exc().splitlines()[-3].strip())
+
+
+# ---- aa1671: ZEHN AELTERE HANDELS-FEHLER (emm1671) ----
+# Gegenpruefung vom 26.12.2026, Nutzer: "Ja, alle beheben".
+try:
+    import datetime as _dt1671
+    from eve_trader import hubs as _hb1671, market as _mk1671
+    from eve_trader import scanner as _sc1671, store as _st1671
+    from eve_trader import esi as _es1671
+    _q1671 = {34: {"sell_min": 100.0, "buy_max": 0.0, "sell_qty": 1000,
+                   "buy_qty": 0, "sell_orders": [(100.0, 1000)]}}
+
+    def _z1671(leiter):
+        return {34: {"sell_min": 0.0, "sell_qty": 0,
+                     "buy_max": max(p for p, _v in leiter),
+                     "buy_qty": sum(v for _p, v in leiter),
+                     "buy_leiter": list(leiter)}}
+
+    def _a1671(leiter, **k):
+        _d = _hb1671.arbitrage(_q1671, _z1671(leiter), {
+            "sales_tax_pct": 0.0, "broker_fee_pct": 0.0}, {},
+            sell_mode="instant")
+        return [(d["target_buy"], d["target_demand"], d["profit_unit"])
+                for d in _d]
+    eq("aa1671 Regional sofort: ein Koeder ueber 1 Stueck zu 1'000 macht aus "
+       "1'000 Stueck kein Geschaeft - gezaehlt werden nur Stueck mit Gewinn",
+       _a1671([(1000.0, 1), (50.0, 999)]), [(1000.0, 1, 900.0)])
+    eq("aa1671 ... tragen mehrere Kauf-Orders, gilt ihr Schnitt; ohne eine "
+       "ueber dem Kaufpreis gibt es keinen Treffer",
+       (_a1671([(200.0, 10), (150.0, 30), (90.0, 500)]),
+        _a1671([(100.0, 10)])), ([(162.5, 40, 62.5)], []))
+    eq("aa1671 Stufe gegen Stufe, die Sales Tax zaehlt mit",
+       (_hb1671.sofort_menge([(100.0, 5), (120.0, 5)],
+                             [(130.0, 6), (110.0, 9)], 0.0),
+        _hb1671.sofort_menge([(100.0, 5)], [(104.0, 9)], 0.05),
+        _hb1671.sofort_menge([], [(1.0, 1)], 0.0)), (6, 0, 0))
+    _k1671 = {34: {"buy_max": 10.0, "buy_qty": 1, "buy_leiter": [(10.0, 1)]}}
+    _hb1671.kauf_reichweite_anwenden(
+        _k1671, [(34, 12.0, 5, "region", 30000142)], 30000142)
+    eq("aa1671 Kauf-Orders aus der Reichweite stehen auch in der Leiter",
+       _k1671[34]["buy_leiter"], [(12.0, 5), (10.0, 1)])
+
+    def _abs1671(tag, **k):
+        _d = {"modus": "relist", "want": 1, "source_sell": 10.0,
+              "profit_unit": 90.0, "margin": 900.0,
+              "sell_orders": [(10.0, 1), (60.0, 99)]}
+        _d.update(k)
+        _hb1671.quelle_nach_absatz(_d, tag)
+        return (_d["source_sell"], _d["profit_unit"], round(_d["margin"], 3))
+    eq("aa1671 Regional Sell-Order: das billigste EINE Stueck der Quelle "
+       "bestimmt den Einkauf nicht mehr, wenn am Ziel 40 am Tag weggehen",
+       (_abs1671(40), _abs1671(None), _abs1671(4),
+        _abs1671(40, modus="instant")),
+       ((55.0, 45.0, 81.818), (10.0, 90.0, 900.0), (10.0, 90.0, 900.0),
+        (10.0, 90.0, 900.0)))
+    # Fenster bis zum letzten Abruf
+    _h1671 = _dt1671.datetime.now(_dt1671.timezone.utc)
+
+    def _hist1671(vor, tage=60):
+        return [{"date": (_h1671.date() - _dt1671.timedelta(days=vor + i)
+                          ).isoformat(), "average": 5.0, "highest": 5.0,
+                 "lowest": 5.0, "volume": 100, "order_count": 1}
+                for i in range(1, tage)][::-1]
+    _erg1671 = []
+    for _tid1671, _vor1671 in ((991671001, 0), (991671002, 7),
+                               (991671003, 200)):
+        with _st1671._conn() as _c1671:
+            _c1671.execute("DELETE FROM history WHERE type_id=?", (_tid1671,))
+        _st1671.save_history(_tid1671, _hist1671(_vor1671), 10000002)
+        with _st1671._conn() as _c1671:
+            _c1671.execute("UPDATE history_meta SET updated_at=? WHERE "
+                           "type_id=?", (_h1671.timestamp()
+                                         - _vor1671 * 86400, _tid1671))
+        for _hl1671 in (_st1671.get_history(_tid1671, 10000002),
+                        _st1671.get_histories([_tid1671],
+                                              10000002)[_tid1671]):
+            _erg1671.append((_sc1671.window_stats(_hl1671, 14)["daily_vol"],
+                             _mk1671.tage_seit_handel(_hl1671)))
+    check(f"aa1671 Historie von vor 7 Tagen: derselbe Tagesumsatz wie frisch "
+          f"und nicht 'eingeschlafen'; nach 200 Tagen keine Auskunft "
+          f"{_erg1671}",
+          _erg1671[0] == _erg1671[1] == _erg1671[2] == _erg1671[3]
+          and _erg1671[0][0] > 90 and _erg1671[0][1] == 1
+          and _erg1671[4][0] == _erg1671[5][0] == 0
+          and _erg1671[4][1] > 100)
+except Exception as _e1671x:                             # pragma: no cover
+    import traceback as _tb1671
+    _fail.append(f"aa1671 Handel: {type(_e1671x).__name__}: {_e1671x} | "
+                 + _tb1671.format_exc().splitlines()[-3].strip())
+
+# ---- aa1675: DIE FUNDE DER TRADING-DURCHSICHT (emm1675) ----
+# Nutzer 26.12.2026: "Ja, alle beheben".
+try:
+    from eve_trader import funfact as _ff1675, hubs as _hb1675
+    from eve_trader import market as _mk1675
+    _bk1675 = [(200.0, 10000, 10000), (150.0, 30, 1), (140.0, 5)]
+    eq("aa1675 Mindestmenge: eine Kauf-Order, die mehr auf einmal will, als "
+       "die Quelle hat, zaehlt nicht; reicht die Ware, zaehlt sie",
+       (_hb1675.abnehmbar([(100.0, 50)], _bk1675, 0.0),
+        _hb1675.abnehmbar([(100.0, 10000)], _bk1675, 0.0)[0],
+        # Rest der Order kleiner als ihre Mindestmenge: der Rest genuegt
+        _hb1675.abnehmbar([(100.0, 5)], [(200.0, 5, 50)], 0.0),
+        # Ware ueber dem Gebot zaehlt nicht als vorhanden
+        _hb1675.abnehmbar([(100.0, 5), (300.0, 99)], [(200.0, 50, 50)], 0.0)),
+       ([(150.0, 30), (140.0, 5)], (200.0, 10000), [(200.0, 5)], []))
+    _ko1675 = _hb1675.kauf_kandidat(
+        {"is_buy_order": True, "type_id": 34, "price": 200.0,
+         "volume_remain": 9000, "location_id": 7, "system_id": 1,
+         "range": "region", "min_volume": 9000}, 60)
+    _z1675 = {34: {"sell_min": 0.0, "sell_qty": 0, "buy_max": 150.0,
+                   "buy_qty": 10, "buy_leiter": [(150.0, 10, 1)]}}
+    _hb1675.kauf_reichweite_anwenden(_z1675, [_ko1675], 1)
+
+    def _so1675(menge):
+        return _hb1675.arbitrage(
+            {34: {"sell_min": 100.0, "sell_qty": menge, "buy_max": 0.0,
+                  "buy_qty": 0, "sell_orders": [(100.0, menge)]}}, _z1675,
+            {"sales_tax_pct": 3.375, "broker_fee_pct": 0.0}, {},
+            sell_mode="instant")[0]
+    _d1675 = _so1675(1000)
+    eq("aa1675 ... auch aus der Reichweite: 1000 Stueck reichen fuer die "
+       "Order ab 9000 nicht, 9010 schon",
+       (_d1675["target_demand"], _d1675["target_buy"],
+        _so1675(9010)["target_demand"]), (10, 150.0, 9010))
+    eq("aa1675 Sofort-Verkauf, Menge: 1000 guenstige Stueck, das Ziel nimmt "
+       "10 -> 10; frisst die Fracht die Marge -> 0; Sell-Order: keine Angabe",
+       (_hb1675.lohnende_menge(_d1675, 0.15),
+        _hb1675.lohnende_menge(dict(_d1675, haul_unit=40.0), 0.15),
+        _hb1675.lohnende_menge(dict(_d1675, modus="relist"), 0.15)),
+       (10, 0, None))
+    import datetime as _dt1675a
+    # UTC wie EVE: mit `date.today()` war das hier zwischen 0 und 1 Uhr rot
+    _h1675 = [{"date": (_dt1675a.datetime.now(_dt1675a.timezone.utc).date()
+                        - _dt1675a.timedelta(days=_i)).isoformat(), "average": 5.5e6, "highest": 5.5e6,
+               "lowest": 5.5e6, "volume": 40, "order_count": 1}
+              for _i in range(1, 60)][::-1]
+
+    def _lm1675(leiter):
+        _r = _hb1675.bewerte_leeren_markt(1, leiter[0][0], _h1675, 0.03375,
+                                          0.015, {}, leiter)
+        return _r and (round(_r["source_sell"]), round(_r["margin"], 1),
+                       _r["sell_orders"] == sorted(leiter))
+    eq("aa1675 leerer Zielmarkt: der Einkauf gilt fuer ein Viertel des "
+       "Tagesabsatzes statt fuer das billigste EINE Stueck, die Leiter der "
+       "Quelle ist dabei; bleibt kein Gewinn, gibt es keinen Treffer",
+       (_lm1675([(1.0e6, 1), (5.3e6, 500)]),
+        _lm1675([(5.2e6, 1), (5.4e6, 500)])),
+       ((4870000, 7.4, True), None))
+    eq("aa1675 Aenderungsgebuehr: der gezeigte Teil traegt seinen Anteil",
+       _mk1675.aenderung_anteil(
+           {1: 100.0, 2: 50.0},
+           [{"type_id": 1, "qty": 6}, {"type_id": 1, "qty": 4},
+            {"type_id": 2, "qty": 5}], [{"type_id": 1, "qty": 3}]),
+       {1: 30.0, 2: 0.0})
+
+    def _tx1675(_id, _tag, _q, _p, _buy):
+        return {"transaction_id": _id, "character_id": 1, "type_id": 5,
+                "date": f"2026-12-{_tag:02d}T10:00:00Z", "quantity": _q,
+                "unit_price": _p, "is_buy": _buy, "location_id": 60003760}
+
+    def _ffn1675(_aend):
+        return _ff1675.trades_auswerten(
+            [_tx1675(1, 1, 5, 10.0, 1), _tx1675(2, 12, 10, 100.0, 0)], [],
+            {}, bau={5: [[0.0, 5, 30.0, "p"]]}, aenderungen=_aend)["netto"]
+    eq("aa1675 Funfacts: 5 gekauft + 5 gebaut verkauft - von 100 ISK "
+       "Aenderungsgebuehr traegt der Handel die Haelfte, wie Profits",
+       round(_ffn1675([]) - _ffn1675([{
+           "character_id": 1, "type_id": 5, "date": "2026-12-11T10:00:00Z",
+           "isk": 100.0}]), 6), 50.0)
+    # (emm1676) Regional per Sell-Order: hoechstens eine Woche Absatz.
+    def _ab1676(tv, **k):
+        return _hb1675.absatz_menge(dict(
+            {"modus": "relist", "target_vol": tv}, **k))
+    eq("aa1676 Absatz am Ziel: 7 Tage, aufgerundet; nichts verkauft = 0; "
+       "unbekannt oder Sofort-Verkauf = keine Grenze",
+       [_ab1676(2.0), _ab1676(0.1), _ab1676(0), _ab1676(None),
+        _ab1676(2.0, modus="instant"), _hb1675.absatz_menge({})],
+       [14, 1, 0, None, None, None])
+    eq("aa1676 jede Anzeige, deren Laden sich ueberholen kann, nimmt nur das "
+       "zuletzt gestartete",
+       [_f for _f in ("_load_order_mods", "_plot_history", "_do_plot",
+                      "_sell_load_prices", "shopping_load_prices",
+                      "_detect_bau_system", "_on_bau_syspick")
+        if "self._nur_letztes(" not in _fn_src(_f)]
+       + ([] if "self._ord_nach_hub()" in _fn_src("_hub_changed")
+          else ["_hub_changed"]), [])
+    # (emm1677) jede Zeile MIT Reiter-Herkunft traegt dessen Grenzen
+    import re as _re1677
+    eq("aa1677 wer eine Swing- oder Regional-Zeile in die Shopping list legt, "
+       "gibt Zielregion und Preisgrenze mit",
+       [_c[:60] for _c in _re1677.findall(
+           r"store\.add_shopping\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)",
+           open(os.path.join(_ROOT, "eve_trader", "ui", "main_window.py"),
+                encoding="utf-8").read())
+        if ('"swing"' in _c or '"region"' in _c)
+        and "_sh_grenzen_bauen(" not in _c and "_gr1678(" not in _c], [])
+    check("aa1678 auch die Swing-Gold-Suche gibt ihre Herkunft mit (Menue "
+          "und Mehrfach-Auswahl)",
+          _fn_src("_show_swing_gold_dialog").count("store.add_shopping(") == 2
+          == _fn_src("_show_swing_gold_dialog").count('herkunft="swing"'))
+    check("aa1675 Order update nimmt den Preis des Ortes; Profits teilt die "
+          "Gebuehr mit derselben Funktion",
+          "self._pf_order_am_ort(" in _fn_src("_load_order_mods")
+          # datiert 27.12.2026 (emm1725): eine Rechnung fuer Tabelle und Ringe
+          and "market.aenderung_anteil(" in _fn_src("_gewinn_zeitraum")
+          and "self._gewinn_zeitraum(" in _fn_src("_render_profit"))
+except Exception as _e1675:                              # pragma: no cover
+    import traceback as _tb1675
+    _fail.append(f"aa1675 Handel: {type(_e1675).__name__}: {_e1675} | "
+                 + _tb1675.format_exc().splitlines()[-3].strip())
+
+# ---- aa1672: ABSATZ JE TAG BIS ZUM LETZTEN ABRUF (emm1672) ----
+# Nutzer 26.12.2026: "Ja, korrigieren".
+try:
+    import datetime as _dt1672
+    from eve_trader import store as _st1672
+    from eve_trader.scanner import window_stats as _ws1672
+    from eve_trader.ui.mw_helpers import tagesvolumen as _tv1672
+    _h1672 = _dt1672.datetime.now(_dt1672.timezone.utc)
+
+    def _abs1672(tid, abruf, letzter, n=60):
+        """Abruf vor `abruf` Tagen; davor `letzter` Tage kein Handel mehr."""
+        with _st1672._conn() as _c:
+            _c.execute("DELETE FROM history WHERE type_id=?", (tid,))
+        _st1672.save_history(tid, [
+            {"date": (_h1672.date() - _dt1672.timedelta(
+                days=abruf + letzter + i)).isoformat(), "average": 5.0,
+             "highest": 5.0, "lowest": 5.0, "volume": 90, "order_count": 1}
+            for i in range(n)], 10000002)
+        with _st1672._conn() as _c:
+            _c.execute("UPDATE history_meta SET updated_at=? WHERE type_id=?",
+                       (_h1672.timestamp() - abruf * 86400, tid))
+        _a = _st1672.get_history(tid, 10000002)
+        _b = _st1672.get_histories([tid], 10000002)[tid]
+        return _tv1672(_a), _tv1672(_b), _ws1672(_a, 30)["daily_vol"]
+    eq("aa1672 Absatz: frisch und 9 Tage alt gleich, dieselbe Zahl wie in "
+       "Daytrade",
+       (_abs1672(991672001, 0, 1), _abs1672(991672002, 9, 1)),
+       ((90.0,) * 3, (90.0,) * 3))
+    eq("aa1672 Absatz: seit 40 Tagen kein Verkauf = 0, seit 20 Tagen nur die "
+       "uebrigen Tage",
+       (_abs1672(991672003, 2, 40)[:2], _abs1672(991672004, 2, 21)[:2]),
+       ((0.0, 0.0), (30.0, 30.0)))
+    eq("aa1672 Absatz: Abruf 45 Tage alt = unbekannt (wird nachgeladen), "
+       "nicht 0", _abs1672(991672005, 45, 1)[:2], (None, None))
+    # Ein GESCHEITERTER Abruf macht die Daten nicht frischer.
+    from eve_trader import scanner as _sc1672
+    _alt1672, _ruf1672 = _sc1672.esi.fetch_market_history, []
+
+    def _aus1672(*a, **k):
+        _ruf1672.append(1)
+        raise RuntimeError("aa1672 EVE antwortet nicht")
+    _abs1672(991672006, 10, 1)
+    try:
+        _sc1672.esi.fetch_market_history = _aus1672
+        _s1672 = [_tv1672(_sc1672.history_cached(991672006, 10000002))
+                  for _i in range(2)]
+    finally:
+        _sc1672.esi.fetch_market_history = _alt1672
+    _s1672.append(_tv1672(_st1672.get_history(991672006, 10000002)))
+    eq("aa1672 Absatz: gescheiterter Abruf laesst die Zahl stehen und fragt "
+       "nicht gleich wieder", (_s1672, len(_ruf1672)), ([90.0] * 3, 1))
+except Exception as _e1672x:                             # pragma: no cover
+    import traceback as _tb1672
+    _fail.append(f"aa1672 Absatz: {type(_e1672x).__name__}: {_e1672x} | "
+                 + _tb1672.format_exc().splitlines()[-3].strip())
+
+# ---- aa1674: DER JAHRESSCHNITT ALS ERSATZ-EINKAUFSPREIS (emm1674) ----
+# Nutzer 26.12.2026: "wir nehmen den Jahres Durchscnittspreis vom Item".
+try:
+    import datetime as _dt1674
+    from eve_trader import market as _mk1674
+    _heute1674 = _dt1674.datetime.now(_dt1674.timezone.utc).date()
+
+    def _h1674(*bloecke):
+        """[(ab vor Tagen, Tage, Preis)] -> Historie, aelteste zuerst."""
+        _z = [((_heute1674 - _dt1674.timedelta(days=_ab + _i)).isoformat(), _p)
+              for _ab, _n, _p in bloecke for _i in range(_n)]
+        return [{"date": _d, "average": _p, "volume": 1}
+                for _d, _p in sorted(_z)]
+    eq("aa1674 Jahresschnitt: die Mitte der Tagespreise - Ausreisser und was "
+       "aelter als 365 Tage ist, verschieben sie nicht",
+       (_mk1674.jahr_preis(_h1674((1, 60, 10.0), (61, 41, 20.0))),
+        _mk1674.jahr_preis(_h1674((1, 90, 10.0), (91, 10, 9999.0))),
+        _mk1674.jahr_preis(_h1674((1, 40, 10.0), (400, 300, 50.0)))),
+       (10.0, 10.0, 10.0))
+    eq("aa1674 ... unter 30 Handelstagen im Jahr oder ohne Daten: kein Preis",
+       (_mk1674.jahr_preis(_h1674((1, 29, 10.0))),
+        _mk1674.jahr_preis(_h1674((1, 30, 10.0))),
+        _mk1674.jahr_preis(_h1674((1, 29, 10.0), (400, 300, 50.0))),
+        _mk1674.jahr_preis([]), _mk1674.jahr_preis(None)),
+       (0.0, 10.0, 0.0, 0.0, 0.0))
+    eq("aa1674 ... Blaupausen und Formeln bekommen keinen",
+       [_mk1674.jahr_preis_erlaubt(_n) for _n in (
+           "Megacyte", "Raven Blueprint", "Fernite Alloy Reaction Formula",
+           "", None)], [True, False, False, True, True])
+except Exception as _e1674x:                             # pragma: no cover
+    import traceback as _tb1674
+    _fail.append(f"aa1674 Jahresschnitt: {type(_e1674x).__name__}: {_e1674x} | "
+                 + _tb1674.format_exc().splitlines()[-3].strip())
+
+# ---- aa1673: KAUFGEBUEHR - GENAUE TREFFER ZUERST (emm1673) ----
+# Nutzer 26.12.2026: "Ja, korrigieren".
+try:
+    from eve_trader import market as _mk1673
+    _o1673 = [{"order_id": 1, "character_id": 1, "type_id": 7,
+               "location_id": 60003760, "price": 100.0, "duration": 90,
+               "issued": "2026-09-13T10:00:00Z", "volume_total": 100,
+               "volume_remain": 0, "state": "expired", "change_fees": 0.0}]
+
+    def _g1673(*kaeufe):
+        """{Tag: Gebuehr je Stueck} fuer (Tag, Menge, Preis)."""
+        _k = _mk1673.kaufgebuehr_je_kauf(
+            [{"transaction_id": _t, "character_id": 1, "type_id": 7,
+              "is_buy": 1, "quantity": _q, "unit_price": _p,
+              "date": _t + "T12:00:00Z"} for _t, _q, _p in kaeufe],
+            _o1673, lambda c, o: 0.01)
+        return {_t[0]: round(_v, 6) for _t, _v in _k.items()}
+    _g90 = ("2026-09-15", 90, 100.0)
+    eq("aa1673 Kaufgebuehr: ein aelterer, nur ungefaehr passender Kauf nimmt "
+       "dem genau passenden die Stueck nicht weg",
+       _g1673(("2026-08-01", 90, 95.0), _g90), {"2026-09-15": 1.0})
+    eq("aa1673 ... passen beide in die Order, tragen beide die Gebuehr, und "
+       "kein Kauf zaehlt zweimal",
+       (_g1673(("2026-08-01", 10, 95.0), _g90),
+        _g1673(("2026-08-01", 11, 95.0), _g90),
+        _g1673(_g90, ("2026-09-16", 10, 100.0), ("2026-09-17", 1, 100.0))),
+       ({"2026-08-01": 1.0, "2026-09-15": 1.0}, {"2026-09-15": 1.0},
+        {"2026-09-15": 1.0, "2026-09-16": 1.0}))
+    # (datiert 26.12.2026) die Gegenprobe meldete BLIND: mit EINER Order
+    # kann ein Kauf nie zweimal zaehlen. Zwei Orders: der Kauf ueber die
+    # erste (danach leer) griffe im zweiten Durchgang nach der zweiten.
+    _k1673 = _mk1673.kaufgebuehr_je_kauf(
+        [{"transaction_id": _t, "character_id": 1, "type_id": 7, "is_buy": 1,
+          "quantity": 1000, "unit_price": _p, "date": _d + "T12:00:00Z"}
+         for _t, _p, _d in ((1, 100.0, "2026-09-05"),
+                            (2, 105.0, "2026-09-20"))],
+        [dict(_o1673[0], order_id=_i, price=_p, volume_total=1000,
+              issued=_d + "T10:00:00Z")
+         for _i, _p, _d in ((1, 100.0, "2026-09-01"),
+                            (2, 110.0, "2026-10-01"))],
+        lambda c, o: 0.01)
+    eq("aa1673 ... zwei Orders: jeder Kauf traegt die Gebuehr SEINER Order",
+       {_a: round(_v, 6) for _a, _v in _k1673.items()},
+       {(1, 1): 1.0, (2, 1): 1.1})
+except Exception as _e1673x:                             # pragma: no cover
+    import traceback as _tb1673
+    _fail.append(f"aa1673 Kaufgebuehr: {type(_e1673x).__name__}: {_e1673x} | "
+                 + _tb1673.format_exc().splitlines()[-3].strip())
+
+# ---- aa1717: HAKEN IM REITER UND GEWINN SEIT DEM LETZTEN START (emm1717) ----
+# Nutzer 27.12.2026: "ich finde alle Ideen gut die kann man bauen".
+try:
+    from eve_trader.ui.mw_helpers import reiter_fertig as _rf1717
+    from eve_trader import config as _cf1717, store as _st1717
+    from eve_trader import market as _mk1717
+    _leer1717 = dict.fromkeys(("struktur", "invention", "material",
+                               "blueprints", "runplan"))
+    eq("aa1717 Reiter: nichts bekannt = kein Haken, nirgends",
+       _rf1717({}), _leer1717)
+    _s1717 = {"tiefe": True, "repro": True, "fracht": True,
+              "decryptor": True, "invzeit": False, "einkauf": True,
+              # datiert 27.12.2026 (emm1753): Speichern und Einfrieren
+              # gehoeren zum Reiter Materials
+              "gespeichert": True, "frost": True}
+    eq("aa1717 Reiter: alle Fragen eines Reiters muessen auf Ja stehen",
+       {_k: _v for _k, _v in _rf1717(_s1717).items()
+        if _k in ("struktur", "invention", "material")},
+       {"struktur": True, "invention": False, "material": True})
+    eq("aa1717 Reiter: Blaupausen - leere Kaufliste = fertig, etwas fehlt = "
+       "offen, Besitz nicht geladen = unbekannt",
+       [_rf1717({}, _x)["blueprints"] for _x in ([], [1], None)],
+       [True, False, None])
+    eq("aa1717 Reiter: Run planner erst, wenn JEDE Stufe abgeliefert ist",
+       [_rf1717({}, None, _x)["runplan"] for _x in (
+           ["erledigt", "erledigt"], ["erledigt", "laeuft"],
+           ["erledigt", None], [])], [True, False, False, None])
+
+    def _tx1717(nr, kauf=False, typ=7, preis=100.0, n=1):
+        return {"transaction_id": nr, "date": f"2026-12-{nr:02d}T00:00:00Z",
+                "type_id": typ, "quantity": n, "unit_price": preis,
+                "is_buy": kauf, "location_id": 60003760}
+    with _TempDir200() as _d1717:
+        _alt1717 = _cf1717.db_path
+        try:
+            _cf1717.db_path = lambda: _os200.path.join(_d1717, "t.db")
+            _st1717.init_db()
+            for _c in (11, 12):
+                _st1717.upsert_character(_c, f"aa1717-{_c}")
+            _st1717.save_transactions(11, [_tx1717(5), _tx1717(6)])
+            _m1717 = _st1717.verkaeufe_seit(None)
+            # spaeter gespeichert, aber mit AELTERER Nummer; ein Kauf; ein
+            # neu verknuepfter Charakter bringt seine alten Verkaeufe mit
+            _st1717.save_transactions(11, [_tx1717(3), _tx1717(9),
+                                           _tx1717(8, kauf=True)])
+            _st1717.save_transactions(12, [_tx1717(1), _tx1717(2)])
+            _n1717 = _st1717.verkaeufe_seit(_m1717[1])
+            eq("aa1717 Gewinn-Marke: beim ersten Mal nur merken; danach zaehlt "
+               "jeder seither GESPEICHERTE Verkauf, kein Kauf und nichts von "
+               "einem neu verknuepften Charakter",
+               (_m1717[0], _n1717[0], _n1717[1] > _m1717[1],
+                _st1717.verkaeufe_seit(_n1717[1])[0],
+                _st1717.verkaeufe_seit(10 ** 9)[0]),
+               (set(), {(3, 11), (9, 11)}, True, set(), set()))
+        finally:
+            _cf1717.db_path = _alt1717
+    _txs1717 = [dict(_tx1717(1, kauf=True, n=2), character_id=11),
+                dict(_tx1717(4, preis=150.0), character_id=11),
+                dict(_tx1717(6, preis=250.0), character_id=11)]
+    _ev1717 = _mk1717.realized_trades(_txs1717, 0.0, 0.0, klar=True)
+    eq("aa1717 jeder Verkauf nennt seine Transaktion (nur im neuen Weg)",
+       ({_e["tx"]: _e["net"] for _e in _ev1717},
+        any("tx" in _e for _e in _mk1717.realized_trades(_txs1717, 0.0, 0.0))),
+       ({(4, 11): 50.0, (6, 11): 150.0}, False))
+    # Ein Scan am eigenen Struktur-Hub meldet sich auch fertig
+    _ds1717 = _fn_src("_do_structure_scan")
+    eq("aa1717 Struktur-Scan: fertig UND fehlgeschlagen melden sich",
+       _ds1717.count("self._scan_fertig_melden(False)"), 2)
+except Exception as _e1717x:                             # pragma: no cover
+    import traceback as _tb1717
+    _fail.append(f"aa1717 Momente: {type(_e1717x).__name__}: {_e1717x} | "
+                 + _tb1717.format_exc().splitlines()[-3].strip())
+
+
+# ---------------------------------------------------------------- (aa1802)
+# GEKAUFTES ABZIEHEN (emm1802, 28.12.2026): jede Transaktion einzeln gemerkt;
+# eine neu gesetzte Menge gilt ab jetzt.
+try:
+    import os as _os1802
+    import sqlite3 as _sq1802
+    import tempfile as _tf1802
+    from eve_trader import store as _st1802
+    _db1802 = _os1802.path.join(_tf1802.mkdtemp(), "t.db")
+    _conn1802 = _st1802._conn
+
+    def _c1802():
+        _k = _sq1802.connect(_db1802)
+        _k.row_factory = _sq1802.Row
+        return _k
+    _st1802._conn = _c1802
+    try:
+        _st1802.init_shopping()
+        with _c1802() as _c:
+            _c.execute("CREATE TABLE transactions(transaction_id INTEGER, "
+                       "character_id INTEGER, type_id INTEGER, is_buy INTEGER, "
+                       "quantity INTEGER, date TEXT, "
+                       "unit_price REAL DEFAULT 5)")   # Preis: emm1900
+
+        def _neu1802(menge):
+            with _c1802() as _c:
+                _c.execute("DELETE FROM shopping")
+                _c.execute("DELETE FROM transactions")
+            _st1802.add_shopping(34, "Tritanium", menge)
+            with _c1802() as _c:
+                _c.execute("UPDATE shopping SET seit='2026-12-01T00:00:00Z'")
+
+        def _kauf1802(tx, cid, menge):
+            with _c1802() as _c:
+                _c.execute("INSERT INTO transactions VALUES (?,?,34,1,?,?,5)",
+                           (tx, cid, menge, "2026-12-02T10:00:00Z"))
+
+        def _stand1802():
+            _st1802.shopping_kaeufe_abziehen()
+            return [_r["qty"] for _r in _st1802.list_shopping()]
+        _neu1802(100)
+        _kauf1802(200, 1, 30)
+        _a1802 = _stand1802()
+        _kauf1802(150, 2, 40)
+        eq("aa1802 der Kauf eines zweiten Charakters wird spaeter gemeldet und "
+           "traegt die KLEINERE Nummer: er wird trotzdem abgezogen, und keiner "
+           "doppelt", (_a1802, _stand1802(), _stand1802()), ([70], [30], [30]))
+        _neu1802(100)
+        _kauf1802(200, 1, 40)
+        _rid1802 = _st1802.list_shopping()[0]["id"]
+        _st1802.update_shopping(_rid1802, qty=60)
+        eq("aa1802 40 gekauft, selbst auf 60 gestellt, dann erst meldet EVE "
+           "den Kauf: es bleiben 60", _stand1802(), [60])
+        _neu1802(100)
+        with _c1802() as _c:
+            _c.execute("UPDATE shopping SET tx_bis=200, qty=70")
+        _kauf1802(200, 1, 30)
+        eq("aa1802 Zeile von vor dem Umbau: was schon abgezogen ist, zaehlt "
+           "nicht noch einmal", _stand1802(), [70])
+    finally:
+        _st1802._conn = _conn1802
+except Exception as _e1802:                             # pragma: no cover
+    import traceback as _tb1802
+    _fail.append(f"aa1802 Gekauftes abziehen: {type(_e1802).__name__}: {_e1802} | "
+                 + _tb1802.format_exc().splitlines()[-3].strip())
+
+
+# ---------------------------------------------------------------- (aa1801)
+# NICHTS NOCHMAL KAUFEN, WAS DA LIEGT ODER SCHON VERBAUT IST (emm1801,
+# Nutzer 28.12.2026: "finde mehr fehlerquellen, ich traue dem Braten nicht
+# ueber den ganzen Bauplan"). Seine zwei Plaene durchgespielt: (1) halbes Erz
+# reprocesst -> die Liste wollte das verarbeitete Erz nochmal; (2) Jobs vor
+# dem Reprocessing gestartet -> sie wollte die Minerale kaufen, obwohl das
+# Erz da lag; (3) verbautes Material deckte weiter Bau-Runs.
+try:
+    import random as _rnd1801
+    import eve_trader.reprocess as _R1801
+    from eve_trader.ui.main_window import MainWindow as _MW1801
+    # Zwei Erze liefern Mineral 34. Erz 1 ist verarbeitet, Erz 2 liegt noch da.
+    _s1801 = [{"erz": 1, "portionen": 10, "portion": 100, "menge": 1000,
+               "deckt": {34: 1000}},
+              {"erz": 2, "portionen": 10, "portion": 100, "menge": 1000,
+               "deckt": {34: 500, 35: 70}}]
+    _nd1801 = {34: 1500, 35: 70}
+    eq("aa1801 Erz 1 verarbeitet, Erz 2 im Hangar: Erz 1 wird nicht nochmal "
+       "verlangt", _R1801.schritte_rest_portionen(
+           _s1801, _nd1801, {34: 1000}, erz_da={2: 1000}),
+       {"repro|1": (0, 10), "repro|2": (10, 10)})
+    eq("aa1801 liegt von Erz 2 nur ein Teil da, deckt Erz 1 den Rest",
+       _R1801.schritte_rest_portionen(
+           _s1801[:1] + [dict(_s1801[1], deckt={34: 500})], {34: 1500},
+           {34: 1000}, erz_da={2: 450}),
+       {"repro|1": (3, 10), "repro|2": (4, 10)})
+    eq("aa1801 fehlt das Erz wirklich, bleibt es auf der Liste",
+       _R1801.schritte_rest_portionen(_s1801, _nd1801, {34: 1000},
+                                      erz_da={}),
+       {"repro|1": (5, 10), "repro|2": (10, 10)})
+    # ZUFALL: die Minerale reichen immer genauso weit wie ohne `erz_da`, und
+    # es wird nie Erz verlangt, solange liegendes Erz dasselbe geben kann.
+    _r1801 = _rnd1801.Random(1801)
+    _bad1801 = None
+    for _i1801 in range(3000):
+        _st1801, _rest1801, _da1801 = [], {}, {}
+        for _e1801 in range(_r1801.randint(1, 5)):
+            _p1801 = _r1801.randint(1, 40)
+            _st1801.append({"erz": 100 + _e1801, "portionen": _p1801,
+                            "portion": 100, "menge": 100 * _p1801,
+                            "deckt": {_m: _r1801.randint(1, 900) for _m in
+                                      _r1801.sample((34, 35, 36), 2)}})
+            _da1801[100 + _e1801] = _r1801.choice(
+                (0, 100 * _p1801, 50 * _p1801))
+        _bed1801 = {}
+        for _s in _st1801:
+            for _m, _q in _s["deckt"].items():
+                _bed1801[_m] = _bed1801.get(_m, 0) + _q
+        _bst1801 = {_m: _r1801.randint(0, _q) for _m, _q in _bed1801.items()}
+        _neu1801 = _R1801.schritte_rest_portionen(_st1801, _bed1801, _bst1801,
+                                                  erz_da=_da1801)
+        for _m, _q in _bed1801.items():
+            _hat = _bst1801[_m] + sum(
+                _s["deckt"].get(_m, 0) * _neu1801[f"repro|{_s['erz']}"][0]
+                // _s["portionen"] for _s in _st1801)
+            if _hat < _q:
+                _bad1801 = ("zu wenig", _st1801, _bst1801, _da1801, _neu1801)
+        if any(not 0 <= _a <= _b for _a, _b in _neu1801.values()):
+            _bad1801 = ("ausserhalb", _neu1801)
+        if _bad1801:
+            break
+    eq("aa1801 3000 Zufallsfaelle: jedes Mineral bleibt gedeckt, nie mehr "
+       "Portionen als geplant", _bad1801, None)
+
+    # (2) + (3) an den echten Methoden: eingefroren mit altem Bestand.
+    class _W1801(_MW1801):
+        def __init__(self, alt, heute, plan, pipeline=None):
+            self.settings = {"bau_saved_plans": []}
+            self._bd_open_plan_id = None
+            self._bd_frozen = {"ts": 1000.0}
+            self._bd_live_stock = dict(heute)
+            self._bd_opts = {"stock": {_t: max(alt.get(_t, 0),
+                                               heute.get(_t, 0))
+                                       for _t in set(alt) | set(heute)}}
+            self._bd_plan_ref = {"plan": plan}
+            self._bd_pipeline_live = dict(pipeline or {})
+            self._bd_active_jobs_alle = {}
+            self._bd_active_jobs_map = {}
+            self._bd_delivered_jobs = []
+            self._bd_recipes = None
+            self._bd_esi_stock_ts = None
+            self._bd_manual_stock = {}
+            self._fehler = []
+
+        def _rest_geliefert_jetzt(self):
+            return {}
+
+        def _log_exception(self, *a, **k):
+            self._fehler.append(a)
+
+    _pl1801 = {"build_runs": {10: 10}, "build_made": {10: 10},
+               "build_mats": {10: [[34, 1000]]},
+               "reprocess": {"schritte": [_s1801[0]]}}
+    _w1801 = _W1801({34: 5000}, {34: 0, 1: 1000}, _pl1801)
+    eq("aa1801 Minerale verbaut, Erz liegt da: der Schritt ist NICHT erledigt",
+       (_w1801._erz_bestand_lage(), _w1801._fehler),
+       ({"repro|1": (10, 10)}, []))
+    eq("aa1801 ... und der Bedarf nennt das Erz statt der Minerale",
+       _R1801.rest_anpassen({34: 1000}, [_s1801[0]], set(),
+                            teil=_w1801._erz_bestand_lage()), {1: 1000})
+    _v1801 = _W1801({10: 688}, {10: 675}, _pl1801)
+    eq("aa1801 Bau-Runs deckt nur, was heute da ist, nicht der Einfrier-Stand",
+       (_v1801._bestand_fuer_deckung(), _v1801._fehler), ({10: 675}, []))
+    _u1801 = _W1801({10: 500}, {10: 130}, _pl1801, pipeline={10: 100})
+    eq("aa1801 ... und Ware laufender Jobs zaehlt dabei nicht mit",
+       (_u1801._bestand_fuer_deckung(), _u1801._fehler), ({10: 30}, []))
+    # (emm1806) der EIGENE Ofen zaehlt: Hangar 130 inkl. 100 im Ofen, davon
+    # gehoeren 60 nachweislich diesem Plan -> 30 im Hangar + 60 = 90. Beim
+    # nicht eingefrorenen Plan wie bisher.
+
+    class _O1806(_W1801):
+        _eigene_pipeline = _MW1801._eigene_pipeline
+
+        def _jobs_karte_plan_gefiltert(self):
+            return True
+    _o1806 = _O1806({10: 500}, {10: 130}, _pl1801, pipeline={10: 100})
+    _o1806._bd_active_jobs_map = {10: [{"job_id": 1, "runs": 60}]}
+    _oa1806 = _o1806._bestand_fuer_deckung()
+    # ein Plan weiter unten beansprucht 500 davon: 60 aus dem Ofen bleiben
+    _o1806._bd_fest_teilung = ("None", {10: (0, 500)})
+    _ob1806 = _o1806._bestand_fuer_deckung()
+    _o1806._bd_frozen = None
+    _o1806._bd_fest_teilung = None
+    eq("aa1806 was im EIGENEN Ofen liegt, deckt offene Runs mit - Fremdes "
+       "nicht; ein Plan weiter unten nimmt nur vom Hangar",
+       (_oa1806, _ob1806, _o1806._bestand_fuer_deckung(), _o1806._fehler),
+       ({10: 90}, {10: 60}, {10: 400}, []))
+    # DER KREIS: Bestand -> Verbrauch -> Baufortschritt -> Bestand. Mit
+    # eigenem Job nach dem Hangar-Stand liefen die echten Methoden endlos.
+    class _K1801(_W1801):
+        _rest_geliefert_jetzt = _MW1801._rest_geliefert_jetzt
+    _k1801 = _K1801({34: 1000}, {34: 1000}, _pl1801)
+    _k1801._tiefe = 0
+
+    def _vns1801(seit=None):
+        _k1801._tiefe += 1
+        if _k1801._tiefe < 5:
+            _k1801._bestand_fuer_deckung()
+        return {34: 400}
+    _k1801._verbrauch_nach_stand = _vns1801
+    eq("aa1801 der Bestand fuer die Bau-Runs fragt nie nach dem Verbrauch, "
+       "der wieder den Baufortschritt fragt",
+       (_k1801._bestand_fuer_deckung(), _k1801._tiefe), ({34: 1000}, 0))
+    eq("aa1801 ... die Einkaufsliste zieht ihn weiter ab",
+       (_k1801._bd_echter_bestand().get(34), _k1801._tiefe), (600, 1))
+    _g1801 = _W1801({10: 0}, {10: 50}, _pl1801)
+    eq("aa1801 Zugekauftes deckt weiterhin (emm514)",
+       _g1801._bestand_fuer_deckung(), {10: 50})
+    check("aa1801 die Invention-Zeile nennt den echten Bestand",
+          "stock = self._bd_echter_bestand() or {}"
+          in open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
+          .split("Invention total (all items): ")[1][:900])
+except Exception as _e1801:                              # pragma: no cover
+    import traceback as _tb1801
+    _fail.append(f"aa1801 Bestand/Erz: {type(_e1801).__name__}: {_e1801} | "
+                 + _tb1801.format_exc().splitlines()[-3].strip())
+
+# ----------------------------------------------------------------- (aa1805)
+# REGIONAL, SOFORT-VERKAUF MIT FRACHT (28.12.2026, Pruefung Block 4): nur die
+# Stuecke zaehlen, die sich MIT Fracht lohnen.
+try:
+    from eve_trader import hubs as _hu1805
+    _d1805 = _hu1805.arbitrage(
+        {7: {"sell_orders": [(100.0, 50)], "sell_min": 100.0}},
+        {7: {"sell_min": 300.0, "buy_max": 200.0, "buy_qty": 40,
+             "sell_qty": 1, "buy_leiter": [(200.0, 5), (110.0, 35)]}},
+        {"sales_tax_pct": 0.0, "broker_fee_pct": 0.0}, {}, "instant")[0]
+    _f1805 = _hu1805.sofort_mit_fracht(_d1805, 30.0)
+    eq("aa1805 Fracht 30: von 40 Stueck lohnen sich 5 (Gebot 200) - Preis, "
+       "Gewinn und Menge gelten fuer diese 5; vorher Schnitt 121,25 - 30 = "
+       "Verlust, der Treffer fehlte",
+       (round(_d1805["profit_unit"], 4), _f1805["profit_unit"],
+        _f1805["target_buy"], _f1805["target_demand"], _f1805["margin"]),
+       (21.25, 100.0, 200.0, 5, 100.0))
+    check("aa1805 ohne Fracht, bei kleiner Fracht, ohne lohnendes Stueck und "
+          "mit eigener Sell-Order bleibt der Treffer, wie er ist",
+          all(_hu1805.sofort_mit_fracht(_x, _fr) is _x for _x, _fr in (
+              (_d1805, 0.0), (_d1805, 5.0), (_d1805, 500.0),
+              (dict(_d1805, modus="relist"), 30.0))))
+except Exception as _e1805:                              # pragma: no cover
+    import traceback as _tb1805
+    _fail.append(f"aa1805 Fracht: {type(_e1805).__name__}: {_e1805} | "
+                 + _tb1805.format_exc().splitlines()[-3].strip())
+
+# ---- aa1806: ANSPRUCH OHNE DIE TEILE, DIE DER PLAN NICHT MEHR BAUT ----
+_MH1806 = _H1338.MainWindowHelpers
+
+
+def _anspruch1806(belegt, **mehr):
+    _alt = _MH1806.__dict__["_belegt_fuer_plan"]
+    _MH1806._belegt_fuer_plan = staticmethod(lambda p: dict(belegt))
+    try:
+        return _MH1806.plan_anspruch_mitlaufend({
+            "id": 991806, "type_id": 99, "reserve": True,
+            "frozen": {"ts": 1000.0, "stock_seen_ts": 2000.0,
+                       "plan_snapshot": _MH1806._plan_snapshot_pack(dict({
+                           "build_runs": {99: 4, 10: 6, 11: 3},
+                           "build_made": {99: 4, 10: 60, 11: 30},
+                           "build_mats": {99: [(10, 60)],
+                                          10: [(11, 30), (1, 600)],
+                                          11: [(2, 90)]},
+                           "buy": {1: 600, 2: 90}}, **mehr))}})
+    finally:
+        _MH1806._belegt_fuer_plan = _alt
+
+
+eq("aa1806 zwei Plaene, ein Hangar: 3 von 4 Endprodukten laufen (mit "
+   "Teilen des anderen Plans), eigene Teile noch keine gebaut - der Plan "
+   "braucht noch 15 Teile = 2 von 6 Runs und haelt nur deren Material "
+   "fest (200 statt 600), auch bei der Vorstufe der Vorstufe (30 statt "
+   "90); ist alles gestartet, haelt er nichts mehr ausser dem Endprodukt",
+   (_anspruch1806({99: 3}), _anspruch1806({99: 4})),
+   ({99: 4, 10: 15, 11: 10, 1: 200, 2: 30}, {99: 4}))
+eq("aa1806 Gegenfaelle: noch nichts gebaut -> alles bleibt fest; 1 eigener "
+   "Run gebaut -> dasselbe Ziel (2 Runs offen), nie weniger; ist das Teil "
+   "auch ein Endprodukt des Buendels oder wird es reprocesst, bleibt sein "
+   "Material ganz fest",
+   (_anspruch1806({}), _anspruch1806({99: 3, 10: 1}).get(1),
+    _anspruch1806({99: 4}, buendel_enden={99: 4, 10: 5}).get(1),
+    _anspruch1806({99: 4}, reprocess={"schritte": [
+        {"erz": 10, "menge": 5, "built": True, "ausgang": {}}]}).get(1)),
+   ({99: 4, 10: 60, 11: 30, 1: 600, 2: 90}, 200, 600, 600))
+
+from eve_trader import lagerorte as _lo1806
+
+
+def _bedarf1806(geliefert):
+    return {t: sum(q for _l, q in v) for t, v in _lo1806.bedarf_aus_plaenen([{
+        "id": 991806, "type_id": 99, "label": "x", "reserve": True,
+        "frozen": {"ts": 1000.0, "plan_snapshot": _MH1806._plan_snapshot_pack({
+            "build_runs": {99: 4, 10: 6}, "build_made": {99: 4, 10: 60},
+            "build_mats": {99: [(10, 60)], 10: [(1, 600)]},
+            "buy": {1: 600}})}}], None,
+        {"991806": geliefert}).items()}
+
+
+eq("aa1806 Stock locations: ist das Schiff gestartet (mit Teilen eines "
+   "anderen Plans), braucht der Plan das Material seiner eigenen Teile "
+   "nicht mehr; 3 von 4 -> noch 2 von 6 Runs; noch nichts -> alles",
+   (_bedarf1806({99: 4}), _bedarf1806({99: 3}), _bedarf1806({})),
+   ({}, {1: 200}, {1: 600}))
+
+
+# ---- aa1810: SPEICHERN, WENN EIN ANDERES PROGRAMM DIE DATEI FESTHAELT ----
+import tempfile as _tf1810
+_c1810 = __import__("eve_trader.config", fromlist=["x"])
+_d1810 = _tf1810.mkdtemp(prefix="emm_aa1810_")
+_alt1810 = (_c1810.app_data_dir, _c1810.settings_path, _c1810._SPERRE_PAUSE_S,
+            _c1810.os.replace, _c1810._schreibe_settings)
+try:
+    _p1810 = os.path.join(_d1810, "settings.json")
+    _c1810.app_data_dir = lambda: _d1810
+    _c1810.settings_path = lambda: _p1810
+    _c1810._SPERRE_PAUSE_S = 0.001
+    _n1810 = {"n": 3}
+
+    def _gesperrt1810(a, b, _e=_alt1810[3]):
+        if _n1810["n"] > 0:
+            _n1810["n"] -= 1
+            raise PermissionError("gesperrt")
+        return _e(a, b)
+
+    def _lies1810():
+        try:
+            with open(_p1810, encoding="utf-8") as _f:
+                return __import__("json").load(_f).get("x")
+        except Exception as _e:
+            return type(_e).__name__
+    _c1810.os.replace = _gesperrt1810
+    try:
+        _c1810.save_settings({"x": 1})
+    except PermissionError:
+        pass
+    _c1810.os.replace = _alt1810[3]
+    eq("aa1810 eine kurz gesperrte settings.json: das Speichern wartet",
+       _lies1810(), 1)
+    # im Hintergrund gescheitert -> der Stand wird nachgeholt
+    def _kaputt1810(text):
+        raise OSError("voll")
+    _c1810._schreibe_settings = _kaputt1810
+    _c1810.save_settings_async({"x": 2})
+    _c1810.flush_settings()
+    _c1810._schreibe_settings = _alt1810[4]
+    _c1810.flush_settings()
+    eq("aa1810 im Hintergrund gescheitert: der naechste Anlass holt es nach",
+       _lies1810(), 2)
+    _c1810.save_settings({"x": 3})
+    _c1810.flush_settings()
+    eq("aa1810 ... und nie ueber einen neueren Stand", _lies1810(), 3)
+    # DER ABSCHIED DES FADENS: danach bekommt keiner mehr einen Stand hingelegt
+    _c1810.save_settings_async({"x": 4})
+    _w1810 = _c1810._schreib_faden
+    if _w1810 is not None:
+        _w1810.join(5)
+    eq("aa1810 der fertige Faden hat sich abgemeldet", _c1810._schreib_faden,
+       None)
+    # beim Start gesperrt und nicht beiseitezulegen: nie ueberschreiben
+    _c1810.defekte_settings_kopie = _p1810
+    _n1810["n"] = 99
+    _c1810.os.replace = _gesperrt1810
+    try:
+        _c1810.save_settings({"x": 5})
+    except OSError:
+        pass
+    eq("aa1810 beim Start nicht lesbar: die echten Einstellungen bleiben",
+       _lies1810(), 4)
+    _c1810.os.replace = _alt1810[3]
+    _c1810.save_settings({"x": 6})
+    eq("aa1810 ... sobald es geht, liegen sie als Kopie daneben",
+       (_lies1810(), sum(1 for _x in os.listdir(_d1810) if ".defekt-" in _x)),
+       (6, 1))
+finally:
+    (_c1810.app_data_dir, _c1810.settings_path, _c1810._SPERRE_PAUSE_S,
+     _c1810.os.replace, _c1810._schreibe_settings) = _alt1810
+    _c1810.defekte_settings_kopie = None
+    _c1810._schreib_offen["text"] = None
+    __import__("shutil").rmtree(_d1810, ignore_errors=True)
+
+
+# (aa1814) "FILL UP FREIGHTER" HOERT NICHT ZU FRUEH AUF: Munition mit winzigen
+# Kopien (die Notbremse der Schleife liess den Frachter zu 71 % leer) und ein
+# Plan, der in Portionen von 20 baut (dort kamen nach dem Nachstellen nur noch
+# 16 einzelne Kopien dazu: 12 % voll).
+try:
+    import math as _m1814
+    from eve_trader.ui.mw_helpers import (frachter_auffuellen as _fa1814,
+                                          frachter_kuerzen as _fk1814)
+
+    def _vol1814(je, batch, lager):
+        return lambda m: {"vol": max(0.0, sum(
+            je[_i] * _m1814.ceil(_q / batch) * batch
+            for _i, _q in m.items()) - lager), "kosten": 0.0}
+    _a1814 = _fa1814({1: 10, 2: 10}, {1: 1, 2: 1}, {1: 1.0, 2: 1.0},
+                     _vol1814({1: 1.0, 2: 0.5}, 1, 0), 350000.0)
+    eq("aa1814 Fracht: viele kleine Kopien fuellen den Frachter ganz, reihum",
+       (_a1814["mengen"], _a1814["fahrten"], round(_a1814["fuell_neu"], 3)),
+       ({1: 233333, 2: 233334}, 1, 1.0))
+    _je1814 = {1: 2, 2: 2, 3: 2500}
+    _b1814 = _fa1814({1: 18, 2: 18, 3: 23}, {1: 1, 2: 1, 3: 1},
+                     {1: 2.0, 2: 8.0, 3: 8.0}, _vol1814(_je1814, 20, 0),
+                     2502001.0)
+    check(f"aa1814 Fracht: auch in Bau-Portionen wird er voll, ohne neue Fahrt "
+          f"({_b1814['fuell_neu']:.2f}, {_b1814['fahrten']})",
+          _b1814["fuell_neu"] >= 0.98 and _b1814["fahrten"] == 1
+          and _vol1814(_je1814, 20, 0)(_b1814["mengen"])["vol"] <= 2502001.0)
+    # (emm1820) die Gegenprobe war BLIND: oben reicht schon das Nachstellen.
+    # Hier fuellt NUR das Nachlegen in Bloecken (ohne: 20 %).
+    _j1820 = {1: 2500, 2: 300, 3: 10}
+    _d1814 = _fa1814({1: 16, 2: 11, 3: 20}, {1: 1, 2: 1, 3: 1},
+                     {1: 5.0, 2: 5.0, 3: 6.0}, _vol1814(_j1820, 20, 0),
+                     929575.0)
+    check(f"aa1814 Fracht: nach dem Nachstellen legt er in Bloecken nach "
+          f"({_d1814['fuell_neu']:.2f}, {_d1814['fahrten']})",
+          _d1814["fuell_neu"] >= 0.98 and _d1814["fahrten"] == 1)
+    _c1814 = _fk1814({1: 14, 2: 23, 3: 26}, {1: 1, 2: 1, 3: 1},
+                     {1: 6.0, 2: 4.0, 3: 7.0},
+                     _vol1814({1: 20, 2: 20, 3: 300}, 1, 0), 5694.3)
+    check(f"aa1814 Fracht kuerzen: gibt zurueck, was noch passt, nie mehr als "
+          f"vorher ({_c1814['fuell_neu']:.3f})",
+          _c1814["fahrten"] == 1 and _c1814["fuell_neu"] > 0.99
+          and all(_n <= _v for _v, _n in _c1814["geaendert"].values()))
+except Exception as _e1814:
+    _fail.append(f"aa1814 Fracht: {type(_e1814).__name__}: {_e1814}")
+
+# (aa1815) DER REST, DEN KEIN HUB ANBIETET, MUSS AUCH GEFLOGEN WERDEN.
+try:
+    from eve_trader import industry as _i1815
+    _lt1815 = _i1815.multihub_leiter(
+        {"a": {7: [(10.0, 30)]}, "b": {7: [(12.0, 20)]}}, 7,
+        {"a": 100.0, "b": 0.0}, 0.01)
+    eq("aa1815 Multi-Hub: der Rest zaehlt beim Hub der teuersten Order",
+       _i1815.multihub_split_ganz(_lt1815, 80),
+       {"a": (30, 300.0, 330.0), "b": (50, 600.0, 600.0)})
+    eq("aa1815 Multi-Hub: reicht der Markt, ist alles wie bisher",
+       _i1815.multihub_split_ganz(_lt1815, 40),
+       _i1815.multihub_split(_lt1815, 40)[0])
+    eq("aa1815 Multi-Hub: die Einkaufsliste je Hub nimmt nur, was dort liegt",
+       _i1815.multihub_split(_lt1815, 80),
+       ({"a": (30, 300.0, 330.0), "b": (20, 240.0, 240.0)}, 30))
+except Exception as _e1815:
+    _fail.append(f"aa1815 Multi-Hub: {type(_e1815).__name__}: {_e1815}")
+
+# ---- aa1821: Haenger im Bauplan (28.12.2026, Nutzer: "pruefe die haenger") ----
+# Je Neurechnen wurde fuer JEDES Erz die ganze Skill-Liste JEDES Charakters
+# umgeschrieben (2,3 von 2,6 s). Dieselben Antworten, weniger Arbeit.
+try:
+    from eve_trader import industry as _I1821, reprocess as _R1821
+    _ids1821 = {"Reprocessing": 3385, "Reprocessing Efficiency": 3389}
+    eq("aa1821 Skill-Schluessel als Text und als Zahl geben denselben besten Charakter",
+       _I1821.bester_reprocess_char(
+           {"1": {"3385": 5, "3389": 4, "99": 2}, "2": {"3385": 5, "3389": 5}},
+           {}, _ids1821, 99),
+       _I1821.bester_reprocess_char(
+           {"1": {3385: 5, 3389: 4, 99: 2}, "2": {3385: 5, 3389: 5}},
+           {}, _ids1821, 99))
+
+    class _Zaehl1821(dict):
+        n = 0
+
+        def items(self):
+            _Zaehl1821.n += 1
+            return dict.items(self)
+    _I1821.bester_reprocess_char(
+        {"1": _Zaehl1821({"3385": 5, "3389": 5, "99": 1})}, {}, _ids1821, 99)
+    eq("aa1821 die Skill-Liste eines Charakters wird dabei nie ganz durchlaufen",
+       _Zaehl1821.n, 0)
+    _best1821, _ruf1821 = _I1821.bester_reprocess_char, []
+    try:
+        def _mit1821(a, b, c, skill):
+            _ruf1821.append(skill)
+            return _best1821(a, b, c, skill)
+        _I1821.bester_reprocess_char = _mit1821
+        _sk1821 = {"1": {3385: 5, 3389: 5, 98: 5}, "2": {3385: 5, 3389: 5, 99: 5}}
+        _f1821 = _R1821.ausbeute_funktion(
+            0.5, _sk1821, {}, _ids1821, {11: 98, 12: 98, 13: 99, 14: 99})
+        _wer1821 = [_f1821(_e)[1] for _e in (11, 12, 13, 14, 15)]
+    finally:
+        _I1821.bester_reprocess_char = _best1821
+    eq("aa1821 Ausbeute: jedes Erz bekommt SEINEN besten Charakter",
+       _wer1821, [1, 1, 2, 2, 1])
+    eq("aa1821 ... gerechnet wird je Erz-Skill einmal, nicht je Erz",
+       _ruf1821, [98, 99, None])
+    # die gemerkten Tabellen: wer die Antwort veraendert, veraendert nur seine
+    # (datiert 28.12.2026, emm1823) mit eigener Tabelle: ohne SDE daneben
+    # war `reprocess_map` leer, und die Pruefung lief gar nicht.
+    _smk1821 = _I1821._sde_merk
+    try:
+        _fest1821 = {1230: {"portion": 100, "out": {34: 400}}}
+        _I1821._sde_merk = lambda name, laden: _fest1821
+        _m1821 = _I1821.reprocess_map()
+        _m1821[1230]["out"].clear()
+        _m1821.pop(1230)
+        eq("aa1821 reprocess_map gibt eine Kopie heraus",
+           _I1821.reprocess_map(), {1230: {"portion": 100, "out": {34: 400}}})
+    finally:
+        _I1821._sde_merk = _smk1821
+    # cached_volumes: die Tabelle wird je Datei EINMAL angelegt - und eine
+    # unter demselben Namen ausgetauschte Datei wird bemerkt.
+    import tempfile as _tf1821, sqlite3 as _sq1821
+    from eve_trader import store as _st1821
+    _alt1821 = _st1821.config.db_path
+    _pf1821 = os.path.join(_tf1821.mkdtemp(), "l.db")
+    try:
+        _st1821.config.db_path = lambda: _pf1821
+        _st1821.save_volumes({34: 0.01})
+        _erst1821 = _st1821.cached_volumes([34, 35])
+        with _sq1821.connect(_pf1821) as _c1821:
+            _c1821.execute("DROP TABLE type_volumes")
+        _c1821.close()
+        _danach1821 = _st1821.cached_volumes([34])
+        try:
+            _st1821.save_volumes({34: 2.0})
+        except _sq1821.OperationalError:
+            pass                        # die Pruefung darunter sagt es
+        eq("aa1821 Volumen-Merker: gelesen, nach Austausch der Datei leer statt Absturz, "
+           "danach wieder da",
+           (_erst1821, _danach1821, _st1821.cached_volumes([34])),
+           ({34: 0.01}, {}, {34: 2.0}))
+    finally:
+        _st1821.config.db_path = _alt1821
+except Exception as _e1821:                              # pragma: no cover
+    _fail.append(f"aa1821 Haenger: {type(_e1821).__name__}: {_e1821}")
+_pf1821 = _fn_src("_reload_saved_plans")
+check("aa1821 My build plans: die leere Liste haengt, BEVOR Karten hineinkommen",
+      # datiert 29.12.2026 (emm1850): haengt ueber `mittig_rollen`
+      0 < _pf1821.find("_scroll = mittig_rollen(_liste,")
+      < _pf1821.find("lv.addWidget(_scroll")
+      < _pf1821.find("_centered(c, "))
+# ---------------------------------------------------------------- (aa1822)
+# DER START OHNE RUCKELN. Nutzer 28.12.2026: "Portfolio haenger beheben ...
+# ich moechte einen smoothen start mit den animations". Gerechnet und
+# gezeichnet wird in kleinen Teilen; zu sehen ist nie ein halber Stand.
+try:
+    import ast as _ast1822, random as _rn1822
+    _mwq1822 = "\n".join(_src_zeilen())
+    from eve_trader import market as _m1822
+    _t1822 = _ast1822.parse(_mwq1822)
+    _fn1822 = {}
+    for _k1822 in _ast1822.walk(_t1822):
+        if isinstance(_k1822, _ast1822.FunctionDef):
+            _fn1822.setdefault(_k1822.name, _k1822)
+
+    def _setzt1822(name, bis=10 ** 9):
+        """Welche `self._...` setzt die Methode (bis zu dieser Zeile)?"""
+        _r = set()
+        for _k in _ast1822.walk(_fn1822[name]):
+            if not isinstance(_k, (_ast1822.Assign, _ast1822.AugAssign,
+                                   _ast1822.AnnAssign)) or _k.lineno >= bis:
+                continue
+            for _z in (_k.targets if isinstance(_k, _ast1822.Assign)
+                       else [_k.target]):
+                _r |= {_a.attr for _a in _ast1822.walk(_z)
+                       if isinstance(_a, _ast1822.Attribute)
+                       and isinstance(_a.ctx, _ast1822.Store)
+                       and isinstance(_a.value, _ast1822.Name)
+                       and _a.value.id == "self"}
+        return _r
+
+    def _liste1822(name):
+        for _k in _ast1822.walk(_t1822):
+            if (isinstance(_k, _ast1822.Assign)
+                    and isinstance(_k.targets[0], _ast1822.Name)
+                    and _k.targets[0].id == name):
+                return set(_ast1822.literal_eval(_k.value))
+        return set()
+    _ende1822 = [_k.lineno for _k in _ast1822.walk(_fn1822["_recompute_teile"])
+                 if isinstance(_k, _ast1822.Constant) and _k.value == "done"]
+    _alles1822 = (_setzt1822("_recompute_teile", _ende1822[0])
+                  | _setzt1822("_order_abgleich_teile")
+                  | _setzt1822("_kaufgebuehr_karte_teile")
+                  | _setzt1822("_tx_mit_kaufgebuehr")
+                  | _setzt1822("_fracht_karte_teile"))
+    # `_name_fix_attempted` ist nur die Notiz "Namen schon nachgefragt".
+    eq("aa1822 jede Groesse, die das Neurechnen setzt, ist unterwegs verdeckt "
+       "(sonst mischt jemand alte und neue Zahlen)",
+       (sorted(_alles1822 - _liste1822("_RECHNUNG_VERDECKT")
+               - {"_name_fix_attempted"}), len(_alles1822) > 15), ([], True))
+    eq("aa1822 dasselbe beim Zeichnen des Portfolios",
+       sorted(_setzt1822("_render_portfolio_teile")
+              - _liste1822("_PF_VERDECKT")
+              # ein Zeit-Merker; die Zahl der Kachel wechselt mit der Kachel
+              - {"_hub_preis_merk", "_pf_welt_pl"}), [])
+    # die Rechnungen in `market`: eine Rechnung, zwei Gangarten
+    _z1822 = _rn1822.Random(1822)
+    _tx1822 = [{"transaction_id": _i, "character_id": _z1822.choice((1, 2)),
+                "type_id": _z1822.choice((34, 35, 36)),
+                "is_buy": _z1822.random() < .6,
+                "quantity": _z1822.randint(1, 40),
+                "unit_price": _z1822.choice((10.0, 12.0)),
+                "date": f"2026-10-{1 + _i % 28:02d}T10:00:00Z",
+                "location_id": _z1822.choice((60003760, 60008494))}
+               for _i in range(2400)]
+    _or1822 = [{"order_id": _i, "character_id": 1 + _i % 2,
+                "type_id": 34 + _i % 3, "price": 20.0, "volume_total": 9,
+                "volume_remain": 9, "issued": "2026-10-20T10:00:00Z",
+                "duration": 90, "location_id": 60003760}
+               for _i in range(120)]
+    # ein Kauf, der genau zu einer Order passt, und eine Kauf-Order dazu
+    _tx1822.append({"transaction_id": 9001, "character_id": 1, "type_id": 40,
+                    "is_buy": True, "quantity": 7, "unit_price": 10.0,
+                    "date": "2026-10-19T10:00:00Z", "location_id": 60008494})
+    _or1822.append(dict(_or1822[0], order_id=9002, character_id=1,
+                        type_id=40, volume_total=7, volume_remain=7))
+    _ko1822 = [dict(_or1822[-1], price=10.0, volume_total=9, volume_remain=0,
+                    issued="2026-10-18T10:00:00Z")]
+    _bu1822 = [{"character_id": 1, "date": "2026-10-20T10:00:00Z",
+                "amount": -9.0}] * 1200
+    _rufe1822 = {
+        "realized_trades": ((_tx1822, .03, .01), {}),
+        "fracht_je_item": ((_tx1822, {60003760}, 500, {34: 1.0}), {}),
+        "order_kauf_abgleich": ((_or1822, _tx1822), {"eigene": True}),
+        "order_kauf_abgleich_rollen": ((_or1822, _tx1822),
+                                       {"rollen": {1: "both"}}),
+        "kaufgebuehr_je_kauf": ((_tx1822, _ko1822, lambda c, o: .01,
+                                 _bu1822), {}),
+    }
+    for _n1822, (_a1822, _k1822) in _rufe1822.items():
+        _gen1822, _halt1822 = getattr(
+            _m1822, _n1822 + "_teile")(*_a1822, **_k1822), 0
+        while True:
+            try:
+                next(_gen1822)
+                _halt1822 += 1
+            except StopIteration as _x1822:
+                _erg1822 = _x1822.value
+                break
+        eq(f"aa1822 {_n1822}: in Teilen dasselbe wie in einem Zug, und sie "
+           f"haelt unterwegs an",
+           (repr(_erg1822) == repr(getattr(_m1822, _n1822)(*_a1822, **_k1822)),
+            bool(_erg1822), _halt1822 >= 3), (True, True, True))
+    # der Vorschlag beim Tippen: nur was gezeigt wird, wird sortiert - die
+    # Reihenfolge bleibt (genauer Name, dann Alphabet)
+    from eve_trader.ui.mw_basis import such_treffer as _st1822
+    eq("aa1822 Vorschlaege beim Tippen bleiben in derselben Reihenfolge",
+       (_st1822(["Rhea Blueprint", "Warhead", "Rhea", "A Rhea", "rhea x"],
+                "rhea"), _st1822(["Warhead", "A Rhea"], "rhea"),
+        _st1822(["Warhead", "Cat"], "dog"), _st1822(["Warhead"], "head")),
+       (["Rhea", "Rhea Blueprint", "rhea x"], ["A Rhea"], [], ["Warhead"]))
+except Exception as _e1822:                              # pragma: no cover
+    _fail.append(f"aa1822 Start in Teilen: {type(_e1822).__name__}: {_e1822}")
+check("aa1822 was von selbst nachkommt (Jahrespreise, Normalpreise, Bilder, "
+      "Ortsnamen), zeichnet das Portfolio in Teilen",
+      _mwq1822.count("self._render_portfolio_sanft()") >= 4
+      and "_icon_prefetch_pending(self._render_portfolio_sanft)"
+      in _fn_src("_render_portfolio_teile"))
+check("aa1822 die Doctrine-Schaetzung wartet, bis MoMa Ruhe hat - beim "
+      "Oeffnen der Seite kommt sie sofort",
+      "QTimer.singleShot(45000, lambda: self._ms_est_wenn_ruhig())" in _mwq1822
+      and "self._ms_est_wenn_ruhig()" in _fn_src("_hintergrund_laden_zeigen")
+      and "self._ms_est_nachholen()" in _fn_src("_on_tab_changed"))
+
+
+# ==================================================== (aa1825)
+# DER START AB DEM DOPPELKLICK (28.12.2026, Nutzer: "also ich fand den start
+# jetzt gar nicht smooth")
+_ma1825 = open("main.py", encoding="utf-8").read()
+_mm1825 = open(os.path.join("eve_trader", "__main__.py"), encoding="utf-8").read()
+_mw1825 = open(os.path.join("eve_trader", "ui", "main_window.py"),
+               encoding="utf-8").read()
+eq("aa1825 das Startbild kommt vor allem, was dauert",
+   0 < _ma1825.find("start_bild.zeigen()")
+   < _ma1825.find("from eve_trader.__main__ import main"), True)
+eq("aa1825 der Programm-Waechter kommt erst nach dem Fensterbau, und es gibt "
+   "nur einen",
+   (0 < _mm1825.find("    win = MainWindow()")
+    < _mm1825.find("app.installEventFilter("),
+    _mm1825.count("app.installEventFilter(")), (True, 1))
+eq("aa1825 die Huelle des Fensters steht vor der ersten Seite (sonst "
+   "gestaltet Qt alle Seiten dreimal)",
+   (0 < _mw1825.find("self.setCentralWidget(self._huelle)")
+    < _mw1825.find("        self._build_portfolio_tab()"),
+    _mw1825.count("self.setCentralWidget(")), (True, 1))
+# (30.12.2026) eine aeltere Testdatenbank bekommt den Index wie beim Nutzer:
+# beim Start des Programms
+_store151.init_db()
+with _store151._conn() as _c1825:
+    _pl1825 = " ".join(str(tuple(_z)) for _z in _c1825.execute(
+        "EXPLAIN QUERY PLAN SELECT MAX(updated_at) AS u FROM market_snapshot "
+        "WHERE source=?", ("hub:1",)))
+eq("aa1825 das Alter des Scans liest nicht alle Zeilen",
+   "idx_snapshot_alter" in _pl1825, True)
+# ---- aa1827: FLUESSIG LADEN (emm1827, Nutzer 28.12.2026: "also ich fand den
+# start jetzt gar nicht smooth", "ja beheben") ----
+import tempfile as _tf1827
+_db1827 = _store151.config.db_path
+_dir1827 = _tf1827.mkdtemp()
+try:
+    _store151.config.db_path = lambda: os.path.join(_dir1827, "aa1827.db")
+    _store151.init_db()
+    _bu1827 = [{"journal_id": _i, "date": f"2026-01-01T{_i // 3600:02d}:"
+                f"{_i // 60 % 60:02d}:{_i % 60:02d}Z",
+                "ref_type": ("brokers_fee", "scc_surcharge", "transaction_tax")
+                [_i % 3], "amount": -(_i + 0.1) / 3} for _i in range(1, 4001)]
+    _s1827 = [_store151.journal_siegel()]
+    _store151.save_journal(7, _bu1827)
+    _s1827.append(_store151.journal_siegel())
+    _g1827 = _store151.gebuehr_buchungen_seit("2026-01-01T00:10:00Z")
+    eq("aa1827 lesen in Stuecken: ueber die Grenze von 1'000 Zeilen hinweg "
+       "alles da, in der Reihenfolge der Datenbank, jede Zahl exakt",
+       _g1827, [{"character_id": 7, "date": _b["date"],
+                 "ref_type": _b["ref_type"], "amount": _b["amount"]}
+                for _b in _bu1827 if _b["ref_type"] != "transaction_tax"
+                and _b["date"] >= "2026-01-01T00:10:00Z"])
+    _store151.save_journal(8, _bu1827[:1])
+    _s1827.append(_store151.journal_siegel())
+    eq("aa1827 das Siegel der Wallet-Buchungen aendert sich mit jeder neuen, "
+       "sonst nicht", (len(set(_s1827)), _store151.journal_siegel()
+                       == _s1827[-1]), (3, True))
+    _h1827 = [{"date": f"2026-{_m:02d}-{_t:02d}", "average": 1 / 3 + _t,
+               "highest": 7, "lowest": 0.1 + 0.2, "volume": 10 ** 12 + _t,
+               "order_count": None if _t == 3 else _t}
+              for _m in (1, 2) for _t in range(1, 29)]
+    _genau1827 = []
+    for _w1827 in (True, False):
+        _store151._REIN_GENAU[0] = _w1827 or False
+        _tid1827 = 5 if _w1827 else 6
+        _store151.save_history(_tid1827, _h1827)
+        _store151.save_history(_tid1827, [dict(_h1827[0], volume=4)])
+        with _store151._conn() as _c1827:
+            _genau1827.append([tuple(_z) for _z in _c1827.execute(
+                "SELECT date,average,typeof(average),highest,typeof(highest),"
+                "lowest,volume,typeof(volume),order_count FROM history "
+                "WHERE type_id=? ORDER BY date", (_tid1827,))])
+    _store151._REIN_GENAU[0] = None
+    with _store151._conn() as _c1827:
+        _kann1827 = _store151._rein_genau(_c1827)
+    _soll1827 = [dict(_z) for _z in _h1827]
+    _soll1827[0]["volume"] = 4
+    eq("aa1827 Historie in einem Zug geschrieben: Zeile fuer Zeile dasselbe wie "
+       "auf dem alten Weg, neuer Wert ersetzt den alten; alle drei Lesewege "
+       "geben genau das zurueck",
+       (_kann1827, _genau1827[0] == _genau1827[1], len(_genau1827[0]),
+        list(_store151.get_history(5)) == _soll1827,
+        list(_store151.get_histories([5, 9])[5]) == _soll1827,
+        list(_store151.get_histories([5, 9])[9]),
+        list(_store151.get_histories_ende([5], tage=3)[5]) == _soll1827[-3:]),
+       (True, True, 56, True, True, [], True))
+finally:
+    _store151.config.db_path = _db1827
+_r1827 = _sp1084.run([sys.executable, "-c", (
+    "import os, sys, gc, weakref\n"
+    "os.environ['QT_QPA_PLATFORM'] = 'offscreen'\n"
+    "sys.path.insert(0, os.getcwd())\n"
+    "from eve_trader import gc_wache as g\n"
+    "gc.disable(); gc.collect()\n"
+    "class K: pass\n"
+    "def muell():\n"
+    "    a = K(); a.ich = a; return weakref.ref(a)\n"
+    "aus = []\n"
+    "g._keiner_sieht_zu = lambda: False\n"
+    "w = muell(); viel = [[i] for i in range(g.VIEL_NEU + 10)]\n"
+    "g.sammeln(); aus.append((w() is None, gc.get_freeze_count() > g.VIEL_NEU))\n"
+    "for _i in range(g.VOLL_JEDE + 5): g.sammeln()\n"
+    "aus.append(w() is None)\n"
+    "g._keiner_sieht_zu = lambda: True\n"
+    "g.sammeln(); aus.append((w() is None, gc.get_freeze_count()))\n"
+    "g._keiner_sieht_zu = lambda: False\n"
+    "w = muell(); viel2 = [[i] for i in range(g.VIEL_NEU + 10)]\n"
+    "n = 0\n"
+    "while w() is not None and n < 1000: g.sammeln(); n += 1\n"
+    "aus.append(n == g.VOLL_SPAET)\n"
+    "print(aus)\n")], cwd=_ROOT, capture_output=True, text=True, timeout=120)
+eq("aa1827 Speicherbereinigung: kommt sehr viel auf einmal dazu, wird es nur "
+   "beiseitegelegt; die volle Runde wartet, bis niemand zusieht, und kommt "
+   "spaetestens nach zehn Minuten - dann ist auch das Beiseitegelegte dran",
+   (_r1827.stdout or "").strip() or (_r1827.stderr or "")[-300:],
+   "[(False, True), False, (True, 0), True]")
+
+# ---- aa1830: DER START HAENGT NICHT MEHR AN EINZELNEN SCHRITTEN ----
+try:
+    import ast as _ast1830
+    import json as _js1830
+    import random as _rn1830
+    from eve_trader import config as _cf1830
+    from eve_trader import market as _mk1830
+    _z1830 = _rn1830.Random(1830)
+
+    def _ding1830(tiefe):
+        _w = _z1830.random()
+        if tiefe <= 0 or _w < .4:
+            return _z1830.choice([1, -2.5, "a,b]}", "\u00e4\"\n", None, True, "",
+                                  1e300])
+        if _w < .7:
+            return [_ding1830(tiefe - 1) for _ in range(_z1830.randint(0, 4))]
+        return {_z1830.choice("abcdef"): _ding1830(tiefe - 1)
+                for _ in range(_z1830.randint(0, 4))}
+    _gut1830 = 0
+    for _i in range(400):
+        _w1830 = [_ding1830(4) for _ in range(3)]
+        _s1830 = _js1830.dumps(_w1830, indent=_z1830.choice((None, 1)))
+        for _t1830 in (0, 1, 2, 5):
+            _gut1830 += (_cf1830._json_in_teilen(_s1830, 0, _t1830)
+                         == (_w1830, len(_s1830)))
+    eq("aa1830 das Archiv in Stuecken gelesen ist dasselbe wie am Stueck",
+       _gut1830, 1600)
+    _kaputt1830 = []
+    for _s1830 in ('{"a":1,}', '[1 2]', '{"a" 1}', '{1:2}', '[1', '{"a":1',
+                   '[,1]', '[1,]'):
+        try:
+            _cf1830._json_in_teilen(_s1830, 0, 3)
+            _kaputt1830.append(_s1830)
+        except (ValueError, IndexError):
+            pass
+    eq("aa1830 kaputter Text gilt nie als gelesen", _kaputt1830, [])
+    _tx1830 = [{"transaction_id": _z1830.choice((None, 1, 2, _i)),
+                "date": f"2026-10-0{_z1830.randint(1, 3)}T10:00:00Z",
+                "is_buy": _z1830.random() < .5, "nr": _i}
+               for _i in range(3000)]
+    eq("aa1830 in Teilen sortiert ist dieselbe Reihenfolge, auch bei "
+       "Gleichstand",
+       [_x["nr"] for _x in _mk1830.ganz(_mk1830._nach_folge_teile(_tx1830))],
+       [_x["nr"] for _x in sorted(_tx1830, key=_mk1830._tx_folge)])
+    # In den Helfer-Faden darf nur, was nichts am Fenster liest oder setzt
+    _fremd1830, _zahl1830 = [], 0
+    for _k1830 in _ast1830.walk(_ast1830.parse(open(
+            "eve_trader/ui/main_window.py", encoding="utf-8").read())):
+        if (isinstance(_k1830, _ast1830.Call)
+                and isinstance(_k1830.func, _ast1830.Attribute)
+                and _k1830.func.attr == "_neben"):
+            _zahl1830 += 1
+            _fremd1830.append(_ast1830.unparse(_k1830.args[0]))
+    eq("aa1830 neben dem Fenster laufen nur Rechnungen aus store und market",
+       (sorted({_f for _f in _fremd1830
+                if not _f.startswith(("store.", "market."))}),
+        _zahl1830 >= 25),
+       (["_tx_je_char1830", "self._gewinn_zeitraum"], True))
+    check("aa1830 ... und `_gewinn_zeitraum` liest wirklich nichts am Fenster",
+          "self." not in _fn_src("_gewinn_zeitraum").split('"""')[2])
+except Exception as _x1830:
+    check("aa1830 Start ohne lange Schritte: " + type(_x1830).__name__ + ": "
+          + str(_x1830), False)
+
+
+# ---- aa1831: DREI ANZEIGEN, EINE ZAHL (29.12.2026) ----
+# NUTZER: "Shopping List zeigt Decryptoren und Datacores die es zu kaufen gilt
+# fuer den buildplan 2, Stock locations allerdings sagt ich brauche nichts zu
+# kaufne. Der multibuild Plan selbst will 4 ITems einkaufen."
+try:
+    for _k, _v in (("job_zuordnung_setzen", lambda j, p, t, r, q, ts=None:
+                    _Z1647.__setitem__(int(j), {
+                        "plan_id": str(p), "type_id": int(t), "runs": int(r),
+                        "quelle": q, "ts": float(ts or _jetzt1639)}) or True),
+                   ("job_zuordnung_fuer_plan", lambda p: {
+                       _j: dict(_e) for _j, _e in _Z1647.items()
+                       if _e["plan_id"] == str(p)}),
+                   ("job_zuordnung_alle", lambda: {
+                       _j: _e["plan_id"] for _j, _e in _Z1647.items()}),
+                   ("asset_snapshot_info", lambda *a, **k: {}),
+                   ("run_klicks_fuer_plan", lambda p, aelter_als=None: []),
+                   ("run_klicks_andere", lambda p, aelter_als=None: [])):
+        setattr(_st1639, _k, _v)
+    # (1) DIE ZEITLUECKE: beim Abruf laeuft der Job von Plan 1 noch, Sekunden
+    # spaeter ist er nach der Uhr fertig. Plan 2 hat seine 30 gekauft.
+    _e1831 = []
+    for _gez in (True, False):
+        _leer1647((1, 1, 10, 5, "klick", _jetzt1639 - 3600))
+        _j = _j1647(1, 10, 5, _jetzt1639 - 3600, _jetzt1639 + 1)
+        _w = _W1647(_ab1647(), 2, {10: 30}, [_j])
+        _j["end_date"] = _iso1639(_jetzt1639 - 1)      # ... und nun fertig
+        # was `_bestand_uebernehmen` aus `gezaehlt` macht (b1647 prueft es)
+        _w._bd_ready_offen = {1} if _gez else set()
+        _w._recompute_bd_stock()
+        _e1831.append(_w.fehlt())
+    eq("aa1831 der Job von Plan 1 wird kurz NACH dem Abruf fertig: Plan 2 "
+       "fehlt nichts (ohne die Marke waeren es genau seine 30)",
+       _e1831, [{}, {10: 30}])
+
+    # (2) STOCK LOCATIONS: der gemerkte Rest an Datacores/Decryptoren
+    from eve_trader import lagerorte as _L1831
+
+    def _p1831(_id, mats, frozen_ts=None, **kw):
+        _p = _pl1647(_id, {10: 5, 100: 1}, {10: 50, 100: 1},
+                     {10: [(1, 50)], 100: [(10, 50)]}, {1: 50})
+        _p["frozen"]["plan_snapshot"] = dict(
+            _MH1639._plan_snapshot_unpack(_p["frozen"]["plan_snapshot"]),
+            inv_buy={"501": 20})
+        if mats is not None:
+            _p["inv_rest_stand"] = dict({
+                "frozen_ts": _frost1639 if frozen_ts is None else frozen_ts,
+                "jobs_ts": _frost1639 + 100, "gel_ts": _frost1639 + 100,
+                "mats": mats}, **kw)
+        return _p
+    _gb1831 = {1: {"plan_id": 1, "type_id": 10, "runs": 5}}   # baut schon
+
+    def _bed1831(plaene, zu=None, **kw):
+        _b = _L1831.bedarf_aus_plaenen(plaene, zu, **kw)
+        return [_n for _x, _n in _b.get(501, [])]
+    eq("aa1831 beide Plaene bauen schon und brauchen laut eigenem Stand noch "
+       "113 und 413 Decryptoren: beide stehen im Bedarf",
+       _bed1831([_p1831(1, {"501": 113}), _p1831(2, {"501": 413})], _gb1831),
+       [113, 413])
+    eq("aa1831 alles erfunden (Stand 0) -> nichts, auch wenn noch nichts "
+       "gebaut ist; ohne Stand oder mit dem eines frueheren Einfrierens gilt "
+       "die alte Regel (baut er schon: nichts, sonst alles)",
+       ([_bed1831([_p1831(1, {"501": 0})], _z) for _z in (_gb1831, None)],
+        [[_bed1831([_p1831(1, _m, _f)], _z) for _z in (_gb1831, None)]
+         for _m, _f in ((None, None), ({"501": 9}, 1.0))]),
+       ([[], []], [[[], [20]], [[], [20]]]))
+
+    # (3) ... nachgefuehrt um die Invention-Jobs seit dem Stand
+    def _i1831(jid, runs, start, geliefert=None, ok=0, bpc=9010):
+        _j = {"job_id": jid, "activity_id": 8, "product_type_id": bpc,
+              "runs": runs, "start_date": _iso1639(_frost1639 + start),
+              "status": "active"}
+        if geliefert is not None:
+            _j.update(status="delivered", successful_runs=ok,
+                      completed_date=_iso1639(_frost1639 + geliefert))
+        return _j
+
+    def _rest1831(jobs, n=1):
+        _r = _L1831.inv_rest_je_plan(
+            [_p1831(_k + 1, {"501": 40}) for _k in range(n)], jobs,
+            lambda _t: _t + 9000, lambda _bp, _p: [(501, 2)],
+            _MH1639._iso_job_ts)
+        return [_r[str(_k + 1)][501] for _k in range(n)]
+    eq("aa1831 seit dem Stand: 5 Versuche gestartet (-10); vorher gestartet, "
+       "danach 3 von 5 fehlgeschlagen (+6); beides (-10 +6); fremde Blaupause, "
+       "schon gezaehlt: nichts; nie unter 0",
+       [_rest1831([_x])[0] for _x in (
+           _i1831(1, 5, 200), _i1831(1, 5, 50, 300, 2),
+           _i1831(1, 5, 200, 300, 2), _i1831(1, 5, 200, bpc=9077),
+           _i1831(1, 5, 50, 60, 2), _i1831(1, 50, 200))],
+       [30, 46, 36, 40, 40, 0])
+    eq("aa1831 erfinden zwei Plaene dasselbe, bezahlt ein Job nur EINEN - ein "
+       "Fehlschlag macht beide wieder groesser (Regel 3)",
+       (_rest1831([_i1831(1, 5, 200)], 2),
+        _rest1831([_i1831(1, 5, 50, 300, 2)], 2)), ([30, 40], [46, 46]))
+    # (3b) (emm1866) WAEHREND EINER INVENTION-RUNDE dieselbe Zahl wie die
+    # Shopping list. Nutzer 29.12.2026 zu "Nur Datacores und Decryptoren
+    # koennen dort hoeher stehen": "also noch nicht gefixt oder gehts nicht?"
+    def _runde1866(jobs, offen=0, runde=6):
+        _p = _p1831(1, {"501": 40}, runde={
+            "mats": {"501": runde}, "offen": offen, "gel_ts": _frost1639 + 100})
+        _r = _L1831.inv_rest_je_plan(
+            [_p], jobs, lambda _t: _t + 9000, lambda _bp, _p: [(501, 2)],
+            _MH1639._iso_job_ts)
+        return _r["1"][501]
+    _weg1866 = _i1831(1, 5, 50, 300, 2)         # danach geliefert, 3 daneben
+    _lauf1866 = _i1831(2, 5, 60)                # laeuft noch
+    eq("aa1866 solange die Runde laeuft (Job laeuft, noch etwas zu starten "
+       "oder nichts Neues geliefert), gilt die Zahl der Shopping list; "
+       "gestartete Versuche gehen ab",
+       (_runde1866([]), _runde1866([_lauf1866]),
+        _runde1866([_weg1866, _lauf1866]), _runde1866([_weg1866], offen=3),
+        _runde1866([_weg1866, _i1831(3, 2, 200)], offen=3)),
+       (6, 6, 6, 6, 2))
+    eq("aa1866 ist die Runde durch, zaehlt alles samt den neuen Fehlschlaegen, "
+       "auch wenn der Plan seither zu war; Jobs anderer Blaupausen halten "
+       "die Runde nicht offen",
+       (_runde1866([_weg1866]),
+        _runde1866([_weg1866, _i1831(4, 5, 60, bpc=9077)])), (46, 46))
+
+    # (4) welche Ware zeigt der Hangar noch nicht?
+    def _ofen1831(j, liste, hangar):
+        return sorted(_L1831.jobs_nicht_im_hangar(
+            {7: [j]}, {7: liste}, {7: hangar}, _MH1639._iso_job_ts,
+            _jetzt1639))
+    _la = _j1647(1, 10, 5, _jetzt1639 - 3600, _jetzt1639 + 600)
+    _fe = _j1647(1, 10, 5, _jetzt1639 - 3600, _jetzt1639 - 600)
+    _ge = _j1647(1, 10, 5, _jetzt1639 - 3600, geliefert=_jetzt1639 - 600)
+    eq("aa1831 im Ofen: laufend; fertig laut Job-Liste, die juenger ist als "
+       "der Hangar; nach dem Hangar-Stand abgeliefert. NICHT: Liste aelter "
+       "oder Stand unbekannt; vor dem Hangar-Stand abgeliefert",
+       [_ofen1831(_la, None, None), _ofen1831(_fe, _jetzt1639, _jetzt1639 - 9),
+        _ofen1831(_ge, _jetzt1639, _jetzt1639 - 900),
+        _ofen1831(_fe, _jetzt1639 - 9, _jetzt1639), _ofen1831(_fe, None, None),
+        _ofen1831(_ge, _jetzt1639, _jetzt1639 - 60),
+        _ofen1831(_ge, _jetzt1639, None)],
+       [[1], [1], [1], [], [], [], []])
+except Exception as _e1831:                              # pragma: no cover
+    import traceback as _tb1831
+    _fail.append(f"aa1831: {type(_e1831).__name__}: {_e1831} | "
+                 + _tb1831.format_exc().splitlines()[-3].strip())
+finally:
+    for _k, _v in _alt1647.items():
+        setattr(_st1639, _k, _v)
+
+# ---------------------------------------------------------------------------
+# (aa1842) MENGEN-MERKER: dieselbe Menge wird je Neurechnen nur einmal
+# gerechnet (Nutzer 29.12.2026: "Dann schau wo der Bauplan haengt").
+try:
+    from eve_trader import industry as _I1842
+    _echt1842, _ruf1842 = _I1842._menge_fuer_runs, []
+    try:
+        _I1842._menge_fuer_runs = lambda r, t, m, n: (
+            _ruf1842.append(1) or (None if n == 9 else r["f"] * n))
+        _r1, _r2 = {"f": 2}, {"f": 3}
+        _frag = lambda: [_I1842.menge_fuer_runs(*_a) for _a in (
+            (_r1, 1, 5, 4), (_r1, 1, 5, 4), (_r2, 1, 5, 4), (_r1, 1, 5, 9),
+            (_r1, 1, 5, 9), (_r1, 1, 6, 4), (_r1, 2, 5, 4))]
+        _I1842.mengen_merken(True)
+        _an1842 = (_frag(), len(_ruf1842))
+        _I1842.mengen_merken(False)
+        del _ruf1842[:]
+        _aus1842 = (_frag(), len(_ruf1842), _I1842._mengen_merk1842)
+    finally:
+        _I1842._menge_fuer_runs = _echt1842
+        _I1842.mengen_merken(False)
+    eq("aa1842 Mengen-Merker: gleiche Zahlen, Bekanntes nur einmal gerechnet "
+       "(je Regel, Item, Material, Runs), 'unbekannt' wird nicht gemerkt, "
+       "danach ist er weg", (_an1842, _aus1842),
+       (([8, 8, 12, None, None, 8, 8], 6),
+        ([8, 8, 12, None, None, 8, 8], 7, None)))
+except Exception as _e1842:                              # pragma: no cover
+    _fail.append(f"aa1842: {type(_e1842).__name__}: {_e1842}")
+
+# (aa1844) NIE `widget.style()`: der Verweis auf Qts Stil bleibt an der Huelle
+# des Widgets haengen und ueberlebt den Stil (Absturz 29.12.2026).
+try:
+    import glob as _gl1844, re as _re1844
+    _treffer1844 = []
+    for _p1844 in sorted(_gl1844.glob("eve_trader/**/*.py", recursive=True)):
+        for _n1844, _z1844 in enumerate(open(_p1844, encoding="utf-8"), 1):
+            if (_re1844.search(r"\.style\(\)\s*(\.|$)", _z1844.split("#")[0])
+                    and "QApplication.style()" not in _z1844
+                    and not _re1844.search(r"\b(maler|p)\.style\(\)", _z1844)):
+                _treffer1844.append(f"{_p1844}:{_n1844}")
+    eq("aa1844 kein Zugriff auf den Stil eines einzelnen Widgets",
+       _treffer1844, [])
+except Exception as _e1844:                              # pragma: no cover
+    _fail.append(f"aa1844: {type(_e1844).__name__}: {_e1844}")
+
+# (aa1845) HARTER ABSTURZ: die Zeile von Eve MoMa steht danach im Protokoll.
+try:
+    import subprocess as _sp1845, tempfile as _tf1845, shutil as _sh1845
+    _o1845 = _tf1845.mkdtemp(prefix="emm_aa1845_")
+    try:
+        _pf1845 = os.path.join(_o1845, "motor_market_hard_crash.log")
+        _co1845 = (
+            "import sys, os, ctypes\n"
+            "sys.path.insert(0, os.getcwd())\n"
+            "from eve_trader import __main__ as m\n"
+            "m.ABSTURZ_MAX = 500\n"
+            "m.absturz_aufzeichnen(sys.argv[1])\n"
+            "def zeile_mit_absturz():\n"
+            "    if sys.platform == 'win32':\n"
+            "        ctypes.windll.kernel32.SetErrorMode(3)\n"
+            "    if sys.argv[2] == '1':\n"
+            "        __import__('faulthandler')._sigsegv()\n"
+            "zeile_mit_absturz()\n")
+
+        def _lauf1845(knall):
+            _u = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+            _r = _sp1845.run([sys.executable, "-c", _co1845, _o1845, knall],
+                             env=_u, capture_output=True, timeout=60).returncode
+            return _r != 0, open(_pf1845, encoding="utf-8").read()
+        _a1845 = _lauf1845("0")
+        _b1845 = _lauf1845("1")
+        with open(_pf1845, "a", encoding="utf-8") as _f1845:
+            _f1845.write("x" * 600)
+        _c1845 = _lauf1845("0")
+    finally:
+        _sh1845.rmtree(_o1845, ignore_errors=True)
+    eq("aa1845 normaler Lauf: nur die Startzeile; harter Absturz: unsere "
+       "Funktion steht im Protokoll, der fruehere Start bleibt stehen; eine "
+       "zu grosse Datei beginnt von vorn",
+       (_a1845[0], _a1845[1].count("===== start"), len(_a1845[1].splitlines()),
+        _b1845[0], _b1845[1].count("===== start"),
+        "zeile_mit_absturz" in _b1845[1],
+        _c1845[1].count("===== start"), "x" * 9 in _c1845[1]),
+       (False, 1, 1, True, 2, True, 1, False))
+    _mq1845 = open("eve_trader/__main__.py", encoding="utf-8").read()
+    check("aa1845 ... und es ist vor dem Fensterbau eingeschaltet",
+          0 < _mq1845.find("    absturz_aufzeichnen()  ")
+          < _mq1845.find("    win = MainWindow()"))
+except Exception as _e1845:                              # pragma: no cover
+    _fail.append(f"aa1845: {type(_e1845).__name__}: {_e1845}")
+
+# (aa1846) STOCK LOCATIONS RECHNET DEN PUFFER WIE DIE SHOPPING LIST
+try:
+    from eve_trader import lagerorte as _L1846
+    _pl1846 = [{"id": 1, "buy_surplus": 0}, {"id": 2, "buy_surplus": 5},
+               {"id": 3}]
+    _je1846 = {1: {10: [("a", 1)], 11: [("a", 1)]}, 2: {11: [("b", 1)],
+               12: [("b", 1)]}, 3: {13: [("c", 1)]}}
+    eq("aa1846 je Material der Puffer der Plaene, die es brauchen; bei "
+       "mehreren der groesste; ein Plan ohne eigenen nimmt die Vorgabe",
+       [_L1846.puffer_je_item(_pl1846, _je1846, _n, 7)
+        for _n in (None, [1], [2], [3])],
+       [{10: 0.0, 11: 5.0, 12: 5.0, 13: 7.0}, {10: 0.0, 11: 0.0},
+        {11: 5.0, 12: 5.0}, {13: 7.0}])
+    _it1846 = [{"tid": 11, "short": _s} for _s in (61, 20, 14, 0, 100)] + [
+        {"tid": 10, "short": 61}, {"tid": 99, "short": 3}]
+    _L1846.puffer_drauf(_it1846, {11: 5.0, 10: 0.0})
+    eq("aa1846 seine Zahlen vom 29.12.2026: 61/20/14 fehlen, mit 5 % sind es "
+       "65/21/15 wie in der Shopping list; wo nichts fehlt, kommt nichts dazu",
+       [(_i["short"], _i.get("puffer")) for _i in _it1846],
+       [(65, (4, 5.0)), (21, (1, 5.0)), (15, (1, 5.0)), (0, None),
+        (105, (5, 5.0)), (61, None), (3, None)])
+except Exception as _e1846:                              # pragma: no cover
+    _fail.append(f"aa1846: {type(_e1846).__name__}: {_e1846}")
+
+# (aa1847) GLEICHE KOPIEN IN EINEM JOB (Venture 2 x 3x19 -> 6x19)
+try:
+    from eve_trader.ui.mw_helpers import (kopierjobs_zusammen as _kz1847,
+                                          t1_original_zeilen as _oz1847)
+    _p1847, _e1847 = ("p", 9, 3, 19, 100.0), ("e", 9, 3, 19, 100.0)
+    eq("aa1847 ein Original, gleiche Runs je Kopie: EIN Job mit 6 Kopien",
+       _kz1847([_p1847, _e1847], {9: 1}), [("p", ["p", "e"], 6)])
+    eq("aa1847 getrennt bleiben: zwei Originale (laeuft nebeneinander), "
+       "andere Runs je Kopie, anderes Original, ein Job ueber 30 Tage",
+       [_kz1847([_p1847, _e1847], {9: 2}),
+        _kz1847([_p1847, ("e", 9, 3, 16, 100.0)], {9: 1}),
+        _kz1847([_p1847, ("e", 8, 3, 19, 100.0)], {}),
+        _kz1847([("p", 9, 3, 19, 20 * 86400.0), ("e", 9, 3, 19, 86400 * 11.0)],
+                {9: 1})],
+       [[("p", ["p"], 3), ("e", ["e"], 3)]] * 4)
+    eq("aa1847 drei Jobs, zwei Originale: nur die zwei kuerzesten zusammen; "
+       "unbekannter Besitz zaehlt als ein Original",
+       [_kz1847([("a", 9, 5, 2, 50.0), ("b", 9, 1, 2, 10.0),
+                 ("c", 9, 2, 2, 20.0)], {9: 2}),
+        _kz1847([_p1847, _e1847], None)],
+       [[("a", ["a"], 5), ("b", ["b", "c"], 3)], [("p", ["p", "e"], 6)]])
+    _au1847 = [{"t1": 9, "tid": 1, "kopien": 3, "runs_je_kopie": 19,
+                "art": "inv", "sek": 100.0},
+               {"t1": 9, "tid": 2, "kopien": 3, "runs_je_kopie": 19,
+                "art": "inv", "sek": 100.0},
+               {"t1": 9, "tid": 3, "kopien": 1, "runs_je_kopie": 19,
+                "art": "extra"}]
+    eq("aa1847 'T1 originals needed' zaehlt dieselben Jobs (Bau-Kopien "
+       "bleiben ein eigener), Kopien und Runs unveraendert",
+       [[(_z["auftraege"], _z["kopien"], _z["runs"])
+         for _z in _oz1847(_au1847, {9: ("free", _n, False)})]
+        for _n in (1, 2)], [[(2, 7, 133)], [(3, 7, 133)]])
+except Exception as _x1847:                              # pragma: no cover
+    _fail.append(f"aa1847: {type(_x1847).__name__}: {_x1847}")
+
+# (aa1848) STOCK LOCATIONS KENNT DAS ERZ: gekauftes, noch nicht reprocesstes
+# Erz darf die Minerale nicht noch einmal auf die Einkaufsliste bringen.
+try:
+    from eve_trader import lagerorte as _L1848
+
+    def _plan1848(pid, erz=501, **mehr):
+        return dict({"id": pid, "label": f"p{pid}", "frozen": {
+            "plan_snapshot": {"reprocess": {"schritte": [
+                {"erz": erz, "portion": 100, "portionen": 10, "menge": 1000,
+                 "deckt": {"34": 1000, "35": 500}}]}}}}, **mehr)
+    _je1848 = {1: {34: [("p1", 1000)], 35: [("p1", 500)], 99: [("p1", 7)]},
+               2: {34: [("p2", 1000)], 35: [("p2", 500)]}}
+    _leer1848 = {"id": 3, "label": "p3", "frozen": {"plan_snapshot": {}}}
+
+    def _kauf1848(plaene, da, ids=None):
+        _r = _L1848.erz_statt_mineral(plaene, _je1848, da, ids)
+        _s = {}
+        for _b in (_r or {}).values():
+            for _t, _l in _b.items():
+                _s[_t] = _s.get(_t, 0) + sum(_q for _n, _q in _l)
+        return {_t: _q - da.get(_t, 0) for _t, _q in _s.items()
+                if _q > da.get(_t, 0)}
+    _p1848 = _plan1848(1)
+    eq("aa1848 Erz statt Minerale: nichts da -> das Erz; Erz gekauft, noch "
+       "nicht reprocesst -> nichts (vorher 1000 + 500 Minerale doppelt); "
+       "halb reprocesst -> nichts; Minerale zur Haelfte da -> das halbe Erz",
+       [_kauf1848([_p1848], _d) for _d in (
+           {}, {501: 1000}, {501: 500, 34: 500, 35: 250},
+           {34: 500, 35: 250}, {34: 1000, 35: 500})],
+       [{501: 1000, 99: 7}, {99: 7}, {99: 7}, {501: 500, 99: 7}, {99: 7}])
+    eq("aa1848 zwei Plaene teilen sich den Bestand: Minerale oder Erz fuer "
+       "EINEN decken nicht beide; nur die gezeigten Plaene zaehlen",
+       [_kauf1848([_p1848, _plan1848(2)], {34: 1000, 35: 500, 99: 7}),
+        _kauf1848([_p1848, _plan1848(2)], {501: 1000, 99: 7}),
+        _kauf1848([_p1848, _plan1848(2)], {}, [2])],
+       [{501: 1000}, {501: 1000}, {501: 1000}])
+    # 30.12.2026 (Gegenprobe war BLIND): mit nur EINEM Erz im Plan macht es
+    # keinen Unterschied, ob das Erz im Hangar zuerst deckt. Zwei Erze fuer
+    # dasselbe Mineral, das ZWEITE liegt da: dann darf das erste nicht noch
+    # einmal auf die Liste (sein Fall emm1801, Veldspar/Plagioclase).
+    _zwei1848 = _plan1848(4)
+    _zwei1848["frozen"]["plan_snapshot"]["reprocess"]["schritte"] = [
+        {"erz": _e, "portion": 100, "portionen": 10, "menge": 1000,
+         "deckt": {"34": 1000}} for _e in (501, 502)]
+    _je1848[4] = {34: [("p4", 2000)]}
+    eq("aa1848 zwei Erze fuer dasselbe Mineral: das Erz im Hangar deckt zuerst",
+       [_kauf1848([_zwei1848], _d) for _d in (
+           {34: 1000, 502: 1000}, {34: 1000, 501: 1000}, {34: 1000})],
+       [{}, {}, {501: 1000}])
+    eq("aa1848 kein Plan mit Erz in der Ansicht -> None (die Ansicht bleibt, "
+       "wie sie war); die Erze stehen in der Namensliste",
+       [_L1848.erz_statt_mineral([_leer1848], _je1848, {}),
+        _L1848.erz_statt_mineral([_p1848, _leer1848], _je1848, {}, [3]),
+        _L1848.erz_tids([_p1848, _leer1848, _plan1848(2, 502)])],
+       [None, None, {501, 502}])
+    _z1848 = [{"tid": 34, "menge": 100, "ort": 1}, {"tid": 34, "menge": 50,
+              "ort": 2}, {"tid": 35, "menge": 10, "ort": 1}]
+    eq("aa1848 der Bestand der Ansicht: nur eingeschaltete Orte, ohne schon "
+       "Verbautes und fremde Ansprueche, eigenes bleibt geschuetzt - dieselbe "
+       "Formel wie der Fehlbetrag",
+       [_L1848.bestand_verfuegbar(_z1848),
+        _L1848.bestand_verfuegbar(_z1848, [1], {34: 20}, {34: 60, 35: 99}, {}),
+        _L1848.bestand_verfuegbar(_z1848, None, {}, {34: 200}, {34: 40})],
+       [{34: 150, 35: 10}, {34: 20, 35: 0}, {34: 40, 35: 10}])
+except Exception as _e1848:                              # pragma: no cover
+    _fail.append(f"aa1848: {type(_e1848).__name__}: {_e1848}")
+
+
+# (aa1849) STOCK LOCATIONS: EIN GESTARTETER JOB AENDERT DIE FEHLMENGE NICHT.
+# Der Bedarf faellt um die Menge MIT ME, der Verbrauch zaehlte die ohne - die
+# paar Prozent standen als "fehlt" auf der Einkaufsliste.
+try:
+    from eve_trader import lagerorte as _L1849
+    from eve_trader.ui.mw_helpers import (MainWindowHelpers as _M1849,
+                                          jobs_nach_stand as _jns1849)
+    _snap1849 = _M1849._plan_snapshot_pack({
+        "build_runs": {10: 20, 20: 40},
+        "build_mats": {10: [(20, 40), (30, 194)], 20: [(34, 3912)]}})
+    _pl1849 = [{"id": 1, "label": "p1", "frozen": {
+        "ts": 100.0, "plan_snapshot": _snap1849}}]
+
+    def _basis1849(t, akt):         # Rezept ohne ME
+        return {20: [(34, 100)], 77: [(34, 5)]}.get(int(t), [])
+
+    def _job1849(jid, t, r, start=200.0, akt=11):
+        return {"job_id": jid, "product_type_id": t, "runs": r,
+                "activity_id": akt, "status": "active", "start_date": start}
+
+    def _bed1849(zu):
+        return {t: sum(z[1] for z in l) for t, l in
+                (_L1849.bedarf_aus_plaenen(_pl1849, zu) or {}).items()}
+
+    def _verb1849(jobs, zu, nach=None):
+        return _L1849.verbrauch_nach_hangar(
+            _pl1849, jobs, nach if nach is not None
+            else {j["job_id"] for j in jobs}, zu, _basis1849)
+    _zu1849 = {5: {"plan_id": 1, "type_id": 20, "runs": 10, "ts": 200.0}}
+    _j1849 = [_job1849(5, 20, 10)]
+    _v1849 = _verb1849(_j1849, _zu1849)
+    eq("aa1849 Job eines Plans: der Verbrauch ist genau das, was der Bedarf "
+       "verliert (978 mit ME, nicht 1000 ohne)",
+       (_v1849, _bed1849({}).get(34, 0) - _bed1849(_zu1849).get(34, 0)),
+       ({34: 978}, 978))
+    # 30.12.2026 (Gegenprobe war BLIND): 10 von 40 Runs gehen glatt auf, da
+    # gibt der gerundete Anteil dieselbe 978. Bei 7 Runs nicht mehr (Anteil
+    # 685, der Bedarf verliert aber nur 684).
+    _zu7 = {5: dict(_zu1849[5], runs=7)}
+    eq("aa1849 krumme Menge: auch bei 7 von 40 Runs auf das Stueck gleich",
+       (_verb1849([_job1849(5, 20, 7)], _zu7),
+        _bed1849({}).get(34, 0) - _bed1849(_zu7).get(34, 0)),
+       ({34: 684}, 684))
+    eq("aa1849 zeigt der Hangar den Verbrauch schon, zaehlt nichts; ein Job "
+       "ohne Plan zaehlt die Rezeptmenge; ein Job ohne Zuordnung, dessen Item "
+       "ein Plan baut, dessen Menge; Runs ueber den Plan hinaus zaehlen mit",
+       (_verb1849(_j1849, _zu1849, set()),
+        _verb1849([_job1849(6, 77, 3)], {}),
+        _verb1849(_j1849, {}),
+        _verb1849([_job1849(5, 20, 50)],
+                  {5: dict(_zu1849[5], runs=50)})),
+       ({}, {34: 15}, {34: 978}, {34: 4890}))
+    eq("aa1849 je Besitzer SEIN Hangar-Stand: nur der Job des Charakters mit "
+       "dem aelteren Hangar zaehlt noch",
+       _jns1849({1: [_job1849(1, 20, 1)], 2: [_job1849(2, 20, 1)]},
+                {1: 150.0, 2: 250.0}, lambda x: x, rueckfall=150.0), {1})
+except Exception as _e1849:                              # pragma: no cover
+    _fail.append(f"aa1849: {type(_e1849).__name__}: {_e1849}")
+
+# (aa1855) WANN IST DAS MATERIAL WEG? Mit dem START des Jobs - nie mit dem
+# Moment, in dem Eve MoMa ihn zuordnet. emm1640 galt nur im Run planner; war
+# "Stock locations" zuerst dran, hielt Plan A 28'092 Fernite Carbide fest,
+# die laengst verbaut waren, und Plan B verlangte 20'570 nach.
+try:
+    import ast as _ast1855
+    _ohne1855, _n1855 = [], 0
+    for _f1855 in ("mw_helpers", "mw_bauplan_tabs", "mw_bauplan_fenster",
+                   "main_window"):
+        _q1855 = open(os.path.join(_ROOT, "eve_trader", "ui",
+                                   _f1855 + ".py"), encoding="utf-8").read()
+        for _k1855 in _ast1855.walk(_ast1855.parse(_q1855)):
+            if isinstance(_k1855, _ast1855.Call) and getattr(
+                    _k1855.func, "attr", "") in ("job_zuordnung_setzen",
+                                                 "job_zuordnung_umhaengen"):
+                _n1855 += 1
+                if not any(_a.arg == "ts" for _a in _k1855.keywords):
+                    _ohne1855.append((_f1855, _k1855.lineno))
+    eq("aa1855 jede Zuordnung eines Jobs nennt seinen Start (`ts`)",
+       (_n1855 >= 9, _ohne1855), (True, []))
+    from eve_trader.ui.mw_helpers import MainWindowHelpers as _M1855
+
+    class _W1855(_M1855):
+        def __init__(self):
+            self.settings = {"bau_saved_plans": [
+                {"id": 1, "frozen": {"ts": 1000.0}},
+                {"id": 2, "frozen": {"ts": 1798000000.0}}, {"id": 3}]}
+            self._bd_active_jobs_alle = {20: [
+                {"job_id": 5, "start_date": "2026-12-20T00:00:00Z"}]}
+            self._bd_delivered_jobs = [
+                {"job_id": 6, "start_date": "2026-12-20T01:00:00Z"}]
+    _w1855 = _W1855()
+    _s1855 = _M1855._iso_job_ts("2026-12-20T00:00:00Z")
+    eq("aa1855 Antwort des Nutzers: laufender und gelieferter Job zaehlen ab "
+       "ihrem Start; vor dem Einfrieren, ohne eingefrorenen Plan oder bei "
+       "unbekanntem Job gilt 'jetzt' wie bisher",
+       [_w1855._zuordnung_ts_nutzer(*_a) for _a in (
+           (5, 1), ("6", "1"), (5, 2), (5, 3), (7, 1), (5, "-"))],
+       [_s1855, _s1855 + 3600.0, None, None, None, None])
+except Exception as _e1855:                              # pragma: no cover
+    _fail.append(f"aa1855: {type(_e1855).__name__}: {_e1855}")
+
+
+# (aa1854) EVEs ANTWORTEN BIS ZU IHREM ABLAUF MERKEN - auch ueber den
+# Neustart ("MoMa muss nochmal lange laden"). Nie aelter als EVE selbst.
+try:
+    import json as _js1854
+    import tempfile as _tf1854
+    import time as _t1854
+    from email.utils import formatdate as _fd1854
+    import requests as _rq1854
+    from eve_trader import esi as _E1854, esi_merker as _K1854
+    _alt1854 = (_E1854._session, _E1854._auth_headers, _K1854.time)
+    _uhr1854 = [1000000.0]
+
+    class _Z1854:
+        time = staticmethod(lambda: _uhr1854[0])
+
+    class _S1854:
+        n, status, frist, uhr_ab = 0, 200, 300, 0
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            type(self).n += 1
+            r = _rq1854.Response()
+            r.status_code = self.status
+            r._content = _js1854.dumps([type(self).n]).encode()
+            r.headers.update({"Date": _fd1854(5000 + self.uhr_ab, usegmt=True),
+                              "Expires": _fd1854(5000 + self.uhr_ab + self.frist,
+                                                 usegmt=True),
+                              "Last-Modified": _fd1854(4000, usegmt=True),
+                              "X-Pages": "3", "Set-Cookie": "geheim"})
+            r.url = url
+            return r
+    _tok1854 = []
+
+    def _kopf1854(client, wer):
+        _tok1854.append(wer)
+        return {"Authorization": "Bearer GEHEIM"}
+    _dir1854 = _tf1854.mkdtemp()
+    _pf1854 = os.path.join(_dir1854, "esi_cache.db")
+    _A1854 = _E1854.config.ESI_BASE + "/characters/7/assets/"
+    _B1854 = _E1854.config.ESI_BASE + "/characters/8/assets/"
+    _M1854 = _E1854.config.ESI_BASE + "/markets/10000002/orders/"
+
+    def _frage1854(url=_A1854, params=None, wer=7):
+        r = _E1854._get_with_retry(url, headers=_E1854._kopf_spaet("c", wer),
+                                   params=params)
+        return r.json()[0], r.headers.get("X-Pages"), r.headers.get(
+            "Last-Modified")
+    try:
+        _E1854._session, _E1854._auth_headers = _S1854(), _kopf1854
+        _K1854.time = _Z1854
+        _K1854.ausschalten()
+        _aus1854 = [_frage1854()[0], _frage1854()[0], len(_tok1854)]
+        eq("aa1854 ausgeschaltet (Pruefungen, Stoerung): jeder Abruf fragt",
+           _aus1854, [1, 2, 2])
+        check("aa1854 einschalten", _K1854.einschalten(_pf1854))
+        _e1 = _frage1854()
+        _uhr1854[0] += 100
+        _K1854.ausschalten(); _K1854.einschalten(_pf1854)       # Neustart
+        _v1854 = len(_tok1854)
+        _e2 = _frage1854()
+        eq("aa1854 Neustart vor dem Ablauf: dieselbe Antwort samt Seitenzahl "
+           "und Datenalter, kein Abruf, kein Zugangsschluessel geholt",
+           (_e2, _S1854.n, len(_tok1854) - _v1854, _K1854.treffer()),
+           (_e1, 3, 0, 1))
+        eq("aa1854 anderer Charakter, andere Seite: eigene Antwort",
+           (_frage1854(_B1854, wer=8)[0], _frage1854(params={"page": 2})[0],
+            _frage1854(params={"page": 2})[0]), (4, 5, 5))
+        _uhr1854[0] += 190                      # 290 von 300 s: Reserve
+        eq("aa1854 kurz vor dem Ablauf wird neu gefragt",
+           _frage1854()[0], 6)
+        _uhr1854[0] -= 5000                     # PC-Uhr zurueckgestellt
+        eq("aa1854 PC-Uhr zurueckgestellt: nichts gilt laenger",
+           _frage1854()[0], 7)
+        _S1854.uhr_ab = 90000                   # PC-Uhr geht falsch
+        _uhr1854[0] += 10000
+        _frage1854(); _uhr1854[0] += 290
+        eq("aa1854 die Frist kommt aus EVEs eigenen Zeiten, nicht aus der "
+           "PC-Uhr", _frage1854()[0], 9)
+        _g1854 = [_frage1854(_M1854, {"type_id": 34, "page": 1})[0],
+                  _frage1854(_M1854, {"type_id": 34, "page": 1})[0],
+                  _frage1854(_M1854, {"page": 1})[0],
+                  _frage1854(_M1854, {"page": 1})[0]]
+        eq("aa1854 Orders eines Items gemerkt, der ganze Markt nicht",
+           _g1854, [10, 10, 11, 12])
+        _S1854.frist = 5
+        eq("aa1854 was fast sofort ablaeuft, wird nicht gemerkt",
+           (_frage1854(_B1854, {"x": 1})[0], _frage1854(_B1854, {"x": 1})[0]),
+           (13, 14))
+        _S1854.frist, _S1854.status = 300, 403
+        _f1854 = []
+        for _ in (1, 2):
+            try:
+                _frage1854(_B1854, {"y": 1})
+            except _rq1854.HTTPError:
+                _f1854.append(_S1854.n)
+        eq("aa1854 Fehler werden nie gemerkt", _f1854, [15, 16])
+        _S1854.status = 200
+        _frage1854(_B1854, {"z": 1})
+        _K1854.vergessen(7)
+        eq("aa1854 Charakter entfernt: nur seine Antworten sind weg",
+           (_frage1854()[0], _frage1854(_B1854, {"z": 1})[0]), (18, 17))
+        _K1854.vergessen()
+        eq("aa1854 'alles neu laden' vergisst alles", _frage1854()[0], 19)
+        _K1854.ausschalten()
+        _roh1854 = open(_pf1854, "rb").read()
+        check("aa1854 kein Zugangsschluessel und kein Cookie auf der Platte",
+              b"GEHEIM" not in _roh1854 and b"geheim" not in _roh1854
+              and b"Bearer" not in _roh1854)
+        open(_pf1854, "wb").write(b"kaputt" * 1000)
+        check("aa1854 kaputte Datei: neu angelegt, das Programm laeuft weiter",
+              _K1854.einschalten(_pf1854) and _frage1854()[0] == 20)
+        check("aa1854 Programmstart schaltet ein; 'alles neu laden' und "
+              "'Charakter entfernen' vergessen",
+              "esi_merker.einschalten(" in open(os.path.join(
+                  _ROOT, "eve_trader", "__main__.py"),
+                  encoding="utf-8").read()
+              and "if not beim_start:" in _fn_src("refresh_everything")
+              and "esi_merker.vergessen()" in _fn_src("refresh_everything")
+              and "esi_merker.vergessen(cid)" in _fn_src("unlink_character"))
+    finally:
+        _K1854.ausschalten()
+        _E1854._session, _E1854._auth_headers, _K1854.time = _alt1854
+        import shutil as _sh1854
+        _sh1854.rmtree(_dir1854, ignore_errors=True)
+except Exception as _e1854:                              # pragma: no cover
+    import traceback as _tb1854
+    _fail.append(f"aa1854: {type(_e1854).__name__}: {_e1854} "
+                 + str(_tb1854.format_exc().splitlines()[-4:-1]))
+
+
+# ---------------------------------------------------------------- (aa1858)
+# GLEICHE JOBS BEIM SELBEN CHARAKTER. Nutzer 29.12.2026: "versuche selbe Jobs
+# auf selben charakter zu legen bitte ... in der praxis muss ich ingame
+# unnoetig blueprints hin un her schieben".
+def _aa1858():
+    import random
+    from collections import Counter, defaultdict
+    from eve_trader.ui import mw_helpers as H
+
+    def teile(v):
+        d = defaultdict(set)
+        for c, _w, l in v:
+            for k, _n in l:
+                d[k].add(c)
+        return sum(len(x) - 1 for x in d.values())
+    P, st = Counter(), Counter()
+    for seed in range(2500):
+        r = random.Random(seed)
+        a = [("a%d" % i, r.randint(0, r.choice([3, 12, 30])))
+             for i in range(r.randint(1, 13))]
+        ch = [(i, r.choice([0, 1, 4, 10, 10, 11]))
+              for i in range(r.randint(1, 20))]
+        e = ({k: {c for c, _s in ch if r.random() < .7} for k, _n in a
+              if r.random() < .3} if seed % 2 else None)
+        alt = H.science_verteilen(a, ch, e)
+        neu = H.science_verteilen(a, ch, e, ganz=True)
+        if not alt:
+            P["leer"] += bool(neu)
+            continue
+        so, je = Counter(), Counter()
+        for c, w, l in neu:
+            for k, n in l:
+                so[k] += n
+                je[c, w] += n
+                _f = (e or {}).get(k, set()) & {x for x, s in ch if s > 0}
+                P["Skill"] += bool(_f) and c not in _f
+        P["Summe"] += so != Counter({k: n for k, n in a if n})
+        P["Slots"] += any(n > dict(ch)[c] for (c, _w), n in je.items())
+        P["Wellen"] += max(x[1] for x in neu) > max(x[1] for x in alt)
+        st["alt"] += teile(alt)
+        st["neu"] += teile(neu)
+    return {k: v for k, v in P.items() if v}, st
+
+
+_p1858, _st1858 = _aa1858()
+eq("aa1858 Zufallsprobe: alle Jobs verteilt, Slots und Pflicht-Skills "
+   "halten, nie eine Welle mehr", _p1858, {})
+check(f"aa1858 deutlich weniger Teilungen als vorher ({dict(_st1858)})",
+      _st1858["neu"] < 0.85 * _st1858["alt"])
+from eve_trader.ui import mw_helpers as _H1858
+_jobs1858 = [(_n, 3) for _n in "ABCDEFGHIJK"] + [("L", 2), ("M", 3)]
+_v1858 = _H1858.science_verteilen(
+    _jobs1858, [(_c, 10) for _c in range(10)], ganz=True)
+eq("aa1858 sein Fall (13 Blaupausen, 38 Jobs, 10 Slots): jede genau einmal",
+   sorted(_k for _c, _w, _l in _v1858 for _k, _n in _l), list("ABCDEFGHIJKLM"))
+eq("aa1858 was in keinen Charakter ganz passt, wird auf moeglichst wenige "
+   "geteilt",
+   _H1858.science_verteilen([("klein", 3), ("gross", 13)],
+                            [(1, 10), (2, 10)], ganz=True),
+   [(1, 1, [("gross", 10)]), (2, 1, [("klein", 3), ("gross", 3)])])
+eq("aa1858 die Forschungszeit rechnet mit derselben Verteilung; ein alter "
+   "Plan mit Haken behaelt seine",
+   (_H1858.forschung_eingabe_schlank((), {}, (), (), ()).get("geteilt"),
+    _H1858.forschung_eingabe_schlank((), {}, (), (), (),
+                                     ganz=False).get("geteilt"),
+    [_H1858.forschung_zeit(dict(
+        {"inv": [[1, 2, 10.0], [2, 2, 50.0]],
+         "inv_chars": [[7, 3], [8, 2]]}, **_x))[1]
+     for _x in ({}, {"geteilt": True})]),
+   (None, True, [50.0, 50.0]))
+_tb1858 = open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
+check("aa1858 der Run planner verteilt so, solange kein Haken gesetzt ist, "
+      "und merkt es sich",
+      "erlaubt=_erl1346, ganz=_ganz_i1858)" in _tb1858
+      and '_sr1180(_fest_i1162, "inv_ganz" in _gem1180)' in _tb1858
+      and '_neu1180 |= {"inv", "inv_ganz"}' in _tb1858)
+
+
+# ---------------------------------------------------------------- (aa1857)
+# ZWEI PLAENE, DASSELBE ITEM, DAZU EIN NACHLAUF. Nutzer 29.12.2026: "jetzt
+# will die Einkaufsliste ploetzlich wieder Material ... das muss ein fehler
+# sein" / "genau ich ahbe auch fuer beide Buildplans gleichzeitig die
+# Fuelblock Jobs gestartet". Seine Zahlen: Plan 1 = 1'167 Runs, alle gebaut,
+# "+8 to run"; Plan 2 = 393 Runs; Jobs 8 und 393.
+from eve_trader.ui import mw_helpers as _H1857
+
+
+def _aa1857(jobs, prio, ziel=None, belegt2=8):
+    """Stufen wie im Programm: zuruecknehmen, Run-Zahl, Prioritaet."""
+    pl = [{"id": 1, "runs": {4247: max(1167, (ziel or {}).get(4247, 0))},
+           "seit": 100.0, "belegt": {4247: 1167}},
+          {"id": 2, "runs": {4247: 393}, "seit": 100.0,
+           "belegt": {4247: belegt2}}]
+    js = [{"job_id": i, "product_type_id": 4247, "runs": r, "activity_id": 1,
+           "_ts": 200.0 + i} for i, r in jobs]
+    nein = lambda _t: False
+    weg = _H1857.prio_zuruecknehmen(js, pl, prio, prio, nein)
+    for j in weg:
+        pl[1]["belegt"][4247] -= prio[j]["runs"]
+    fest = set(prio) - set(weg)
+    v, m = _H1857.signatur_zuteilen(js, pl, fest, nein)
+    for j, p in v.items():
+        _p = next(x for x in pl if x["id"] == p)
+        _p["belegt"][4247] += dict(jobs)[j]
+    _, v2 = _H1857.prio_jobs_zuteilen(js, pl, fest | set(v) | m, nein)
+    return sorted(weg), dict(sorted({**v, **v2}.items()))
+
+
+_8er1857 = {5: {"plan_id": "2", "type_id": 4247, "runs": 8, "ts": 205.0}}
+eq("aa1857 sein Fall: der 393er widerlegt die stille Zuordnung der 8 und "
+   "geht an Plan 2; die 8 an Plan 1, wenn dessen Nachlauf bekannt ist, sonst "
+   "bleiben sie eine Frage",
+   (_aa1857([(5, 8), (6, 393)], _8er1857, {4247: 1175}),
+    _aa1857([(5, 8), (6, 393)], _8er1857)),
+   (([5], {5: 1, 6: 2}), ([5], {6: 2})))
+eq("aa1857 der Nachlauf allein genuegt: die 8 gehen gleich an Plan 1",
+   _aa1857([(5, 8)], {}, {4247: 1175}, belegt2=0), ([], {5: 1}))
+eq("aa1857 Gegenfaelle: ein passender Job (385), ein anderer Rest (390) und "
+   "ein gleich grosser zweiter Job (393 nach 393) nehmen nichts zurueck",
+   (_aa1857([(5, 8), (6, 385)], _8er1857),
+    _aa1857([(5, 8), (6, 390)], _8er1857),
+    _aa1857([(5, 393), (6, 393)],
+            {5: dict(_8er1857[5], runs=393)}, belegt2=393)),
+   (([], {6: 2}), ([], {}), ([], {})))
+eq("aa1857 Ziel mit Nachlauf: ueber dem Gebauten, nur fuer Items des Plans",
+   (_H1857.nachlauf_ziel({4247: 1167}, {4247: 1167}, {4247: 8}),
+    _H1857.nachlauf_ziel({4247: 1167}, {4247: 1175}, {4247: 4, 99: 3}),
+    _H1857.nachlauf_ziel({4247: 1167}, {}, {4247: 0}),
+    _H1857.nachlauf_ziel(None, None, None)),
+   ({4247: 1175}, {4247: 1179}, {}, {}))
+try:
+    from eve_trader import config as _c1857, store as _s1857
+    _x1857 = type("X1857", (_H1857.MainWindowHelpers,), {})()
+    _x1857.settings = {"bau_saved_plans": [
+        {"id": 985701, "label": "a", "frozen": {"ts": 100.0, "plan_snapshot": {
+            "build_runs": {"4247": 1167}}}},
+        {"id": 985702, "label": "b", "frozen": {"ts": 100.0, "plan_snapshot": {
+            "build_runs": {"4247": 393}}}}]}
+    _x1857._bd_open_plan_id = 985701
+    _alt1857 = _c1857.save_settings_async
+    _c1857.save_settings_async = lambda *a, **k: None
+    try:
+        _nie1857 = _x1857._nachlauf_merken({4247: 8})     # noch keine Jobs da
+        _x1857._bd_active_jobs_alle = {}
+        _ja1857 = _x1857._nachlauf_merken({4247: 8})
+        _x1857._bd_open_plan_id = 985702                  # anderer Plan offen
+        _r1857 = {p["id"]: p["runs"][4247] for p in _x1857._prio_plaene()}
+        _x1857._bd_open_plan_id = 985701
+        _weg1857 = (_x1857._nachlauf_merken({4247: 8}),
+                    _x1857._nachlauf_merken({}),
+                    "nachlauf_ziel" in _x1857.settings["bau_saved_plans"][0])
+        _x1857._nachlauf_merken({4247: 8})
+        _x1857.settings["bau_saved_plans"][0]["frozen"]["ts"] = 200.0
+        _neu1857 = {p["id"]: p["runs"][4247] for p in _x1857._prio_plaene()}
+    finally:
+        _c1857.save_settings_async = _alt1857
+    eq("aa1857 der Nachlauf bleibt am Plan gemerkt, gilt auch bei offenem "
+       "anderem Plan, verschwindet mit ihm und nach neuem Einfrieren",
+       (_nie1857, _ja1857, _r1857, _weg1857, _neu1857),
+       (False, True, {985701: 1175, 985702: 393}, (False, True, False),
+        {985701: 1167, 985702: 393}))
+    _s1857.job_zuordnung_setzen(98570100, 985701, 4247, 1167, "klick",
+                                ts=240.0)
+    _s1857.job_zuordnung_setzen(98570101, 985702, 4247, 8, "prioritaet",
+                                ts=250.0)
+    _j1857 = [{"job_id": 98570102, "product_type_id": 4247, "runs": 393,
+               "activity_id": 1, "fertig_ts": 260.0, "start_ts": 260.0},
+              {"job_id": 98570101, "product_type_id": 4247, "runs": 8,
+               "activity_id": 1, "fertig_ts": 250.0, "start_ts": 250.0}]
+    _x1857._signatur_zuordnung_schreiben(_j1857)
+    _z1857 = _s1857.job_zuordnung_alle()
+    _s1857.job_zuordnung_jobs_loeschen([98570100, 98570101, 98570102])
+    eq("aa1857 im Programm: die Tabelle gibt die 8 frei und den 393er an "
+       "Plan 2", (_z1857.get(98570101), str(_z1857.get(98570102))),
+       (None, "985702"))
+except Exception as _e1857:                              # pragma: no cover
+    _fail.append(f"aa1857 Zuordnung: {type(_e1857).__name__}: {_e1857}")
+_t1857 = open("eve_trader/ui/mw_bauplan_tabs.py", encoding="utf-8").read()
+_h1857 = open("eve_trader/ui/mw_helpers.py", encoding="utf-8").read()
+check("aa1857 Run planner UND Stock locations nehmen widerlegte Zuordnungen "
+      "zurueck, bevor die Run-Zahl entscheidet",
+      _t1857.count("self._prio_widerlegt(") == 1
+      and _h1857.count("self._prio_widerlegt(") == 1
+      and all(_q.find("self._prio_widerlegt(") < _q.find(
+          "signatur_zuteilen(", _q.find("self._prio_widerlegt("))
+          for _q in (_t1857, _h1857))
+      and _t1857.count("self._nachlauf_merken(_nachlauf_rp)") == 1)
+
+
+# ---------------------------------------------------------------- (aa1859)
+# KANN DAS WIEDER PASSIEREN? Nutzer 29.12.2026: "hast du es generell behoben
+# was passiert ist oder nur den aktuellen fall?". 300 zufaellige Faelle: zwei
+# bis drei Plaene bauen dasselbe Item, jeder startet seine Runs in ein bis drei
+# Jobs, in beliebiger Reihenfolge, EVE meldet sie haeppchenweise. Laufen ALLE,
+# darf kein Plan mehr etwas offen haben - sonst verlangt die Einkaufsliste
+# Material, das laengst verbaut ist (vorher in rund 6 von 10 Faellen).
+import random as _r1859
+
+
+def _lauf1859(saat):
+    rng = _r1859.Random(saat)
+    pl, jobs = [], []
+    for i in range(rng.choice([2, 2, 3])):
+        n = rng.randint(20, 1200)
+        fertig = rng.random() < .35
+        ziel = n + rng.randint(1, 30) if fertig else n
+        pl.append({"id": i, "seit": 100.0, "runs": {7: ziel},
+                   "belegt": {7: n if fertig else 0}})
+        offen = ziel - (n if fertig else 0)
+        k = min(offen, rng.choice([1, 1, 2, 3]))
+        c = [0] + sorted(rng.sample(range(1, offen), k - 1)) + [offen]
+        jobs += [b - a for a, b in zip(c, c[1:])]
+    rng.shuffle(jobs)
+    js = [{"job_id": k + 1, "product_type_id": 7, "runs": n,
+           "activity_id": 1, "_ts": 200.0 + k} for k, n in enumerate(jobs)]
+    zu, nein, da = {}, lambda _t: False, 0
+
+    def _pl():
+        return [dict(p, belegt={7: p["belegt"][7] + sum(
+            js[j - 1]["runs"] for j, (q, _) in zu.items() if q == p["id"])})
+            for p in pl]
+    while da < len(js):
+        da = min(len(js), da + rng.randint(1, 3))
+        prio = {j: {"plan_id": str(q), "type_id": 7, "ts": js[j - 1]["_ts"],
+                    "runs": js[j - 1]["runs"]}
+                for j, (q, w) in zu.items() if w == "p"}
+        for j in _H1857.prio_zuruecknehmen(js[:da], _pl(), prio, set(zu), nein):
+            zu.pop(j)
+        v, m = _H1857.signatur_zuteilen(js[:da], _pl(), set(zu), nein)
+        zu.update({j: (q, "s") for j, q in v.items()})
+        _, v = _H1857.prio_jobs_zuteilen(js[:da], _pl(), set(zu) | m, nein)
+        zu.update({j: (q, "p") for j, q in v.items()})
+    return ([p["runs"][7] - p["belegt"][7] for p in _pl()],
+            [j["job_id"] for j in js if j["job_id"] not in zu])
+
+
+try:
+    _s1859 = [_s for _s in range(300)
+              if any(_lauf1859(_s)[0]) or _lauf1859(_s)[1]]
+    eq("aa1859 laufen alle Jobs, ist jeder Plan genau gedeckt und nichts "
+       "bleibt ohne Plan (300 Zufallsfaelle)", _s1859, [])
+except Exception as _e1859:                              # pragma: no cover
+    _fail.append(f"aa1859 Zufallsfaelle: {type(_e1859).__name__}: {_e1859}")
+# (nachgeschaerft 29.12.2026: die Zufallsfaelle allein fingen es nicht) Plan 1
+# braucht 7+3, Plan 2 4+2; die 4 lag still bei Plan 1. Keine EINZELNE Luecke
+# passt - erst alle zusammen neu verteilt geht es auf.
+_pr1859 = {4: {"plan_id": "1", "type_id": 7, "runs": 4, "ts": 201.0}}
+_pf1859 = lambda jobs: sorted(_H1857.prio_zuruecknehmen(
+    [{"job_id": i, "product_type_id": 7, "runs": r, "activity_id": 1,
+      "_ts": 210.0} for i, r in jobs],
+    [{"id": 1, "seit": 100.0, "runs": {7: 10}, "belegt": {7: 4}},
+     {"id": 2, "seit": 100.0, "runs": {7: 6}, "belegt": {7: 0}}],
+    _pr1859, {4}, lambda _t: False))
+eq("aa1859 eine falsch geratene stille Zuordnung wird freigegeben, wenn erst "
+   "dann alles aufgeht - sonst bleibt sie",
+   (_pf1859([(5, 7), (6, 3), (8, 2)]), _pf1859([(5, 7), (6, 3), (8, 1)])),
+   ([4], []))
+_ja1859 = lambda _j, _p: True
+_g1859 = _H1857.jobs_gehen_auf
+eq("aa1859 aufgehen: nur wenn ALLES genau passt - fehlt ein Run, ist einer "
+   "zu viel oder darf ein Job nicht in den Plan, bleibt es eine Frage",
+   (sorted(_g1859({1: 10, 2: 7}, [(5, 7), (6, 4), (7, 6)], _ja1859).items()),
+    _g1859({1: 10, 2: 7}, [(5, 7), (6, 4)], _ja1859),
+    _g1859({1: 10, 2: 7}, [(5, 7), (6, 4), (7, 7)], _ja1859),
+    _g1859({1: 10, 2: 7}, [(5, 12), (6, 5)], _ja1859),
+    _g1859({1: 10, 2: 7}, [(5, 7), (6, 10)], lambda j, p: p == 1),
+    _g1859({}, [], _ja1859)),
+   ([(5, 2), (6, 1), (7, 1)], {}, {}, {}, {}, {}))
+# Zwei gleiche Plaene, ein Job: weiter eine Frage; der zweite Job loest sie.
+_zw1859 = [{"id": 1, "runs": {7: 5}, "seit": 1.0},
+           {"id": 2, "runs": {7: 5}, "seit": 1.0}]
+_zj1859 = [{"job_id": i, "product_type_id": 7, "runs": 5, "activity_id": 1,
+            "_ts": 9.0} for i in (1, 2)]
+_z1859 = [_H1857.signatur_zuteilen(_zj1859[:_n], _zw1859, (), lambda _t: False)
+          for _n in (1, 2)]
+eq("aa1859 zwei gleiche Plaene: ein Job bleibt eine Frage, zwei nicht mehr",
+   (_z1859[0], sorted(_z1859[1][0].values()), _z1859[1][1]),
+   (({}, {1}), [1, 2], set()))
+
+
+# ---------------------------------------------------------------- (aa1861)
+# JOBS, DIE ZU MEHREREN PLAENEN PASSEN, EINMAL ABZIEHEN. Nutzer 29.12.2026:
+# "könnte man das zuverlässig Lösen? aber bitte keine neuen fehler einbauen".
+# Zwei Seiten: nie zu viel abziehen (dann fehlt Material im Spiel), und
+# wirklich abziehen, wenn die Antwort egal ist.
+import random as _r1861
+from eve_trader.ui import mw_helpers as _H1861
+
+
+def _split1861(rng):
+    """Ein Fall fuer `jobs_ersparnis` und das kleinste Ergebnis ueber ALLE
+    Verteilungen der Runs (ausprobiert, nicht gerechnet)."""
+    pl = [(rng.randint(0, 6), rng.randint(0, 60)) for _ in range(rng.choice([2, 3]))]
+    n = rng.randint(1, 9)
+    voll = min(n, sum(min(c, n) for c, _w in pl))
+    werte = []
+
+    def _geh(i, rest, summe):
+        if i == len(pl):
+            if rest == 0:
+                werte.append(summe)
+            return
+        c = min(pl[i][0], n)
+        for r in range(min(c, rest) + 1):
+            _geh(i + 1, rest - r, summe + (pl[i][1] * r / c if c else 0))
+    _geh(0, voll, 0.0)
+    return pl, n, int(min(werte) + 1e-6)
+
+
+try:
+    _rng1861 = _r1861.Random(1861)
+    _bad1861 = []
+    for _i in range(400):
+        _pl, _n, _soll = _split1861(_rng1861)
+        _ist = _H1861.jobs_ersparnis([(c, {5: w}) for c, w in _pl], _n).get(5, 0)
+        if _ist != _soll:
+            _bad1861.append((_pl, _n, _ist, _soll))
+    eq("aa1861 abgezogen wird genau das Wenigste ueber alle Verteilungen "
+       "(400 Zufallsfaelle)", _bad1861[:3], [])
+except Exception as _e1861:                              # pragma: no cover
+    _fail.append(f"aa1861 Verteilungen: {type(_e1861).__name__}: {_e1861}")
+
+
+def _st1861(jobs, platz, wege, kand="AB"):
+    return {"zeilen": {"5": ["Trit", 1000, 0]}, "jobs_frei": [{
+        "type": 7, "name": "Teil", "platz": platz,
+        "jobs": [[j, r, None, True, 50.0] for j, r in jobs],
+        "wege": {k: {"5": q} for k, q in wege.items()},
+        "kand": [[k, "Plan " + k] for k in kand]}]}
+
+
+try:
+    _ab1861 = _H1861.sh_jobs_abzug
+    _j1861 = [(1, 10), (2, 5)]
+    # voller Hangar, beide Plaene reserviert: jeder zeigt dieselbe Luecke, wem
+    # der Job gehoert, ist egal - beide Listen werden kuerzer
+    _a1861 = _st1861(_j1861, 15, {"A": 150, "B": 0})
+    _b1861 = _st1861(_j1861, 15, {"A": 150, "B": 150})
+    _zwei1861 = [("A", "A", _a1861), ("B", "B", _b1861)]
+    _x1861 = _ab1861(_zwei1861, {})
+    eq("aa1861 beide Plaene gewaehlt: einmal abgezogen, was JEDE Antwort "
+       "spart; die Frage bleibt stehen, solange die Antwort etwas aendert",
+       (_x1861[0], [(f["job_id"], f["verrechnet"], f["start_ts"])
+                    for f in _x1861[1]], _x1861[2]),
+       ({5: 150}, [(1, False, 50.0), (2, False, 50.0)], 0))
+    _g1861 = [("A", "A", _st1861(_j1861, 15, {"A": 150, "B": 0})),
+              ("B", "B", _st1861(_j1861, 15, {"A": 0, "B": 150}))]
+    _y1861 = _ab1861(_g1861, {})
+    eq("aa1861 ist die Antwort egal, gilt der Job als verrechnet - gefragt "
+       "werden kann trotzdem",
+       (_y1861[0], [f["verrechnet"] for f in _y1861[1]], _y1861[2]),
+       ({5: 150}, [True, True], 2))
+    eq("aa1861 nur EIN Plan gewaehlt: nichts abziehen, was die andere "
+       "Antwort nicht auch spart",
+       (_ab1861(_g1861[:1], {})[0], _ab1861(_g1861[:1], {})[2]), ({}, 0))
+    eq("aa1861 inzwischen zugeordnet: der Anteil genau dieser Antwort; "
+       "'keiner' oder ein fremder Plan spart nichts",
+       (_ab1861(_zwei1861, {1: "A", 2: "A"})[0],
+        _ab1861(_zwei1861, {1: "-", 2: "-"})[0],
+        _ab1861(_zwei1861, {1: "X", 2: "X"})[0]), ({5: 300}, {}, {}))
+    # B wurde NACH der Antwort neu gerechnet: sein Stand kennt den Job nicht
+    # mehr - dort darf nichts ein zweites Mal weg
+    _neu1861 = {"zeilen": {"5": ["Trit", 850, 0]}, "jobs_frei": []}
+    eq("aa1861 ein spaeterer Stand zaehlt den Job schon: kein zweiter Abzug",
+       _ab1861([("A", "A", _a1861), ("B", "B", _neu1861)],
+               {1: "B", 2: "B"})[0], {})
+    # kennt ein Stand nur einen der beiden Jobs als offen, zaehlt nur der
+    eq("aa1861 nur Jobs, die in jedem Stand noch offen sind, werden "
+       "verrechnet", _ab1861([("A", "A", _st1861(_j1861, 15, {"A": 150, "B": 0})),
+                              ("B", "B", _st1861([(2, 5)], 5, {"A": 0, "B": 50}))],
+                             {})[0], {5: 50})
+    # zwei Jobs fuellen beide Plaene zusammen genau
+    eq("aa1861 zwei Jobs, die beide Plaene zusammen genau fuellen, sparen "
+       "das Material beider",
+       _ab1861([("A", "A", _st1861([(1, 12), (2, 25)], 12, {"A": 120, "B": 0})),
+                ("B", "B", _st1861([(1, 12), (2, 25)], 25, {"A": 0, "B": 250}))],
+               {})[0], {5: 370})
+    eq("aa1861 ein Stand ohne diese Angaben (alte Fassung) aendert nichts",
+       _ab1861([("A", "A", {"zeilen": {}, "jobs_offen": 2})], {}), ({}, [], 0))
+    _z1861 = _H1861.sh_plan_zeilen_einfach(
+        [("A", "A", _a1861), ("B", "B", _b1861)], lambda _t: "",
+        abzug={5: 1300})
+    eq("aa1861 der Abzug geht ueber die Plaene zusammen, nie unter 0",
+       ([(z["qty"], z["plan_rest"]) for z in _z1861],
+        _H1861.sh_plan_zeilen_einfach([("A", "A", _a1861)], lambda _t: "",
+                                      abzug={5: 5000})),
+       ([(700, [("B", 700)])], []))
+except Exception as _e1861:                              # pragma: no cover
+    _fail.append(f"aa1861 Abzug: {type(_e1861).__name__}: {_e1861}")
+
+try:
+    from eve_trader import store as _S1861
+    _vor1861 = (_S1861.job_zuordnung_alle(), _S1861.bestand_marke())
+    with _S1861.zuordnung_als_ob({18610001: {
+            "plan_id": "P1861", "type_id": 7, "runs": 4, "quelle": "als_ob",
+            "ts": 5.0}}):
+        _in1861 = (_S1861.job_zuordnung_alle().get(18610001),
+                   list(_S1861.job_zuordnung_fuer_plan("P1861")),
+                   list(_S1861.job_zuordnung_fuer_plan("P1862")),
+                   _S1861.bestand_marke() != _vor1861[1])
+    eq("aa1861 'als ob' gilt nur im Block und nur fuer den einen Plan, "
+       "gespeichert wird nichts",
+       (_in1861, _S1861.job_zuordnung_alle() == _vor1861[0],
+        list(_S1861.job_zuordnung_fuer_plan("P1861"))),
+       (("P1861", [18610001], [], True), True, []))
+except Exception as _e1861:                              # pragma: no cover
+    _fail.append(f"aa1861 als ob: {type(_e1861).__name__}: {_e1861}")
+
+try:
+    from eve_trader import lagerorte as _L1861
+    _alt1861 = _H1861.MainWindowHelpers.plan_baut_items
+    _H1861.MainWindowHelpers.plan_baut_items = staticmethod(
+        lambda p: set(p["runs"]))
+
+    def _bed1861(p, extra):
+        # Bedarf dieses Plans: je offenem Run 10 Stueck von Material 5
+        da = (extra.get(str(p["id"])) or {})
+        q = sum(max(0, r - da.get(t, 0)) * 10 for t, r in p["runs"].items())
+        return {5: [("x", q)]} if q else {}
+    _p1861 = [{"id": 1, "runs": {7: 12}, "frozen": {"ts": 100.0}},
+              {"id": 2, "runs": {7: 25}, "frozen": {"ts": 100.0}}]
+
+    def _job1861(jid, runs, start="2026-12-29T13:00:00Z", t=7):
+        return {"job_id": jid, "product_type_id": t, "runs": runs,
+                "start_date": start}
+    _u1861 = _L1861.unklare_jobs_abzug
+    eq("aa1861 Stock locations: dieselbe Regel - einmal, hoechstens was die "
+       "Plaene brauchen, nie vor dem Einfrieren, nie mit fremdem Plan",
+       (_u1861([_job1861(1, 5)], _p1861, _bed1861),
+        _u1861([_job1861(1, 12), _job1861(2, 25)], _p1861, _bed1861),
+        _u1861([_job1861(1, 90)], _p1861, _bed1861),
+        _u1861([_job1861(1, 5), _job1861(1, 5)], _p1861, _bed1861),
+        _u1861([_job1861(1, 5, "1969-01-01T00:00:00Z")], _p1861, _bed1861),
+        _u1861([_job1861(1, 5)], _p1861, _bed1861, fremd={7})),
+       ({5: 50}, {5: 370}, {5: 370}, {5: 50}, {}, {}))
+    eq("aa1861 der Abzug geht vom groessten Posten zuerst, nie unter 0",
+       (_L1861.bedarf_minus({5: [("A", 30), ("B", 100)], 6: [("A", 4)]},
+                            {5: 110, 6: 9}),
+        _L1861.bedarf_minus({5: [("A", 30)]}, {})),
+       ({5: [("A", 20)]}, {5: [("A", 30)]}))
+except Exception as _e1861:                              # pragma: no cover
+    _fail.append(f"aa1861 Stock locations: {type(_e1861).__name__}: {_e1861}")
+finally:
+    _H1861.MainWindowHelpers.plan_baut_items = _alt1861
+
+
+# ---------------------------------------------------------------- (aa1862)
+# BAU-MATERIAL AUS KAUF-ORDERS GEHOERT NICHT IN DEN VERKAUF. Nutzer
+# 29.12.2026: "über die sell Liste left sidebar per Buy orders einzukaufen...
+# wenn das noch impact hat ,, bitte auch prüfen".
+_pm1862 = _H1861.plan_material_offen
+
+
+def _p1862(label, zeilen, **mehr):
+    return dict({"label": label, "frozen": {"ts": 1.0}, "reserve_map": {"9": 4},
+                 "einkauf_stand": {"fassung": _SHF1884, "ts": 1.0, "zeilen": zeilen}},
+                **mehr)
+
+
+eq("aa1862 nur was ein offener, eingefrorener Plan noch braucht",
+   (_pm1862([_p1862("A", {"5": ["x", 3, 0], "6": ["y", 0, 0]}),
+             _p1862("B", {"5": ["x", 1, 0]}),
+             _p1862("C", {"7": ["z", 1, 0]}, done_manual=True),
+             _p1862("D", {"8": ["z", 1, 0]}, frozen=None)]),
+    _pm1862([_p1862("A", {"5": ["x", 3, 0]})], ueberall=True),
+    _pm1862([_p1862("A", {}, reserve=False)], ueberall=True), _pm1862(None)),
+   ({5: ["A", "B"]}, {5: ["A"], 9: ["A"]}, {}, {}))
+eq("aa1862 Hinweise hinter dem Namen gehen nicht mit in Suche, Favoriten "
+   "und Verlauf - Klammern im Namen selbst bleiben",
+   [_S1861.item_name_rein(_n) for _n in (
+       "\u2605 Morphite (order running)", "Morphite (order running: 1'234)",
+       "Morphite (order running) (for a build plan)",
+       "Expired Filament (Dark)", "Morphite")],
+   ["Morphite", "Morphite", "Morphite", "Expired Filament (Dark)", "Morphite"])
+
+
+# ---- aa1863: STOCK LOCATIONS SAGT DASSELBE WIE DIE SHOPPING LIST ----
+# Durchsicht 29.12.2026 an seinen echten Plaenen nachgestellt: verschwinden
+# eingeplante Teile (verkauft, von Hand verbaut), verlangte die Shopping list
+# 13'265 Nitrogen Fuel Blocks, Stock locations 0 - und fuer Zusatz-Runs
+# ("+8 to run") fehlte dort das Material ganz.
+from eve_trader import lagerorte as _L1863
+_E1863, _X1863, _M1863 = 986301, 986302, 986303
+
+
+def _p1863(zeilen=None, ziel=None, seit=1.0):
+    p = {"id": 986300, "label": "aa1863", "frozen": {"ts": 1.0,
+         "plan_snapshot": {
+             "build_runs": {str(_E1863): 1, str(_X1863): 10},
+             "build_mats": {str(_E1863): [[_X1863, 100]],
+                            str(_X1863): [[_M1863, 500]]},
+             "build_made": {str(_E1863): 1, str(_X1863): 100}}}}
+    if zeilen is not None:
+        p["einkauf_stand"] = {"fassung": _SHF1884, "ts": 1.0, "zeilen": zeilen}
+    if ziel:
+        p["nachlauf_ziel"] = {"seit": seit, "runs": {str(_X1863): ziel}}
+    return p
+
+
+def _b1863(p, runs=0):
+    zu = {1: {"plan_id": 986300, "type_id": _X1863, "runs": runs}} if runs else {}
+    return {t: sum(q for _l, q in v) for t, v in
+            _L1863.bedarf_aus_plaenen([p], zu).items()}
+
+
+_f1863 = {str(_X1863): ["X", 30, 0]}
+eq("aa1863 eingeplante Teile sind weg: sagt die Einkaufsliste des Plans "
+   "'X fehlt', zaehlt X auch hier - abzueglich dessen, was er noch baut",
+   (_b1863(_p1863(_f1863), 10), _b1863(_p1863(_f1863), 4)),
+   ({_X1863: 100}, {_X1863: 40, _M1863: 300}))
+eq("aa1863 Gegenfall: ohne Liste, mit Menge 0 oder solange der Plan alles "
+   "noch selbst baut, meldet er X nicht",
+   (_b1863(_p1863(), 10), _b1863(_p1863({str(_X1863): ["X", 0, 0]}), 10),
+    _b1863(_p1863(_f1863))),
+   ({}, {}, {_M1863: 500}))
+eq("aa1863 Zusatz-Runs (+3 to run): ihr Material zaehlt mit; gestartete "
+   "nicht mehr, ein frueheres Einfrieren gar nicht",
+   (_b1863(_p1863(ziel=13), 10), _b1863(_p1863(ziel=13)),
+    _b1863(_p1863(ziel=13), 13), _b1863(_p1863(ziel=13, seit=0.5), 10),
+    _b1863(_p1863(_f1863, ziel=13), 10)),
+   ({_M1863: 150}, {_M1863: 650}, {}, {}, {_X1863: 70, _M1863: 150}))
+
+# ---- aa1864: EIN CHARAKTER OHNE ANTWORT MACHT DIE LISTE NICHT LAENGER ----
+# Durchsicht 29.12.2026: antwortete EVE bei einem von 28 Charakteren nicht,
+# stand alles aus seinem Hangar still wieder auf der Shopping list.
+from eve_trader.ui.mw_helpers import (sh_stand_behalten as _bh1864,
+                                      SH_LUECKE_S as _ls1864)
+_st1864 = {"fassung": _SHF1884, "ts": 1000.0, "zeilen": {}}
+eq("aa1864 die alte Einkaufsliste bleibt nur, wenn jemand NEU fehlt, sie "
+   "jung ist und mit der heutigen Rechnung entstand",
+   (_bh1864(_st1864, ["A"], 1100.0), _bh1864(_st1864, [], 1100.0),
+    _bh1864(dict(_st1864, absent=["A"]), ["A"], 1100.0),
+    _bh1864(dict(_st1864, absent=["A"]), ["A", "B"], 1100.0),
+    _bh1864(_st1864, ["A"], 1000.0 + _ls1864),
+    _bh1864(dict(_st1864, fassung=1), ["A"], 1100.0),
+    _bh1864(None, ["A"], 1100.0)),
+   (True, False, False, True, False, False, False))
+
+# ---- aa1865: DAS BILD EINES MULTI-BAUPLANS ----
+# Nutzer 29.12.2026: "schauen von was am meisten gebaut wird ... baut ein
+# Plan 5 Battleshits und 20 Fregatten, dann kommt das BP_Frigattes als Bild.
+# Baut ein Bauplan verschiedenste Schiffe je 10 Stueck aber 100 Rigs, kommt
+# das BP_Rig dahin."
+_I1865 = __import__("eve_trader.industry", fromlist=["x"])
+_k1865 = {1: (6, 27, 0), 2: (6, 25, 0), 3: (6, 26, 0), 4: (7, 773, 0),
+          5: (7, 53, 0), 6: (8, 83, 0), 7: (6, 28, 0), 8: (17, 334, 0)}
+
+
+def _pb1865(enden, je=None):
+    return _I1865.plan_bild(enden, _k1865, {773}, je)
+
+
+eq("aa1865 seine beiden Beispiele: 5 Schlachtschiffe + 20 Fregatten = "
+   "Fregatte; Schiffe je 10 + 100 Rigs = Rig",
+   (_pb1865([(1, 5), (2, 20)]),
+    _pb1865([(1, 10), (2, 10), (3, 10), (4, 100)])), ("frigate", "rig"))
+eq("aa1865 Munition zaehlt nach Runs (5'000 Schuss = 1 Run), Gleichstand = "
+   "zuerst im Plan, Unbekanntes und leere Plaene = EVE-Bild",
+   (_pb1865([(6, 5000), (3, 2)], {6: 5000}), _pb1865([(6, 15000), (3, 2)],
+                                                      {6: 5000}),
+    _pb1865([(5, 4), (7, 4)]), _pb1865([(7, 4), (5, 4)]),
+    _pb1865([(8, 9), (3, 1)]), _pb1865([(99, 1)]), _pb1865([])),
+   ("cruiser", "module", "module", "industrial", "eve", "eve", "eve"))
+eq("aa1865 zu jeder Klasse liegt ein Bild bei",
+   [b for b in _I1865.PLAN_BILDER if not __import__("os").path.isfile(
+       f"eve_trader/ui/assets/plans/bp_{b}.jpg")], [])
+
+# --- (aa1869) EINE RECHNUNG FUER BAUPLAN, STOCK LOCATIONS UND SHOPPING LIST
+try:
+    from eve_trader import lagerorte as _lo1869
+    from eve_trader.ui import stiller_plan as _sp1869
+    from eve_trader.ui import mw_helpers as _mh1869
+    _z1869 = [{"tid": 7, "ort": 1, "besitzer": 5, "art": "char", "menge": 60,
+               "pfad": []}]
+    _bd1869 = {7: [("A", 100)], 8: [("A", 50)], 9: [("A", 5)]}
+    _nm1869 = {7: "Sieben", 8: "Acht", 9: "Neun"}
+    _k1869, _f1869 = _lo1869.karten(_z1869, _nm1869, {1: "Hier"}, {}, {},
+                                    bedarf=_bd1869, nur_orte=[1],
+                                    fehlt_je={7: 10, 8: 50})
+    _alt1869 = _lo1869.karten(_z1869, _nm1869, {1: "Hier"}, {}, {},
+                              bedarf=_bd1869, nur_orte=[1])
+    eq("aa1869 Stock locations: mit `fehlt_je` gilt die Zahl des Bauplans, "
+       "sonst rechnet die Seite wie bisher",
+       ([(x["tid"], x["short"]) for x in _k1869[0]["items"] + _f1869],
+        [(x["tid"], x["short"]) for x in _alt1869[0][0]["items"] + _alt1869[1]]),
+       ([(7, 10), (8, 50)], [(7, 40), (8, 50), (9, 5)]))
+    _it1869 = [dict(x) for x in _k1869[0]["items"] + _f1869]
+    _lo1869.fehlt_erklaeren(_it1869, {7: (1, 10.0)})
+    _ne1869 = [{"tid": 7, "bedarf": [("A", 100)], "menge": 100, "short": 30}]
+    _lo1869.fehlt_erklaeren(_ne1869, {})
+    eq("aa1869 'haben / brauchen' passt zu 'missing': 30 decken Jobs, Puffer "
+       "oben drauf; -30 = liegt da, ist aber vergeben",
+       ([(x["short"], x.get("puffer"), x["anders"]) for x in _it1869],
+        _ne1869[0]["anders"]),
+       ([(11, (1, 10.0), 30), (50, None, 0)], -30))
+
+    _li1869 = {1: {"zeilen": {"7": ["Sieben", 11, 0]}, "roh": {7: 10}},
+               2: {"zeilen": {"7": ["Sieben", 20, 0], "8": ["Acht", 0, 3]},
+                   "roh": {7: 20}}}
+    _re1869 = lambda st: _mh1869.sh_plan_zeilen_einfach(st, lambda t: "")
+    eq("aa1869 mehrere Plaene: Summe wie in der Shopping list, Puffer "
+       "getrennt; fehlt einem Plan die Liste, rechnet die Seite selbst",
+       (_lo1869.fehlt_aus_listen(_li1869, [1, 2], {1: "A", 2: "B"},
+                                 {7: 10.0}, _re1869),
+        _lo1869.fehlt_aus_listen(_li1869, [1, 3], {}, {}, _re1869),
+        _lo1869.fehlt_aus_listen(_li1869, [], {}, {}, _re1869)),
+       ({"short": {7: 30}, "puffer": {7: (1, 10.0)},
+         "plans": {7: [("A", 11), ("B", 20)]}}, None, None))
+
+    _ok1869 = {"fassung": _mh1869.SH_STAND_FASSUNG, "zeilen": {}}
+    _pl1869 = [{"id": 1, "einkauf_stand": dict(_ok1869, ts=1000.0)},
+               {"id": 2, "einkauf_stand": dict(_ok1869, ts=1000.0 - 540)},
+               {"id": 3}, {"id": 4, "einkauf_stand": {"ts": 1000.0,
+                                                      "zeilen": {}}},
+               {"id": 5}]
+    eq("aa1869 faellig sind gewaehlte Plaene mit alter, fehlender oder "
+       "ueberholter Liste - nie der offene",
+       (_mh1869.sh_faellig(_pl1869, ["1", "2", "3", "4"], None, 1000.0),
+        _mh1869.sh_faellig(_pl1869, ["2", "3"], 3, 1000.0)),
+       ([2, 3, 4], [2]))
+    eq("aa1869 Selbstkontrolle: nur verschiedene MENGEN zaehlen",
+       _sp1869.listen_unterschied({"7": ["Sieben", 5, 9], "8": ["Acht", 0, 1]},
+                                  {"7": ["Sieben", 5, 2], "9": ["Neun", 3, 0]}),
+       [("Neun", 0, 3)])
+
+    _reg1869 = {"je_job": {"jobs": {1: 3}},
+                "roh": {5: {7: [10, 0.9]}, 6: {7: [3, 0.98]}}, "akt": {5: 1, 6: 1}}
+    _br1869, _bm1869 = {5: 40, 6: 9}, {5: [(7, 400)], 6: [(7, 27)]}
+    _mk1869 = {}
+    eq("aa1869 der Merker in `offener_bedarf` aendert keine Zahl - auch nicht "
+       "bei einem anderen Rest",
+       [_mh1869.offener_bedarf(_br1869, _bm1869, _e, _reg1869, _mk1869)
+        for _e in ({}, {5: 7}, {}, {6: 9})],
+       [_mh1869.offener_bedarf(_br1869, _bm1869, _e, _reg1869)
+        for _e in ({}, {5: 7}, {}, {6: 9})])
+    _qs1869 = "".join(open(os.path.join("eve_trader", "ui", _f),
+                           encoding="utf-8").read()
+                      for _f in ("mw_bauplan_fenster.py", "mw_helpers.py"))
+    eq("aa1869 ein Weg fuer Fenster und stillen Plan: Ware aus Jobs und offene "
+       "Job-Fragen stehen je nur an einer Stelle",
+       (_qs1869.count("def job_ware("), _qs1869.count("def _job_fragen("),
+        _qs1869.count("for _f in offene_job_fragen(")), (1, 1, 1))
+    check("aa1869 Stock locations holt auch die Namen der Items, die nur in "
+          "einer Plan-Liste stehen - ohne Namen kaeme ein Item nicht in "
+          "'Copy shopping list'",
+          """for _l in _listen1869.values()  # emm1869
+                       for _x in _l["zeilen"]})""" in open(
+              os.path.join("eve_trader", "ui", "mw_bauplan_tabs.py"),
+              encoding="utf-8").read())
+except Exception as _e1869:                              # pragma: no cover
+    _fail.append(f"aa1869 eine Rechnung: {type(_e1869).__name__}: {_e1869}")
+
+# --- (aa1871)
+# EIN NEURECHNEN LIEST JEDE TABELLE EINMAL (emm1871, Nutzer 30.12.2026
+# "alles eins nach dem anderen los"). Und: nie ein alter Stand.
+import tempfile as _tmp1871
+import threading as _th1871
+from eve_trader import config as _cfg1871, store as _st1871
+from eve_trader import industry as _in1871
+from eve_trader.ui import mw_helpers as _mh1871
+_weg1871 = (_cfg1871.db_path, _st1871._conn, _in1871._db_path)
+_dir1871 = _tmp1871.mkdtemp(prefix="aa1871_")
+try:
+    _cfg1871.db_path = lambda: os.path.join(_dir1871, "a.sqlite")
+    _z1871 = [0]
+
+    def _conn1871():
+        _z1871[0] += 1
+        return _weg1871[1]()
+    _st1871._conn = _conn1871
+    _st1871.init_db()
+
+    def _je1871(f):
+        _v = _z1871[0]
+        return f(), _z1871[0] - _v
+    # frische Datenbank ohne die Tabelle: kein Absturz, danach EINE Verbindung
+    eq("aa1871 fehlt die Tabelle noch, wird sie angelegt",
+       _st1871.job_zuordnung_alle(), {})
+    _st1871.job_zuordnung_setzen(1, "A", 34, 5, "klick", ts=10.0)
+    _st1871.job_zuordnung_setzen(2, "B", 35, 6, "klick", ts=11.0)
+    _st1871.upsert_character(7, "Anna")
+    _st1871.note_asset_snapshot({34: 1}, daten_ts=100.0)
+    _alle1871 = lambda: (_st1871.job_zuordnung_alle(),
+                         _st1871.job_zuordnung_fuer_plan("A"),
+                         _st1871.asset_snapshot_info(),
+                         _st1871.list_characters())
+    _frei1871, _n1871 = _je1871(_alle1871)
+    eq("aa1871 ohne Merker: jede Frage genau eine Verbindung", _n1871, 4)
+    with _st1871.lesen_merken():
+        _erst1871, _a1871 = _je1871(_alle1871)
+        _zwei1871, _b1871 = _je1871(_alle1871)
+        eq("aa1871 mit Merker: beim zweiten Mal keine Verbindung mehr, "
+           "dieselben Antworten",
+           (_a1871, _b1871, _erst1871 == _frei1871, _zwei1871 == _frei1871),
+           (4, 0, True, True))
+        # wer das Ergebnis aendert, aendert nicht den Merker
+        _zwei1871[0].clear(); _zwei1871[1].clear()
+        _zwei1871[2].clear(); _zwei1871[3][0]["character_name"] = "x"
+        eq("aa1871 ein veraendertes Ergebnis veraendert den Merker nicht",
+           _alle1871(), _frei1871)
+        # EIN ANDERER FADEN SCHREIBT (der ESI-Abruf): sofort sichtbar
+        _f1871 = _th1871.Thread(target=lambda: (
+            _st1871.job_zuordnung_setzen(3, "A", 34, 9, "klick", ts=12.0),
+            _st1871.note_asset_snapshot({34: 2}, daten_ts=200.0),
+            _st1871.upsert_character(8, "Bert")))
+        _f1871.start(); _f1871.join()
+        eq("aa1871 schreibt nebenher ein anderer Faden, gilt sofort sein "
+           "Stand",
+           (_st1871.job_zuordnung_alle().get(3),
+            sorted(_st1871.job_zuordnung_fuer_plan("A")),
+            _st1871.asset_snapshot_info()["checked_at"],
+            [_c["character_name"] for _c in _st1871.list_characters()]),
+           ("A", [1, 3], 200.0, ["Anna", "Bert"]))
+        # "als ob" legt sich darueber und ist danach wieder weg
+        with _st1871.zuordnung_als_ob({9: {"plan_id": "A", "type_id": 34,
+                                           "runs": 1, "quelle": "klick",
+                                           "ts": 1.0}}):
+            _ob1871 = sorted(_st1871.job_zuordnung_fuer_plan("A"))
+        eq("aa1871 'als ob' gilt auch mit Merker, danach nicht mehr",
+           (_ob1871, sorted(_st1871.job_zuordnung_fuer_plan("A"))),
+           ([1, 3, 9], [1, 3]))
+        # verschachtelt: der innere Block nimmt den aeusseren nicht mit
+        _st1871.job_zuordnung_alle()
+        with _st1871.lesen_merken():
+            pass
+        eq("aa1871 ein innerer Block laesst den aeusseren Merker stehen",
+           _je1871(_st1871.job_zuordnung_alle)[1], 0)
+        # und er gehoert nur diesem Faden
+        _neben1871 = []
+        _g1871 = _th1871.Thread(target=lambda: _neben1871.append(
+            _je1871(_st1871.job_zuordnung_alle)[1]))
+        _g1871.start(); _g1871.join()
+        eq("aa1871 ein anderer Faden liest selbst", _neben1871, [1])
+    eq("aa1871 nach dem Block wird wieder gelesen",
+       _je1871(_st1871.job_zuordnung_alle)[1], 1)
+    try:
+        with _st1871.lesen_merken():
+            _st1871.job_zuordnung_alle()
+            raise KeyError("aa1871")
+    except KeyError:
+        pass
+    eq("aa1871 ... auch wenn im Block etwas schiefging",
+       _je1871(_st1871.job_zuordnung_alle)[1], 1)
+
+    # DIE KENNUNG des Bestands: billiger, aber nie blind fuer eine Aenderung
+    _p1871 = {"id": 1, "runs": {"34": 5}, "haken": ["a"],
+              "frozen": {"ts": 1, "stock": {}}}
+    _k1871 = lambda: _mh1871.plan_kennung(_p1871, _mh1871._werte_text)[0]
+    _v1871 = _k1871()
+    _gleich1871 = _k1871() == _v1871
+    _p1871["runs"]["34"] = 6
+    _w1871 = _k1871()
+    _p1871["haken"].append("b")
+    _x1871 = _k1871()
+    _p1871["frozen"]["ts"] = 2
+    eq("aa1871 Kennung: unveraendert gleich; Zahl, Haken und Einfrieren an "
+       "Ort und Stelle geaendert -> jedes Mal anders",
+       (_gleich1871, _w1871 != _v1871, _x1871 != _w1871, _k1871() != _x1871),
+       (True, True, True, True))
+    eq("aa1871 ... und was sich nicht packen laesst, wird als Text verglichen",
+       isinstance(_mh1871._werte_text({"f": lambda: 1}), str), True)
+
+    # DIE SPIELDATEN: gemerkt, aber jeder bekommt seine eigene Kopie
+    import sqlite3 as _sq1871
+    _ip1871 = os.path.join(_dir1871, "i.sqlite")
+    with _sq1871.connect(_ip1871) as _ic1871:
+        _ic1871.execute("CREATE TABLE group_name (group_id INTEGER, name TEXT)")
+        _ic1871.execute("CREATE TABLE item_cat (type_id INTEGER, group_id "
+                        "INTEGER, category_id INTEGER, meta_group_id INTEGER, "
+                        "meta_level INTEGER)")
+        _ic1871.executemany("INSERT INTO group_name VALUES (?,?)", [
+            (28, "Hauler"), (340, "Secure Cargo Container"), (25, "Frigate")])
+        _ic1871.executemany("INSERT INTO item_cat VALUES (?,?,?,?,?)", [
+            (651, 28, 6, 1, 0), (3465, 340, 2, 1, 0), (587, 25, 6, 1, 0)])
+    _ic1871.close()
+    _in1871._db_path = lambda: _ip1871
+    _e1871 = (_in1871.frachter_type_ids(), _in1871.container_type_ids())
+    _e1871[0].clear(); _e1871[1].add(1)
+    eq("aa1871 Frachter und Behaelter: richtig, und eine geaenderte Antwort "
+       "verdirbt die naechste nicht",
+       (_in1871.frachter_type_ids(), _in1871.container_type_ids()),
+       ({651}, {3465}))
+except Exception as _e1871:                              # pragma: no cover
+    _fail.append(f"aa1871 einmal lesen: {type(_e1871).__name__}: {_e1871}")
+finally:
+    (_cfg1871.db_path, _st1871._conn, _in1871._db_path) = _weg1871
+
+
+# --- (aa1872)
+# GLEICHE JOBS BEIM SELBEN CHARAKTER - in jeder Bau-Stufe (Nutzer 30.12.2026:
+# "darum will ich das gleiche Jobs moeglichst auf den selben charakter gelegt
+# werden" / "bei components endprodukte und reactions verhaelt es sich auch
+# so ?").
+try:
+    import random as _rnd1872
+    from eve_trader import industry as _in1872
+    from eve_trader.ui import mw_helpers as _mh1872
+    _ch1872 = [dict(id=_i, name=f"C{_i}", mfg_slots=10, reaction_slots=10,
+                    can_mfg=True, can_react=True) for _i in (1, 2, 3, 4)]
+
+    def _bild1872(res):
+        _d = {}
+        for _a in res["assignments"]:
+            _d.setdefault(_a["tid"], []).append((_a["char_id"], _a["jobs"]))
+        return {_k: sorted(_v) for _k, _v in _d.items()}
+    _alt1872, _neu1872 = {}, {}
+    for _n1872, _act1872, _end1872, _tier1872 in (
+            ("end", 1, True, None), ("component", 1, False, None),
+            ("reaction_1", _in1872.REACTION, False, 1),
+            ("reaction_2", _in1872.REACTION, False, 2)):
+        _jb1872 = [dict(tid=_t, name=str(_t), runs=_r, activity=_act1872,
+                        base_time=3600, is_end=_end1872,
+                        reaction_tier=_tier1872)
+                   for _t, _r in ((100, 190), (101, 180))]
+        _kw1872 = dict(mfg_bp=30, react_bp=30,
+                       per_item_runs_cap={100: 10, 101: 10})
+        _alt1872[_n1872] = _bild1872(_in1872.schedule_build(
+            _jb1872, _ch1872, **_kw1872))
+        _neu1872[_n1872] = _bild1872(_in1872.schedule_build(
+            _jb1872, _ch1872, ganz_stufen=_in1872.BAU_STUFEN, **_kw1872))
+    eq("aa1872 19 und 18 Jobs auf 10er-Charakteren: alt liegt das zweite Item "
+       "bei drei Charakteren", list(_alt1872.values()),
+       [{100: [(1, 10), (2, 9)], 101: [(2, 1), (3, 10), (4, 7)]}] * 4)
+    eq("aa1872 neu bei zweien - Endprodukte, Bauteile und beide "
+       "Reaktions-Stufen", list(_neu1872.values()),
+       [{100: [(1, 10), (2, 9)], 101: [(3, 10), (4, 8)]}] * 4)
+
+    # ZUFALL: nie schlechter als vorher, nichts geht verloren.
+    _r1872 = _rnd1872.Random(1872)
+    _schlecht1872, _weniger1872 = [], [0, 0]
+    for _fall1872 in range(250):
+        _nc = _r1872.randint(2, 8)
+        _cs = [dict(id=_i + 1, name=f"C{_i}",
+                    mfg_slots=_r1872.choice([1, 3, 5, 10]),
+                    reaction_slots=_r1872.choice([1, 5, 10]),
+                    can_mfg=True, can_react=True,
+                    mfg_time=_r1872.choice([1, .9, .8]),
+                    react_time=_r1872.choice([1, .8])) for _i in range(_nc)]
+        _js = [dict(tid=100 + _i, name=str(_i),
+                    runs=_r1872.choice([1, 5, 20, 130, 900]),
+                    activity=_r1872.choice([1, 1, _in1872.REACTION]),
+                    base_time=_r1872.choice([600, 3600, 9000]),
+                    is_end=_r1872.random() < .4)
+               for _i in range(_r1872.randint(1, 18))]
+        _kw = dict(mfg_bp=_r1872.choice([1, 3, 20]),
+                   react_bp=_r1872.choice([1, 5, 30]),
+                   per_item_runs_cap={_j["tid"]: 10 for _j in _js
+                                      if _j["is_end"]},
+                   per_item_chars={_j["tid"]: set(_r1872.sample(
+                       range(1, _nc + 1), _r1872.randint(1, _nc)))
+                       for _j in _js if _r1872.random() < .2} or None)
+        _a, _b = (_in1872.schedule_build(_js, _cs, ganz_stufen=_g, **_kw)
+                  for _g in ((), _in1872.BAU_STUFEN))
+
+        def _mass(res):
+            _aus = {}
+            for _st in _in1872.BAU_STUFEN:
+                _as = [_x for _x in res["assignments"] if _x["stage"] == _st]
+                _cid = {_x["char_id"] for _x in _as}
+                _aus[_st] = (
+                    len(_as), len(_cid),
+                    sum(len(res["waves_by_char_stage"].get(
+                        f"{_c}|{_st}", ())) for _c in _cid),
+                    res["stage_times"][_st])
+            return _aus
+
+        def _menge(res):
+            _aus = {}
+            for _x in res["assignments"]:
+                _m = _aus.setdefault(_x["tid"], [0, 0])
+                _m[0] += _x["runs"]
+                _m[1] += _x["jobs"]
+            return _aus
+        _erl = _kw["per_item_chars"] or {}
+        _ma, _mb = _mass(_a), _mass(_b)
+        _weniger1872[0] += sum(_v[0] for _v in _ma.values())
+        _weniger1872[1] += sum(_v[0] for _v in _mb.values())
+        if (_menge(_a) != _menge(_b)
+                or any(_y[_i] > _x[_i] + (1.1 if _i == 3 else 0)
+                       for _x, _y in zip(_ma.values(), _mb.values())
+                       for _i in range(4))
+                or any(_x["char_id"] not in _erl.get(
+                    _x["tid"], {_x["char_id"]}) for _x in _b["assignments"])):
+            _schlecht1872.append(_fall1872)
+    eq("aa1872 250 Zufallsplaene: gleiche Runs und Jobs, nie laenger, nie mehr "
+       "Runden oder Charaktere, nur wer darf", _schlecht1872, [])
+    check(f"aa1872 ... und spuerbar weniger geteilte Items ({_weniger1872})",
+          _weniger1872[1] < _weniger1872[0] - 20)
+    eq("aa1872 eingefrorene Plaene verteilen nicht von selbst neu, nur mit "
+       "Marke; alle anderen immer",
+       [_mh1872.bau_ganz_stufen(*_x) for _x in (
+           (None, ()), ({"ts": 1}, ()), ({"ts": 1}, ("inv",)),
+           ({"ts": 1}, {"bau_ganz"}))],
+       [_in1872.BAU_STUFEN, (), (), _in1872.BAU_STUFEN])
+    _es1872 = _mh1872.planer_eingabe_schlank(
+        _jb1872, _ch1872, dict(_kw1872, ganz_stufen=_in1872.BAU_STUFEN))
+    _ohne1872 = {_k: _v for _k, _v in _es1872.items() if _k != "ganz_stufen"}
+    eq("aa1872 'Build in parallel' merkt sich die Regel; eine alte Eingabe "
+       "verteilt weiter wie damals",
+       [_mh1872.planer_eingabe_aufruf(_x)[2]["ganz_stufen"]
+        for _x in (_es1872, _ohne1872)], [_in1872.BAU_STUFEN, ()])
+    eq("aa1872 die Marke wird mit dem Plan gespeichert",
+       _mh1872.science_reihe_bereinigen(["bau_ganz", "x", "inv"]),
+       ["bau_ganz", "inv"])
+except Exception as _e1872:                              # pragma: no cover
+    _fail.append(f"aa1872 gleiche Jobs: {type(_e1872).__name__}: {_e1872}")
+
+
+# (aa1874) WOHIN DAS LICHT IM RUN PLANNER LAEUFT, (aa1876) EINE SCHRIFT.
+try:
+    from eve_trader.ui.mw_helpers import stufen_licht_weg as _sl1874
+    _k1874 = [("a", True, False), ("b", True, False), ("c", False, False),
+              ("d", False, True)]
+    eq("aa1874 nichts neu fertig -> kein Licht; das Ziel ist die naechste "
+       "Stufe mit Arbeit, sonst die naechste offene, sonst keins; nie eine "
+       "Stufe darueber",
+       [_sl1874({"a", "b"}, _k1874), _sl1874({"a"}, _k1874),
+        _sl1874(set(), _k1874), _sl1874({"a"}, _k1874[:3]),
+        _sl1874({"a"}, _k1874[:2]),
+        _sl1874(set(), [("a", False, True), ("b", True, False)])],
+       [None, ("b", "d"), ("a", "d"), ("b", "c"), ("b", None), ("b", None)])
+    import eve_trader.ui.theme as _th1876
+    eq("aa1876 Zahlen stehen in derselben Schrift wie der Rest",
+       (_th1876.MONO, "Consolas," in _th1876.QSS), (_th1876.FONT, False))
+except Exception as _x1874:                              # pragma: no cover
+    _fail.append(f"aa1874: {type(_x1874).__name__}: {_x1874}")
+
+
+# (aa1887) CORP-JOBS GEHOEREN IHREM STARTER, UND DER HAKEN SAGT, WELCHE ZEILE
+# GEMEINT IST (Nutzer 30.12.2026: "ich starte die runs mit zufaelligen
+# charaktere"). Seine Zahlen: Fernite Carbide, Banana 111, Gotflow 1'110,
+# Lezflow 883 Runs; Lezflows 883 laufen als Corp-Jobs.
+try:
+    import eve_trader.ui.mw_helpers as _H1887
+    _z1887 = [("ban", 16673, 111, "Banana"), ("got", 16673, 1110, "Gotflow"),
+              ("lez", 16673, 883, "Lezflow")]
+    _j1887 = {16673: [{"char": "Corp", "installer": "Lezflow", "runs": 883}]}
+    _f1887 = _H1887.jobs_je_fahrer(_j1887)
+    eq("aa1887 ein Corp-Job traegt den Namen dessen, der ihn gestartet hat; "
+       "ein eigener Job bleibt; die Quelle bleibt unveraendert",
+       (_f1887[16673][0]["char"], _H1887.job_fahrer({"char": "Banana"}),
+        _H1887.job_fahrer({"char": "Corp", "installer": None}),
+        _j1887[16673][0]["char"]), ("Lezflow", "Banana", "Corp", "Corp"))
+    _eig1887 = {16673: {"Lezflow": 883}}
+    eq("aa1887 Fernite: seine 883 decken SEINE Zeile, die anderen bleiben "
+       "offen; ein Job ohne Zeile geht an die abgehakte, nicht an die erste; "
+       "die Summe bleibt gleich",
+       (_H1887.budget_eigene_zuerst(_z1887, {16673: 883}, _eig1887)[0],
+        _H1887.budget_eigene_zuerst(_z1887, {16673: 883}, {},
+                                    gehakt={"lez"})[0],
+        sum(_H1887.budget_eigene_zuerst(_z1887, {16673: 883}, {})[0].values())),
+       ({"lez": 883}, {"lez": 883}, 883))
+    eq("aa1887 Copying/Invention: ein Corp-Job zaehlt als der des Starters",
+       [_e["char"] for _e in _H1887.science_topf(
+           [{"activity_id": 5, "status": "active", "char": "Corp",
+             "installer": "Banana", "runs": 1, "job_id": 1}],
+           [], 587, 5, None, lambda x: None)], ["Banana"])
+except Exception as _x1887:                              # pragma: no cover
+    _fail.append(f"aa1887: {type(_x1887).__name__}: {_x1887}")
+
+
+# ---- aa1895: KEIN EWIGES NACHKAUFEN (emm1895) ----
+# Befund 30.12.2026 (Ferrogel), Nutzer: "ja beheben und pruefen". Erst die
+# Zahlen von Hand, dann Zufallsplaene durch die drei Produktfunktionen.
+try:
+    import random as _rnd1895
+    from eve_trader import industry as _i1895
+    from eve_trader.ui import mw_helpers as _H1895
+
+    # Teil 2 (400 je Run): 13 Runs + 180 gekauft fuer 5'380; 10 Zusatz-Runs
+    # von Teil 3 brauchen 660 mehr.
+    _br1895 = {1: 10, 2: 13, 3: 10}
+    _bm1895 = {1: [(2, 5380), (3, 10)], 2: [(9, 1300)], 3: [(2, 660)]}
+    _je1895 = {1: 1, 2: 400, 3: 1}
+
+    def _fall1895(da, gestrichen, tk=None, kaufen=()):
+        return _H1895.nachlauf_runs(
+            _br1895, _bm1895, _je1895, {3: 10, 2: gestrichen},
+            {2: da, 9: 10 ** 6}, teil_kauf=tk, zurueck={2: gestrichen},
+            kaufen=kaufen)
+    eq("aa1895 von Hand: 840 da, 1 Run gestrichen -> 1 Run zurueck, nichts "
+       "kaufen; 440 da, keiner gestrichen -> 400 kaufen",
+       (_fall1895(840, 1, {2: 180}), _fall1895(440, 0, {2: 180})),
+       (({2: 1, 3: 10}, {}), ({3: 10}, {2: 400})))
+    eq("aa1895 910 da: auch der angebrochene Run kommt zurueck; ist Kaufen "
+       "GEWAEHLT, werden dafuer 330 gekauft",
+       (_fall1895(910, 1, {2: 180}), _fall1895(910, 1, {2: 1}, (2,))),
+       (({2: 1, 3: 10}, {}), ({3: 10}, {2: 330})))
+    eq("aa1895 ein Item ohne Kauf-Teil rechnet wie bisher (mit und ohne die "
+       "gestrichenen Runs gleich); mehr als gestrichen kommt nie zurueck",
+       ([_fall1895(_d, _g) == _H1895.nachlauf_runs(
+           _br1895, _bm1895, _je1895, {3: 10, 2: _g}, {2: _d, 9: 10 ** 6})
+         for _d, _g in ((0, 0), (840, 1), (2000, 4), (5380, 13))],
+        _fall1895(0, 1, {2: 180})),
+       ([True] * 4, ({2: 1, 3: 10}, {2: 840})))
+    # 10 Zusatz-Runs von Teil 3 (nur 1 lohnt keine Frage) und 1 von Teil 2
+    _gefragt1895 = []
+
+    def _rw1895(kf):
+        return _fall1895(840, 1, {_t: 1 for _t in kf} or None, kf)
+    eq("aa1895 kaufen oder nachbauen: um nur gestrichene Runs wird nicht "
+       "gefragt (es gibt nichts zu kaufen)",
+       (_H1895.nachlauf_waehlen(
+           _rw1895, {}, lambda t, b, k: (_gefragt1895.append(t), "bau")[1]),
+        _gefragt1895),
+       (({2: 1, 3: 10}, {}, {2: "bau", 3: "bau"}), [3]))
+    eq("aa1895 Baukosten: nur die Runs, die der Kauf spart (2 von 3)",
+       _i1895.nachlauf_kosten(2, ({2: 3}, {}), ({2: 1}, {2: 700}), {2: 5.0,
+                              9: 10.0}, {}, {2: 7.0}, {2: [(9, 100)]},
+                              lambda m3: 0.0), (3500.0, 2 * (7.0 + 1000.0)))
+
+    def _zplan1895(r):
+        "Zufallsplan: Enden 1.., Teile 100.. (Kette), Rohstoffe 500.."
+        enden = list(range(1, r.randint(1, 3) + 1))
+        teile = list(range(100, 100 + r.randint(2, 6)))
+        roh = list(range(500, 500 + r.randint(2, 4)))
+        br, bm, je, bed, tk = {}, {}, {}, {}, {}
+
+        def _mats(x, unter):
+            bm[x] = []
+            for m in r.sample(unter, min(len(unter), r.randint(1, 3))):
+                q = max(1, int(r.choice((1, 7, 50, 220, 3000))
+                               * r.uniform(.3, 2))) * br[x]
+                bm[x].append((m, q))
+                bed[m] = bed.get(m, 0) + q
+        for e in enden:
+            br[e], je[e] = r.randint(1, 40), 1
+        for e in enden:
+            _mats(e, teile + roh)
+        for i, k in enumerate(teile):
+            if not bed.get(k):
+                continue
+            je[k] = r.choice((1, 1, 20, 200, 400, 10000))
+            br[k] = -(-bed[k] // je[k])
+            if r.random() < .45 and br[k] > 1:
+                br[k] = r.randint(1, br[k] - 1)
+                tk[k] = bed[k] - br[k] * je[k]
+            _mats(k, teile[i + 1:] + roh)
+        return br, bm, je, tk, enden, bed
+
+    def _lauf1895(n, saat, alt=False):
+        "-> (meiste Einkaeufe eines Plans, Plaene, denen am Ende etwas fehlt)"
+        r, meist, loch = _rnd1895.Random(saat), 0, 0
+        for _ in range(n):
+            br, bm, je, tk, enden, bed = _zplan1895(r)
+            made = {t: br[t] * je[t] for t in br}
+            wahl = {t for t in br if t not in enden and t not in tk
+                    and r.random() < .25}
+            da = {m: int(q * r.choice((0, 0, .2, .5, .8, 1, 1.1)))
+                  for m, q in bed.items()}
+            gel = {t: r.randint(0, br[t]) for t in br if r.random() < .3}
+            _tkm = dict(tk, **{}) | {t: 1 for t in wahl}
+            for rd in range(13):
+                weg = _H1895.bestand_deckt_runs(br, bm, made, gel, da, enden)
+                erl = {t: gel.get(t, 0) + weg.get(t, 0) for t in br}
+                extra, kauf = _H1895.nachlauf_runs(
+                    br, bm, je, erl, da, teil_kauf=_tkm,
+                    zurueck=None if alt else weg, kaufen=wahl)
+                fehlt = {m: f for m, f, *_x in _H1895.fehlbedarf_vorschau(
+                    br, bm, je, erl, da, im_bestand=erl)}
+                zutat = {z[0] for t in extra for z in bm.get(t, ())}
+                for t, q in kauf.items():
+                    if t in zutat or t in wahl:
+                        fehlt[t] = max(fehlt.get(t, 0), q)
+                fehlt = {t: q for t, q in fehlt.items()
+                         if t not in br or t in _tkm}
+                if not fehlt:
+                    break
+                for t, q in fehlt.items():
+                    da[t] = da.get(t, 0) + q
+            meist = max(meist, rd)
+            offen = {t: br[t] - erl[t] + extra.get(t, 0) for t in br}
+            braucht = _H1895.offener_bedarf(
+                br, bm, {t: br[t] - offen[t] for t in br})
+            loch += any(q > da.get(m, 0) + offen.get(m, 0) * je.get(m, 0)
+                        for m, q in braucht.items()) and not fehlt
+        return meist, loch
+
+    _erg1895 = [_lauf1895(700, _sd) for _sd in (1, 2, 3)]
+    eq("aa1895 2'100 Zufallsplaene (teils gekauft, teils gewaehlt, teils "
+       "geliefert): nach EINEM Einkauf ist die Liste leer, und die offenen "
+       "Runs haben alles",
+       (max(_x[0] for _x in _erg1895), sum(_x[1] for _x in _erg1895)), (1, 0))
+    check("aa1895 ... und die Plaene stellen die Frage wirklich: ohne die "
+          "gestrichenen Runs kreist die Rechnung",
+          max(_lauf1895(700, _sd, alt=True)[0] for _sd in (1, 2, 3)) > 5)
+except Exception as _x1895:                              # pragma: no cover
+    import traceback as _tb1895
+    _fail.append(f"aa1895: {type(_x1895).__name__}: {_x1895} | "
+                 + _tb1895.format_exc().splitlines()[-3].strip())
+
+# ---------------------------------------------------------------- (aa1896)
+# KEIN BLOSSES `itemAt` AUF EIN LAYOUT (emm1896): der Eintrag bliebe bei
+# PySide stehen und fuehrte zum Absturz. Erlaubt: Tabellen (`itemAt(pos)`)
+# und layout_schutz selbst.
+try:
+    import glob as _gl1896
+    import re as _re1896
+    _roh1896 = []
+    for _p1896 in sorted(_gl1896.glob("eve_trader/**/*.py", recursive=True)):
+        if _p1896.endswith("layout_schutz.py"):
+            continue
+        _z1896 = open(_p1896, encoding="utf-8").read().splitlines()
+        for _i1896, _l1896 in enumerate(_z1896):
+            if (_re1896.search(r"\.(itemAt|itemAtPosition)\((?!pos\))", _l1896)
+                    and not any("layout_schutz.fertig(" in _x for _x in
+                                _z1896[_i1896:_i1896 + 8])):
+                _roh1896.append(f"{_p1896}:{_i1896 + 1}")
+    eq("aa1896 Layouts werden ueber layout_schutz angesehen, nie roh",
+       _roh1896, [])
+except Exception as _x1896:                              # pragma: no cover
+    _fail.append(f"aa1896: {type(_x1896).__name__}: {_x1896}")
+
+
+# ---------------------------------------------------------------- (aa1899)
+# BAU-MATERIAL ODER HANDELSWARE (emm1899, Nutzer 31.12.2026: "ab wann erkennt
+# moma automatisch dass diese Items zum Bauen sind und nicht zum traden ?").
+# Alle Wege hinein und hinaus, an der Funktion des Programms.
+try:
+    from eve_trader.ui.mw_helpers import (
+        bau_material_sicht as _bs1899, bau_material_zuordnen as _bz1899,
+        portfolio_bau_abteilen as _ba1899)
+    _J99, _K99, _W99, _H99 = 60003760, 1050000001, 1050000002, 1050000003
+
+    def _pl1899(**kw):
+        _p = {"id": 1, "orte": [_K99], "missing": {34: 100},
+              "anspruch": {34: 300}, "enden": {900}, "puffer": 0,
+              "ab": "2026-12-30T00:00:00Z", "fresh": True}
+        _p.update(kw)
+        return _p
+
+    def _erg1899(bestand, kaeufe=((34, 7, 60003760, "2026-12-30T19:00:00Z",
+                                   100),), plaene=None, **kw):
+        _z = _bz1899(plaene or [_pl1899()], bestand, kaeufe,
+                     hubs=(_J99, _H99), **kw)
+        return sorted((c, o, t, l) for c, os in _z.items()
+                      for o, tt in os.items() for t, l in tt.items())
+    eq("aa1899 in Jita fuer den Plan gekauft: Bau-Material; mehr gekauft als "
+       "noetig oder schon vorher da: nur die Fehlmenge",
+       (_erg1899({7: {_J99: {34: 100}}}), _erg1899({7: {_J99: {34: 160}}})),
+       ([(7, _J99, 34, [(1, 100)])], [(7, _J99, 34, [(1, 100)])]))
+    eq("aa1899 kein Kauf seit dem Plan (alt, Vertrag): Handelsware",
+       (_erg1899({7: {_J99: {34: 100}}}, [(34, 7, _J99,
+                                           "2026-12-29T23:00:00Z", 100)]),
+        _erg1899({7: {_J99: {34: 100}}}, [])), ([], []))
+    eq("aa1899 am Kaufort beim Fahrer, unterwegs in einer Struktur: "
+       "Bau-Material; an einem ANDEREN Handels-Hub: Handelsware",
+       (_erg1899({8: {_J99: {34: 100}}}), _erg1899({7: {_W99: {34: 100}}}),
+        _erg1899({7: {_H99: {34: 100}}})),
+       ([(8, _J99, 34, [(1, 100)])], [(7, _W99, 34, [(1, 100)])], []))
+    eq("aa1899 an der Baustruktur: bis zum Anspruch samt dem Puffer DIESES "
+       "Plans, der Rest ist Handelsware",
+       (_erg1899({7: {_K99: {34: 400}}}, [], [_pl1899(missing={}, puffer=5)]),
+        _erg1899({7: {_K99: {34: 400}}}, [], [_pl1899(missing={})])),
+       ([(7, _K99, 34, [(1, 315)])], [(7, _K99, 34, [(1, 300)])]))
+    eq("aa1899 angekommen, die Einkaufsliste kennt es noch nicht: was noch in "
+       "Jita liegt, ist Handelsware",
+       _erg1899({7: {_K99: {34: 300}, _J99: {34: 100}}},
+                plaene=[_pl1899(fresh=False)]),
+       [(7, _K99, 34, [(1, 300)])])
+    eq("aa1899 der Plan braucht nichts mehr (verbaut): alles Handelsware",
+       _erg1899({7: {_K99: {34: 50}, _J99: {34: 100}}},
+                plaene=[_pl1899(missing={}, anspruch={})]), [])
+    eq("aa1899 zwei Plaene, ein Kauf: jedes Stueck gehoert nur EINEM",
+       _erg1899({7: {_J99: {34: 100}}}, plaene=[
+           _pl1899(missing={34: 70}), _pl1899(id=2, missing={34: 70})]),
+       [(7, _J99, 34, [(1, 70), (2, 30)])])
+    eq("aa1899 ein Kauf von 100 deckt nicht zwei Plaene mit je 70, auch wenn "
+       "Handelsware danebenliegt",
+       _erg1899({7: {_J99: {34: 500}}}, plaene=[
+           _pl1899(missing={34: 70}), _pl1899(id=2, missing={34: 70})]),
+       [(7, _J99, 34, [(1, 70), (2, 30)])])
+    eq("aa1899 das Endprodukt ist nie Material; was er als Endprodukt baut, "
+       "nur, wenn er es fuer den Plan GEKAUFT hat",
+       (_erg1899({7: {_K99: {34: 100}, _J99: {34: 100}}},
+                 plaene=[_pl1899(enden={34})]),
+        _erg1899({7: {_K99: {34: 100}, _J99: {34: 100}}}, gebaut={34})),
+       ([], [(7, _J99, 34, [(1, 100)])]))
+    eq("aa1899 der Bereich 'ueberall': auch in Jita zaehlt der Anspruch",
+       _erg1899({7: {_J99: {34: 400}}}, [], [_pl1899(orte="all")]),
+       [(7, _J99, 34, [(1, 300)])])
+    eq("aa1899 Rechtsklick: Handelsware gilt fuer genannte Plaene, "
+       "Bau-Material braucht keinen Kauf",
+       (_erg1899({7: {_J99: {34: 100}}},
+                 wahl={"34": {"art": "trade", "plaene": ["1"]}}),
+        len(_erg1899({7: {_J99: {34: 100}}},
+                     wahl={"34": {"art": "trade", "plaene": ["2"]}})),
+        _erg1899({7: {_H99: {34: 160}}}, [],
+                 wahl={"34": {"art": "build", "plaene": ["1"]}})),
+       ([], 1, [(7, _H99, 34, [(1, 100)])]))
+    _z1899 = _bz1899([_pl1899()], {7: {_J99: {34: 60}}, 8: {_J99: {34: 60}}},
+                     [(34, 7, _J99, "2026-12-30T19:00:00Z", 100)])
+    eq("aa1899 Ansicht eines Charakters und aller",
+       (_bs1899(_z1899, 7), _bs1899(_z1899)),
+       ({_J99: {34: [(1, 60)]}}, {_J99: {34: [(1, 100)]}}))
+    from eve_trader.market import Holding as _Ho1899
+
+    def _hold1899(q, p):
+        _h = object.__new__(_Ho1899)
+        for _f in _Ho1899.__dataclass_fields__:
+            setattr(_h, _f, 0)
+        _h.type_id, _h.name, _h.quantity, _h.profit_total = 34, "T", q, p
+        return _h
+    _t1899 = _ba1899([{"h": _hold1899(100, 50.0), "ort": _J99, "art": "hangar"},
+                      {"h": _hold1899(9, 9.0), "ort": None, "art": "market"}],
+                     {_J99: {34: [(1, 60)]}}, {1: "Plan A"})
+    eq("aa1899 die Zeile teilt sich, Stueck und Gewinn bleiben zusammen "
+       "gleich; Zeilen im Markt bleiben, wie sie sind",
+       [(_x["h"].quantity, _x["h"].profit_total, _x.get("bau")) for _x in _t1899],
+       [(60, 30.0, ["Plan A"]), (40, 20.0, None), (9, 9.0, None)])
+except Exception as _x1899:                              # pragma: no cover
+    import traceback as _tb1899
+    _fail.append(f"aa1899: {type(_x1899).__name__}: {_x1899} | "
+                 + _tb1899.format_exc().splitlines()[-3].strip())
+
+# Der Name eines Containers fehlt (Zeitablauf): der Bestand bleibt.
+try:
+    from eve_trader import esi as _es1899
+    _alt1899 = (_es1899._fetch_all_assets, _es1899.fetch_asset_names)
+    try:
+        _es1899._fetch_all_assets = lambda *_a, **_k: [
+            {"item_id": 1, "type_id": 34, "location_id": 60003760,
+             "location_flag": "Hangar", "location_type": "station",
+             "quantity": 5, "is_singleton": False},
+            {"item_id": 2, "type_id": 3293, "location_id": 60003760,
+             "location_flag": "Hangar", "location_type": "station",
+             "quantity": 1, "is_singleton": True},
+            {"item_id": 3, "type_id": 35, "location_id": 2,
+             "location_flag": "Unlocked", "location_type": "item",
+             "quantity": 7, "is_singleton": False}]
+
+        def _aus1899(*_a, **_k):
+            raise ConnectionError("Zeitablauf")
+        _es1899.fetch_asset_names = _aus1899
+        _st1899 = _es1899.fetch_assets_structured("x", 1)
+    finally:
+        _es1899._fetch_all_assets, _es1899.fetch_asset_names = _alt1899
+    eq("aa1899 ein nicht gelesener Container-Name kostet nicht den Bestand",
+       (_st1899["hangar"].get(34), _st1899["containers"][0]["contents"]),
+       (5, {35: 7}))
+except Exception as _x1899:                              # pragma: no cover
+    _fail.append(f"aa1899 ein nicht gelesener Container-Name: "
+                 f"{type(_x1899).__name__}: {_x1899}")
+# ---- Ende 1899
+
+
+# ---------------------------------------------------------------- (aa1900)
+# FUER DEN HANDEL GEKAUFT ODER FUER DEN BAUPLAN (emm1900, Nutzer 31.12.2026:
+# "okey was passiert wenn ich selbes material ueber daytrade oder swingtrade
+# einkaufe ?" - "Ja, vorher"). Echte Tabellen in einer leeren Datenbank.
+try:
+    import os as _os1900
+    import tempfile as _tf1900
+    from eve_trader import config as _co1900, store as _st1900
+    from eve_trader.ui.mw_helpers import bau_material_zuordnen as _bz1900
+    _db1900 = _os1900.path.join(_tf1900.mkdtemp(), "l.db")
+    _altdb1900 = _co1900.db_path
+    _co1900.db_path = lambda: _db1900
+    try:
+        _st1900.init_db()
+        _st1900.init_shopping()
+        _st1900.init_order_history()
+        _st1900.init_order_erst_issued()
+        _J00, _z1900, _nr1900 = 60003760, _st1900._utc_iso_jetzt, [0]
+
+        def _sql1900(befehl, *werte):
+            with _st1900._conn() as _c:
+                _c.execute(befehl, werte)
+
+        def _tx1900(menge, ab, kauf=1, cid=7, preis=5.0):
+            _nr1900[0] += 1
+            _sql1900("INSERT INTO transactions VALUES (?,?,?,34,?,?,?,?)",
+                     _nr1900[0], cid, _z1900(ab), menge, preis, kauf, _J00)
+
+        def _neu1900(menge=1000, herkunft="daytrade"):
+            for _t in ("transactions", "shopping", "shopping_weg",
+                       "handel_kauf", "order_history", "order_erst_issued"):
+                _sql1900("DELETE FROM " + _t)
+            _st1900.add_shopping(34, "Tritanium", menge, herkunft=herkunft)
+            _sql1900("UPDATE shopping SET seit=?", _z1900(-1000))
+
+        def _order1900(ab, rest, dauer=90):
+            _sql1900("INSERT OR REPLACE INTO order_history VALUES "
+                     "(1,7,34,?,1,5.0,?,?,1000,?,'open')", _J00, _z1900(ab),
+                     dauer, rest)
+
+        def _bau1900(liegt, plan=()):
+            """Stueck in Jita, die dem Plan gehoeren (ihm fehlen 595)."""
+            _st1900.kauf_herkunft_nachtragen(plan)
+            _hk = _st1900.handel_kaeufe()
+            _r = _bz1900(
+                [{"id": 1, "orte": [105], "missing": {34: 595},
+                  "anspruch": {34: 3200}, "enden": set(), "puffer": 0,
+                  "ab": _z1900(-86400), "fresh": True}],
+                {7: {_J00: {34: liegt}}},
+                [(34, _x["character_id"], _J00, _x["date"],
+                  _x["quantity"] - _hk.get(
+                      (_x["transaction_id"], _x["character_id"]), 0))
+                 for _x in _st1900.get_transactions(is_buy=True)],
+                hubs=(_J00,), handel=_st1900.handel_bestand())
+            return sum(_n for _p, _n in _r.get(7, {}).get(_J00, {}).get(34, []))
+        _neu1900(); _tx1900(1000, -500)
+        _e1900 = [_bau1900(1000), _bau1900(1000)]
+        _tx1900(595, -400)
+        _e1900 += [_bau1900(1595), _bau1900(1000), _bau1900(595)]
+        _tx1900(400, -100, 0)
+        eq("aa1900 1000 aus Daytrade gekauft: alles Handel; dazu 595 fuer den "
+           "Plan: nur die; sind sie unterwegs, bleiben die 1000 Handel, auch "
+           "wenn davon 400 verkauft sind", _e1900 + [_bau1900(600)],
+           [0, 0, 595, 0, 595, 0])
+        _neu1900(herkunft=""); _tx1900(1000, -500)
+        _e1900 = [_bau1900(1000)]
+        _neu1900(); _tx1900(1500, -500)
+        eq("aa1900 von Hand auf die Liste gelegt (keine Herkunft): wie bisher; "
+           "mehr gekauft als auf der Liste: der Rest darf Material sein",
+           _e1900 + [_bau1900(1500)], [595, 500])
+        _neu1900(); _st1900.clear_shopping(); _tx1900(1000, -500)
+        _e1900 = [_bau1900(1000)]
+        _neu1900(); _st1900.remove_shopping(_st1900.list_shopping()[0]["id"])
+        _tx1900(595, 600)
+        eq("aa1900 Liste geleert, die Wallet meldet den Kauf erst danach: "
+           "Handel; NACH dem Entfernen gekauft: Material",
+           _e1900 + [_bau1900(595)], [0, 595])
+        _neu1900(); _order1900(-300, 1000); _st1900.clear_shopping()
+        _order1900(-300, 400); _tx1900(600, 4000)
+        _e1900 = [_bau1900(600)]
+        _sql1900("DELETE FROM handel_kauf")
+        _e1900 += [_bau1900(600, plan=[1])]
+        _sql1900("DELETE FROM handel_kauf"); _order1900(-300, 400, dauer=0)
+        eq("aa1900 eigene Buy-Order laeuft nach dem Leeren weiter: was sie "
+           "fuellt, ist Handel - ausser sie gehoert einem Bauplan oder war "
+           "ein Sofortkauf", _e1900 + [_bau1900(600)], [0, 595, 595])
+        # Sein Sofortkauf zu einem ANDEREN Preis darf sich nicht auf die
+        # gefuellte Menge der Plan-Order berufen (Gegenprobe war blind).
+        _neu1900(); _order1900(-300, 1000); _st1900.clear_shopping()
+        _order1900(-300, 400); _tx1900(600, 4000); _tx1900(595, 4100, preis=6.0)
+        eq("aa1900 Liste geleert, nur die Order eines Bauplans laeuft: auch "
+           "ein Kauf zu einem anderen Preis ist kein Handel",
+           [_bau1900(1195, plan=[1]), _st1900.handel_kaeufe()], [595, {}])
+        _neu1900(); _tx1900(400, -500); _st1900.shopping_kaeufe_abziehen()
+        _e1900 = [_st1900.list_shopping()[0]["qty"], _bau1900(400)]
+        _tx1900(600, -300); _st1900.shopping_kaeufe_abziehen()
+        _tx1900(595, -200)
+        eq("aa1900 in zwei Teilen gekauft, die Liste zieht ab und die Zeile "
+           "verschwindet: 1000 bleiben Handel, der naechste Kauf ist Material",
+           _e1900 + [_st1900.list_shopping(), _bau1900(1595),
+                     sum(_st1900.handel_kaeufe().values())],
+           [600, 0, [], 595, 1000])
+        _neu1900()
+        _st1900.update_shopping(_st1900.list_shopping()[0]["id"], qty=600)
+        _tx1900(400, -500)
+        _e1900 = [_bau1900(400)]
+        _tx1900(600, 300); _tx1900(595, 400)
+        eq("aa1900 400 gekauft, selbst auf 600 gestellt, dann erst meldet EVE "
+           "die 400: auch sie sind Handel", _e1900 + [_bau1900(1595)], [0, 595])
+        _neu1900()
+        _st1900.update_shopping(_st1900.list_shopping()[0]["id"], qty=600)
+        _sql1900("UPDATE shopping_weg SET bis=?", _z1900(-3 * 86400))
+        _sql1900("UPDATE shopping_weg SET seit=?", _z1900(-4 * 86400))
+        _tx1900(400, -int(3.5 * 86400)); _st1900.clear_shopping()
+        eq("aa1900 ... auch wenn Eve MoMa drei Tage zu war, bevor EVE den "
+           "Kauf meldet", _bau1900(400), 0)
+        _neu1900(); _tx1900(400, -500); _bau1900(1)
+        _st1900.update_shopping(_st1900.list_shopping()[0]["id"], qty=600)
+        _tx1900(595, -300)
+        eq("aa1900 waren die 400 schon bekannt, nimmt die Aenderung keinen "
+           "Plan-Kauf mit", _bau1900(995), 595)
+        # OHNE NEUEN KAUF WIRD NICHTS GESCHRIEBEN: sonst wartet das Fenster,
+        # solange im Hintergrund ein anderer Faden speichert.
+        _neu1900(); _tx1900(5, -500); _bau1900(1)
+        import sqlite3 as _sq1900
+        _halt1900 = _sq1900.connect(_db1900)
+        _halt1900.execute("BEGIN IMMEDIATE")
+        _echt1900 = _st1900._conn
+
+        def _kurz1900():
+            _c = _echt1900()
+            _c.execute("PRAGMA busy_timeout=50")
+            return _c
+        _st1900._conn = _kurz1900
+        try:
+            _st1900.kauf_herkunft_nachtragen()
+            _frei1900 = "frei"
+        except _sq1900.OperationalError as _l1900:
+            _frei1900 = str(_l1900)
+        finally:
+            _st1900._conn = _echt1900
+            _halt1900.rollback(); _halt1900.close()
+        eq("aa1900 ohne neuen Kauf wartet das Portfolio nicht auf ein "
+           "Speichern im Hintergrund", _frei1900, "frei")
+        # (aa1902) DIE HANDELSLISTE VERLIERT NICHTS AN EINEN BAUPLAN
+        _m1902 = []
+        for _pr1902, _pl1902 in ((5.0, [1]), (6.0, [1]), (5.0, [])):
+            _neu1900(); _order1900(-300, 405)
+            _tx1900(595, -200, preis=_pr1902)
+            _st1900.shopping_kaeufe_abziehen(plan_orders=_pl1902)
+            _m1902.append(_st1900.list_shopping()[0]["qty"])
+            if not _m1902[1:]:      # der Plan ist fertig: seine Order faellt weg
+                _st1900.shopping_kaeufe_abziehen()
+                _m1902.append(_st1900.list_shopping()[0]["qty"])
+        eq("aa1902 die Buy-Order eines Bauplans fuellt 595: auf der "
+           "Handelsliste bleiben 1000, auch wenn der Plan spaeter weg ist; "
+           "jeder andere Kauf wird abgezogen", _m1902, [1000, 1000, 405, 405])
+        with _st1900._conn() as _c1900:
+            _pl1900 = " ".join(str(_r["detail"]) for _r in _c1900.execute(
+                "EXPLAIN QUERY PLAN SELECT quantity FROM transactions WHERE "
+                "type_id=34 AND is_buy=1 AND date>='2026'"))
+        check("aa1900 die Frage je Zeile liest nicht die ganze Kauf-Tabelle",
+              "idx_tx_item" in _pl1900)
+    finally:
+        _co1900.db_path = _altdb1900
+except Exception as _x1900:                              # pragma: no cover
+    _fail.append(f"aa1900 Handels-Kauf: {type(_x1900).__name__}: {_x1900}")
+# ---- Ende 1900
+
 
 print(f"(aa) Bestand-Herkunft: {_ok}/{_ok + len(_fail)} gruen")
 for f in _fail:

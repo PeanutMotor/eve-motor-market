@@ -6,7 +6,7 @@ import time
 import requests
 from requests.adapters import HTTPAdapter
 
-from . import auth, config, store, tokens
+from . import auth, config, esi_merker, store, tokens
 from . import APP_NAME as _APP_NAME, __version__ as _VERSION
 
 # Ohne Handler landet eine Warnung nur auf stderr (in der EXE: nirgends) -
@@ -124,11 +124,61 @@ def _auth_headers(client_id: str, character_id: int) -> dict:
             "User-Agent": _USER_AGENT}
 
 
+class _KopfSpaeter:
+    """(emm1854) Die Anmelde-Koepfe erst holen, wenn wirklich gefragt wird.
+    Nach einem Neustart kostet der Zugangsschluessel JE CHARAKTER einen Weg
+    zum Server - auch dann, wenn die Antwort selbst noch gemerkt ist."""
+
+    def __init__(self, client_id, character_id):
+        self._wer = (client_id, character_id)
+        self._kopf = None
+
+    def aufloesen(self) -> dict:
+        if self._kopf is None:
+            self._kopf = _auth_headers(*self._wer)
+        return self._kopf
+
+
+def _kopf_spaet(client_id: str, character_id: int):
+    """Fuer Abrufe ueber `_get_with_retry`: mit laufendem Merker spaet, sonst
+    sofort wie `_auth_headers`."""
+    if esi_merker.an():
+        return _KopfSpaeter(client_id, character_id)
+    return _auth_headers(client_id, character_id)
+
+
 # ESI-Datenstand der Asset-Antworten je Charakter (Last-Modified-Header).
 # CCP cacht /assets/ serverseitig ~1 Stunde - frisch abgelieferte Industrie-
 # Outputs erscheinen also bis zu 1 h verspätet. Das können wir nicht umgehen,
 # aber ehrlich anzeigen ("Bestand laut ESI, Stand vor X min").
 _assets_meta = {}
+
+
+# (emm1585) Dasselbe fuer die Job-Listen: von wann ist die Liste, die EVE
+# geliefert hat (Last-Modified, ESI haelt sie 5 min vor)? Schluessel wie oben
+# Charakter bzw. Corporation. Fehlt der Kopf, ist der Stand unbekannt.
+_jobs_meta = {}
+
+# (emm1647) Jobs, die EVE als ABGEBROCHEN meldet. Aus der Jobliste fielen sie
+# still heraus - eine gespeicherte Zuordnung "Job gehoert Plan X" blieb
+# stehen, und der Plan galt weiter als bedient. Nur mit Beleg (Status).
+_jobs_abgebrochen = set()
+
+
+def _abgebrochen_merken(jobs) -> None:
+    for j in (jobs or []):
+        if j.get("status") in ("cancelled", "reverted") \
+                and j.get("job_id") is not None:
+            _jobs_abgebrochen.add(int(j["job_id"]))
+
+
+def _record_jobs_meta(kennung: int, response) -> None:
+    from email.utils import parsedate_to_datetime
+    try:
+        _jobs_meta[int(kennung)] = parsedate_to_datetime(
+            response.headers.get("Last-Modified")).timestamp()
+    except Exception:
+        _jobs_meta.pop(int(kennung), None)
 
 
 def _record_assets_meta(character_id: int, response) -> None:
@@ -275,8 +325,15 @@ def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
     abzufangen (die wäre für 4xx UND 5xx gleich, und hätte 403/404 unnötig
     wiederholt)."""
     last_exc = None
+    # (emm1854) NOCH GUELTIG? Bis zum Ablauf, den CCP selbst nennt, kaeme vom
+    # Server dieselbe Antwort - auch nach einem Neustart.
+    _gemerkt = esi_merker.hol(url, params)
+    if _gemerkt is not None:
+        return _gemerkt
     if pausiert() > 0:                                   # emm1073
         raise EsiPausiert("ESI not answering - request skipped")
+    if isinstance(headers, _KopfSpaeter):
+        headers = headers.aufloesen()
     for attempt in range(retries + 1):
         try:
             # gepoolte Session (Keep-Alive) statt nacktem requests.get - sonst
@@ -298,6 +355,7 @@ def _get_with_retry(url, headers=None, params=None, timeout=30, retries=2):
             continue
         _pause_melden(r.status_code < 500)               # emm1073
         r.raise_for_status()   # 4xx (oder erschöpfte 5xx-Retries) -> sofort raus
+        esi_merker.merke(url, params, r)                 # emm1854
         return r
     raise last_exc
 
@@ -317,7 +375,7 @@ def fetch_wallet_transactions(client_id: str, character_id: int,
       - oder die max_pages-Notbremse greift (20 x 2500 = 50k Einträge).
     Duplikate sind egal - save_transactions dedupliziert per Primärschlüssel."""
     url = f"{config.ESI_BASE}/characters/{character_id}/wallet/transactions/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     out = []
     from_id = None
     for _page in range(max(1, int(max_pages))):
@@ -354,7 +412,7 @@ def fetch_wallet_transactions_older(client_id: str, character_id: int,
     dann muss nie wieder rueckwaerts geblaettert werden.
     """
     url = f"{config.ESI_BASE}/characters/{character_id}/wallet/transactions/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     out = []
     fertig = False
     for _page in range(max(1, int(max_pages))):
@@ -373,6 +431,35 @@ def fetch_wallet_transactions_older(client_id: str, character_id: int,
     return out, fertig
 
 
+# SCC SURCHARGE (emm1553). Nutzer 23.12.2026, Bild von Fredys Wallet nach
+# dem Einstellen einer Sell-Order an RD-G2R (2'067'000 ISK): zwei Zeilen in
+# derselben Minute - "Brokers Fee -20'670" (1,0 %, der Anteil des
+# Strukturbesitzers) und "SCC surcharge -10'335" (0,5 %). Eve MoMa las nur
+# `brokers_fee` und `transaction_tax` - der Zuschlag fehlte in allem, was
+# aus dem Wallet rechnet. Unter welchem `ref_type` ESI ihn fuehrt, ist NICHT
+# belegt (im Netz nicht gefunden) - deshalb wird die Zeile an ihrer
+# BESCHREIBUNG erkannt ("SCC surcharge at ...", ESI antwortet englisch) und
+# unter diesem eigenen Namen gespeichert.
+JOURNAL_SCC = "scc_surcharge"
+
+
+def journal_gebuehren(rows) -> list:
+    """Die gebuehren-relevanten Zeilen einer Wallet-Journal-Antwort:
+    [{journal_id, date, ref_type, amount}] mit ref_type `brokers_fee`,
+    `transaction_tax` oder `JOURNAL_SCC` (emm1553). Rein."""
+    out = []
+    for j in rows or ():
+        rt = j.get("ref_type")
+        if str(j.get("description") or "").strip().lower().startswith(
+                "scc surcharge"):
+            rt = JOURNAL_SCC
+        elif rt not in ("brokers_fee", "transaction_tax", JOURNAL_SCC):
+            continue
+        out.append({"journal_id": j.get("id"), "date": j.get("date"),
+                    "ref_type": rt, "amount": float(j.get("amount") or 0.0)})
+    return out
+
+
 def fetch_wallet_journal(client_id: str, character_id: int) -> list:
     """Gebühren-relevante Wallet-Journal-Einträge (brokers_fee = Broker beim
     Order-AUFGEBEN/Ändern - Kauf- UND Verkaufsseite -, transaction_tax =
@@ -383,7 +470,7 @@ def fetch_wallet_journal(client_id: str, character_id: int) -> list:
     (die Formel weiß nicht, ob ein Kauf per eigener Buy-Order lief - mit
     Broker - oder instant aus Sell-Orders - ohne)."""
     base = f"{config.ESI_BASE}/characters/{character_id}/wallet/journal/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
     pages = int(first.headers.get("X-Pages", "1"))
@@ -392,21 +479,14 @@ def fetch_wallet_journal(client_id: str, character_id: int) -> list:
         r = _get_with_retry(base, params={"page": p}, headers=headers, timeout=30)
         r.raise_for_status()
         rows.extend(r.json() or [])
-    out = []
-    for j in rows:
-        rt = j.get("ref_type")
-        if rt not in ("brokers_fee", "transaction_tax"):
-            continue
-        out.append({"journal_id": j.get("id"), "date": j.get("date"),
-                    "ref_type": rt, "amount": float(j.get("amount") or 0.0)})
-    return out
+    return journal_gebuehren(rows)      # emm1553: samt SCC surcharge
 
 
 def fetch_wallet_balance(client_id: str, character_id: int) -> float:
     """Current liquid ISK on the character's wallet. Needs
     esi-wallet.read_character_wallet.v1."""
     url = f"{config.ESI_BASE}/characters/{character_id}/wallet/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id), timeout=30)
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id), timeout=30)
     r.raise_for_status()
     return float(r.json())
 
@@ -456,7 +536,7 @@ def fetch_character_orders(client_id: str, character_id: int) -> list:
     esi-markets.read_character_orders.v1. Each order has price, volume_remain,
     is_buy_order and (for buy orders) escrow."""
     url = f"{config.ESI_BASE}/characters/{character_id}/orders/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id), timeout=30)
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id), timeout=30)
     r.raise_for_status()
     _lm = http_datum(r.headers.get("Last-Modified"))
     if _lm is not None:
@@ -474,7 +554,7 @@ def fetch_order_history(client_id: str, character_id: int) -> list:
     Einteilung im Funfact (emm570): lief ein Kauf ueber die eigene
     Buy-Order oder wurde aus fremden Sell-Orders gekauft?"""
     base = f"{config.ESI_BASE}/characters/{character_id}/orders/history/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
     pages = int(first.headers.get("X-Pages", "1"))
@@ -488,7 +568,7 @@ def fetch_order_history(client_id: str, character_id: int) -> list:
 
 def _fetch_all_assets(client_id: str, character_id: int) -> list:
     base = f"{config.ESI_BASE}/characters/{character_id}/assets/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
     # DATENSTAND MITSCHREIBEN (emm528, Nutzer: "hat ESI evtl. noch nicht
@@ -517,7 +597,7 @@ def fetch_character_contracts(client_id: str, character_id: int) -> list:
     Seitenweise wie `_fetch_all_assets` (X-Pages). Braucht
     config.CONTRACTS_SCOPE."""
     base = f"{config.ESI_BASE}/characters/{character_id}/contracts/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers,
                             timeout=30)
     first.raise_for_status()
@@ -550,7 +630,7 @@ def fetch_character_contract_items(client_id: str, character_id: int,
     gemeldet - "redefinition" stand auf unserer Ignorierliste."""
     url = (f"{config.ESI_BASE}/characters/{character_id}"
            f"/contracts/{int(contract_id)}/items/")
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=30)
     r.raise_for_status()
     return list(r.json() or [])
@@ -931,7 +1011,10 @@ def fetch_assets_structured(client_id: str, character_id: int) -> dict:
                                       [c["item_id"] for c in containers])
             for c in containers:
                 c["name"] = names.get(c["item_id"])
-        except requests.HTTPError:
+        except Exception:
+            # (emm1899) nur ein NAME fehlt. Vorher fing dies nur eine Absage
+            # von EVE ab; ein Zeitablauf warf den ganzen Bestand des
+            # Charakters weg - seine Ware fehlte dann im Portfolio.
             pass
     return {"hangar": hangar, "containers": containers,
             # emm1241: Kopien getrennt, damit sich Originale zaehlen lassen.
@@ -958,7 +1041,7 @@ def fetch_assets(client_id: str, character_id: int, only_hangar: bool = True,
     while excluding fitted modules, drones, ship cargo and items in space.
     Raises requests.HTTPError (403) without the assets scope."""
     base = f"{config.ESI_BASE}/characters/{character_id}/assets/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
     _record_assets_meta(character_id, first)
@@ -1024,13 +1107,26 @@ def fetch_character_portrait_bytes(character_id: int, size: int = 64) -> bytes:
     return r.content
 
 
+# Items, bei denen EVE in diesem Programmlauf selbst 0 m³ gemeldet hat
+# (emm1597) - nicht noch einmal fragen.
+_volumen_null = set()
+
+
 def resolve_volumes(type_ids) -> dict:
     """Item volume in m³ per type, cached. Uses packaged_volume when present
-    (ships/modules pack smaller), else the base volume."""
+    (ships/modules pack smaller), else the base volume.
+
+    (emm1597, Fehlersuche 24.12.2026) EIN GESCHEITERTER ABRUF IST KEINE NULL:
+    vorher landete er als 0,0 m³ DAUERHAFT in der Datenbank - das Item reiste
+    ab da ohne Fracht (beim Nutzer Omen und Datacore - Laser Physics). Jetzt
+    fehlt es im Ergebnis und wird beim naechsten Mal neu geholt; eine
+    gespeicherte 0 wird je Programmstart EINMAL nachgefragt (es gibt Items,
+    bei denen EVE selbst 0 meldet)."""
     from . import store
     ids = list({int(t) for t in type_ids})
     have = store.cached_volumes(ids)
-    missing = [t for t in ids if t not in have]
+    missing = [t for t in ids if t not in have
+               or (not have[t] and t not in _volumen_null)]
     fetched = {}
     for t in missing:
         try:
@@ -1040,8 +1136,10 @@ def resolve_volumes(type_ids) -> dict:
             d = r.json()
             vol = d.get("packaged_volume") or d.get("volume") or 0
             fetched[t] = float(vol)
+            if not fetched[t]:
+                _volumen_null.add(t)
         except Exception:
-            fetched[t] = 0.0
+            have.pop(t, None)
     if fetched:
         store.save_volumes(fetched)
     have.update(fetched)
@@ -1286,15 +1384,18 @@ def fetch_active_jobs(client_id: str, character_id: int,
     Abgeliefertes ist wegen des ~1-h-Asset-Caches von CCP noch nicht in
     /assets/ sichtbar, aber die Job-Liste (Cache ~5 min) kennt es schon."""
     url = f"{config.ESI_BASE}/characters/{character_id}/industry/jobs/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                      params={"include_completed":
                              "true" if include_delivered else "false"},
                      timeout=30)
     r.raise_for_status()
+    _record_jobs_meta(character_id, r)                       # emm1585
     allowed = ("active", "paused", "ready") + \
         (("delivered",) if include_delivered else ())
     out = []
-    for j in r.json() or []:
+    _roh = r.json() or []
+    _abgebrochen_merken(_roh)                                # emm1647
+    for j in _roh:
         st = j.get("status")
         # "ready" = fertig, aber noch nicht abgeliefert: MUSS mit rein - sonst
         # verschwindet ein fertiger (Reaktions-)Job aus dem "läuft schon"-Label,
@@ -1359,7 +1460,7 @@ def fetch_delivered_jobs(client_id: str, character_id: int) -> list:
     `activity_id` wandert jetzt mit, damit der Aufrufer die Frage selbst
     stellen kann, statt sie hier vorentschieden zu bekommen."""
     url = f"{config.ESI_BASE}/characters/{character_id}/industry/jobs/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                      params={"include_completed": "true"}, timeout=30)
     r.raise_for_status()
     out = []
@@ -1388,7 +1489,7 @@ def fetch_character_implants(client_id: str, character_id: int) -> list:
     Leere Liste, wenn keine Implantate eingesteckt sind ODER der Scope fehlt
     (esi-clones.read_implants.v1 - siehe config.IMPLANT_SCOPE)."""
     url = f"{config.ESI_BASE}/characters/{character_id}/implants/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id), timeout=30)
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id), timeout=30)
     r.raise_for_status()
     return r.json() or []
 
@@ -1414,6 +1515,68 @@ GEIST_AKTIVITAETEN = (1, 3, 4, 5, 9, 11)
 # Forschen (3, 4), Kopieren (5) und Reagieren (9, 11) gehen nur mit einem
 # ORIGINAL - der Ersatz-Eintrag weiss das, ohne die Blaupause zu sehen.
 GEIST_ORIGINAL_AKTIVITAETEN = (3, 4, 5, 9, 11)
+
+
+# WIE LANGE EIN ABGELIEFERTER JOB NOCH BEWEIST, DASS DAS ORIGINAL IHM GEHOERT
+# (emm1516): ESI haelt /blueprints/ bis zu 3600 s vor, die Job-Liste 300 s.
+BLAUPAUSEN_NACHLAUF_SEK = 3900
+
+
+# ESI-DATENSTAND DER BLAUPAUSEN-LISTEN (emm1522). CCP haelt
+# /blueprints/ bis zu einer Stunde vor - eine gerade abgeholte Kopie steht
+# so lange in keiner Liste. `Last-Modified` sagt, WANN ESI die Liste erzeugt
+# hat: ein Kopierjob, der DANACH abgeliefert wurde, ist sicher noch nicht
+# drin (kein Raten ueber die Cache-Dauer, Regel 2). Schluessel: ("char",
+# Charakter-Id) bzw. ("corp", Corp-Id).
+_blaupausen_meta = {}
+
+
+def _blaupausen_stand_merken(art, ident, response) -> None:
+    """Den `Last-Modified`-Zeitpunkt einer Blaupausen-Antwort merken. Wirft
+    nie - ein fehlender Kopf loescht nur den Eintrag ("unbekannt")."""
+    try:
+        key = (str(art), int(ident))
+        ts = http_datum(response.headers.get("Last-Modified"))
+        if ts is None:
+            _blaupausen_meta.pop(key, None)
+        else:
+            _blaupausen_meta[key] = float(ts)
+    except Exception:                                    # pragma: no cover
+        pass
+
+
+def blaupausen_meta_kopie():
+    """Schnappschuss {("char"|"corp", id): Datenstand} aller zuletzt
+    geholten Blaupausen-Listen (emm1557) - wer daraus etwas ableitet und es
+    behaelt, merkt sich den Stand DAZU: ein spaeterer Abruf an anderer
+    Stelle darf ihn nicht juenger aussehen lassen, als er ist."""
+    return dict(_blaupausen_meta)
+
+
+def blaupausen_stand(art, ident):
+    """Epochen-Sekunde, zu der ESI die zuletzt geholte Blaupausen-Liste
+    dieses Charakters ("char") bzw. dieser Corp ("corp") erzeugt hat - oder
+    None (unbekannt: dann wird nichts daraus geschlossen)."""
+    try:
+        return _blaupausen_meta.get((str(art), int(ident)))
+    except (TypeError, ValueError):
+        return None
+
+
+def job_gerade_zurueck(job: dict, now: float = None) -> bool:
+    """Wurde dieser Job in der letzten guten Stunde ABGELIEFERT? Rein.
+    `completed_date` ist der Zeitpunkt des Ablieferns (nur bei 'delivered')."""
+    if (job or {}).get("status") != "delivered":
+        return False
+    import time as _t
+    from datetime import datetime as _dt
+    try:
+        fertig = _dt.fromisoformat(
+            str(job.get("completed_date")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return False
+    alter = (now if now is not None else _t.time()) - fertig
+    return 0 <= alter <= BLAUPAUSEN_NACHLAUF_SEK
 
 
 def job_ort(job):
@@ -1484,6 +1647,29 @@ def blaupausen_in_jobs(blueprints, jobs, now=None):
         return (_b is not None and int(_b) not in _vorhandene_items
                 and bool(j.get("blueprint_type_id")))
 
+    # GERADE AUS DEM JOB ZURUECK (emm1516, Nutzer 21.12.2026 mit Bildern:
+    # Catalyst/Thorax/Incursus/Condor Blueprint - "ich habe alle originale,
+    # habe diese aber vor noch nicht einer Stunde aus dem ingame industry
+    # Copy Auftrag fertig abgeschlossen"; der Reiter meldete "too few - 147
+    # more runs (BPC) needed"). Waehrend des Jobs fehlte das Original in
+    # /blueprints/ (der Ersatz-Eintrag oben fing das ab); nach dem Abliefern
+    # ist der Job weg, ESIs Blaupausen-Liste aber bis zu einer Stunde alt -
+    # in dieser Luecke sah MoMa nur die frischen Kopien. Ein abgelieferter
+    # Kopier-/Forschungs-/Reaktions-Job BEWEIST das Original (nur Originale
+    # koennen das). WAS SCHIEFGEHEN KANN (vorher geprueft, sein Auftrag):
+    #  - verkauft/verschoben er es gleich danach, sagt MoMa hoechstens eine
+    #    Stunde lang weiter "yours" - nur Anzeige;
+    #  - der Eintrag landet in `belegt`, NIE in `frei`: seine ME/TE sind
+    #    Platzhalter und gehen in keine Rechnung (emm1102), und nichts plant
+    #    mit ihm als frei verfuegbar - die vorsichtige Seite;
+    #  - laeuft schon der NAECHSTE Job mit demselben Original, gilt dessen
+    #    Eintrag (kein doppeltes Zaehlen);
+    #  - ohne abgelieferte Jobs in `jobs` (alte Aufrufer) passiert nichts.
+    _zurueck1516 = {}
+    for j in jobs or []:
+        if (j.get("activity_id") in GEIST_ORIGINAL_AKTIVITAETEN
+                and _fehlt1240(j) and job_gerade_zurueck(j, now)):
+            _zurueck1516[int(j.get("blueprint_id"))] = j
     for j in jobs or []:
         bid = j.get("blueprint_id")
         # FERTIG, ABER NICHT ABGEHOLT (emm1240): eine gelistete Blaupause
@@ -1537,6 +1723,16 @@ def blaupausen_in_jobs(blueprints, jobs, now=None):
                        "ort": job_ort(j)}
         belegt.append(b)
     belegt.extend(geister)
+    # (emm1516) die gerade zurueckgekommenen Originale - nur, wenn nicht
+    # schon ein laufender Job (oder ein anderer Ersatz-Eintrag) sie traegt.
+    _schon1516 = {g.get("item_id") for g in geister} | set(belegt_von)
+    for _bid1516, _j1516 in _zurueck1516.items():
+        if _bid1516 in _schon1516:
+            continue
+        _g1516 = _geist1240(_j1516)
+        _g1516["is_bpo"] = True
+        _g1516["in_job"]["zurueck"] = True
+        belegt.append(_g1516)
     return frei, belegt
 
 
@@ -1563,9 +1759,10 @@ def fetch_blueprints(client_id: str, character_id: int, jobs=None,
     ACHTUNG: Nur PERSÖNLICHE Blueprints. Blueprints in einem Corp-Hangar
     erscheinen hier NICHT (die bräuchten einen Corp-Scope + Rollen)."""
     base = f"{config.ESI_BASE}/characters/{character_id}/blueprints/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
+    _blaupausen_stand_merken("char", character_id, first)       # emm1522
     pages = int(first.headers.get("X-Pages", "1"))
     rows = list(first.json() or [])
     for p in range(2, pages + 1):
@@ -1592,7 +1789,11 @@ def fetch_blueprints(client_id: str, character_id: int, jobs=None,
         })
     if jobs is None:
         try:
-            jobs = fetch_active_jobs(client_id, character_id)
+            # (emm1516) MIT den abgelieferten: derselbe eine Abruf, nur mit
+            # `include_completed` - `blaupausen_in_jobs` braucht sie fuer
+            # die Originale, die gerade aus einem Job zurueck sind.
+            jobs = fetch_active_jobs(client_id, character_id,
+                                     include_delivered=True)
         except Exception as _e:
             # Englisch, weil de_scan jede deutsche Zeichenkette zaehlt
             # (Logtext, nie Oberflaeche).
@@ -1689,7 +1890,7 @@ def fetch_character_roles(client_id: str, character_id: int) -> set:
     usw. sind Standort-Einschraenkungen, die die Corp-Endpunkte nicht
     freischalten."""
     url = f"{config.ESI_BASE}/characters/{character_id}/roles/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=30)
     r.raise_for_status()
     return set((r.json() or {}).get("roles") or [])
@@ -1699,7 +1900,7 @@ def fetch_character_location(client_id: str, character_id: int) -> dict:
     """Wo ist der Charakter? {solar_system_id, station_id?, structure_id?}
     (station/structure nur, wenn angedockt). Braucht LOCATION_SCOPE (emm313)."""
     url = f"{config.ESI_BASE}/characters/{int(character_id)}/location/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=20)
     r.raise_for_status()
     return r.json() or {}
@@ -1726,7 +1927,7 @@ def fetch_corporation_assets(client_id: str, character_id: int,
     Das Datenalter wird unter der corporation_id gemerkt - so kann der
     virtuelle Bestand sie wie einen Charakter behandeln."""
     base = f"{config.ESI_BASE}/corporations/{int(corporation_id)}/assets/"
-    rows, first = _get_alle_seiten(base, _auth_headers(client_id, character_id))
+    rows, first = _get_alle_seiten(base, _kopf_spaet(client_id, character_id))
     _record_assets_meta(int(corporation_id), first)
     return rows
 
@@ -1736,7 +1937,7 @@ def fetch_corporation_divisions(client_id: str, character_id: int,
     """Rohe Antwort von /divisions/ ({"hangar": [...], "wallet": [...]}).
     Rolle: Director. Namen aufloesen macht corp.division_namen."""
     url = f"{config.ESI_BASE}/corporations/{int(corporation_id)}/divisions/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=30)
     r.raise_for_status()
     return r.json() or {}
@@ -1752,7 +1953,9 @@ def fetch_corporation_blueprints(client_id: str, character_id: int,
     Material dort."""
     from . import corp as _corp
     base = f"{config.ESI_BASE}/corporations/{int(corporation_id)}/blueprints/"
-    rows, _ = _get_alle_seiten(base, _auth_headers(client_id, character_id))
+    rows, _erste1522 = _get_alle_seiten(
+        base, _kopf_spaet(client_id, character_id))
+    _blaupausen_stand_merken("corp", corporation_id, _erste1522)   # emm1522
     gewaehlt = (set(_corp.divisions_bereinigt(divisions))
                 if divisions is not None else None)
     out = []
@@ -1786,9 +1989,11 @@ def fetch_corporation_jobs(client_id: str, character_id: int,
     """Industrie-Jobs der Corp in DERSELBEN Form wie fetch_active_jobs.
     Rolle: Factory_Manager. Paginiert (X-Pages)."""
     base = f"{config.ESI_BASE}/corporations/{int(corporation_id)}/industry/jobs/"
-    rows, _ = _get_alle_seiten(
-        base, _auth_headers(client_id, character_id),
+    rows, _erste = _get_alle_seiten(
+        base, _kopf_spaet(client_id, character_id),
         params={"include_completed": "true" if include_delivered else "false"})
+    _record_jobs_meta(corporation_id, _erste)                # emm1585
+    _abgebrochen_merken(rows)                                # emm1647
     allowed = ("active", "paused", "ready") + \
         (("delivered",) if include_delivered else ())
     out = []
@@ -1831,7 +2036,7 @@ def fetch_industry_jobs(client_id: str, character_id: int) -> dict:
     {"manufacturing": n, "reaction": n, "science": n}. Für freie Slots
     (frei = max − belegt)."""
     url = f"{config.ESI_BASE}/characters/{character_id}/industry/jobs/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                      params={"include_completed": "false"}, timeout=30)
     r.raise_for_status()
     out = {"manufacturing": 0, "reaction": 0, "science": 0}
@@ -1855,7 +2060,7 @@ def fetch_industry_jobs(client_id: str, character_id: int) -> dict:
 def fetch_skills(client_id: str, character_id: int) -> dict:
     """Return {skill_id: level} using the current (active) level for each skill."""
     url = f"{config.ESI_BASE}/characters/{character_id}/skills/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id), timeout=30)
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id), timeout=30)
     r.raise_for_status()
     out = {}
     for s in r.json().get("skills", []):
@@ -1870,7 +2075,7 @@ def fetch_standings(client_id: str, character_id: int) -> list:
     """Return [{from_id, from_type, standing}] – the character's personal
     (unmodified) standings, which is exactly what the broker fee uses."""
     url = f"{config.ESI_BASE}/characters/{character_id}/standings/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id), timeout=30)
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id), timeout=30)
     r.raise_for_status()
     return r.json()
 
@@ -2005,7 +2210,11 @@ def fetch_structure_orders_full(client_id: str, character_id: int, structure_id:
 
     def fold(orders):
         for o in orders:
-            b = book.setdefault(o["type_id"], {"sell": [], "buy": [], "ids": {}})
+            b = book.setdefault(o["type_id"], {"sell": [], "buy": [], "ids": {},
+                                               "buy_mind": []})
+            if o["is_buy_order"]:       # emm1675: (Preis, Stueck, mindestens)
+                b["buy_mind"].append((o["price"], o["volume_remain"],
+                                      int(o.get("min_volume") or 1)))
             (b["buy"] if o["is_buy_order"] else b["sell"]).append(
                 (o["price"], o["volume_remain"]))
             # order_id -> Preis (emm322): das Order-Update erkennt daran die
@@ -2482,7 +2691,7 @@ def assets_at_locations(client_id: str, character_id: int,
     verknüpfte Strukturen) macht das den Unterschied zwischen N und N x M
     vollen ESI-Paginierungen. Braucht den Assets-Scope."""
     base = f"{config.ESI_BASE}/characters/{character_id}/assets/"
-    headers = _auth_headers(client_id, character_id)
+    headers = _kopf_spaet(client_id, character_id)
     first = _get_with_retry(base, params={"page": 1}, headers=headers, timeout=30)
     first.raise_for_status()
     _record_assets_meta(character_id, first)
@@ -2532,13 +2741,79 @@ def assets_at_location(client_id: str, character_id: int, location_id: int) -> d
 # sicher darunter und halten die Zahlen trotzdem frisch.
 # NICHT auf Platte: bei einem Neustart lieber einmal frisch holen, als mit
 # einem alten Stand zu rechnen, dessen Alter niemand sieht.
+# AUSNAHME seit 20.12.2026 (emm1503, Nutzer: "Ja, alle drei bauen"): die
+# Marktpreise (/markets/prices/) merken ihren LETZTEN GUTEN Stand auf der
+# Platte - benutzt wird er AUSSCHLIESSLICH, wenn der frische Abruf scheitert,
+# nie statt eines Abrufs, und hoechstens MARKTPREISE_STAND_MAX_TAGE alt.
+# Grund: ohne Richtpreise bricht ein Bauplan an einem kleinen Hub ganz ab
+# (s. `market_prices`).
 _TTL_CACHE: dict = {}
 _TTL_SEKUNDEN = 900
+
+# (emm1503) LETZTER GUTER STAND DER MARKTPREISE.
+# Wie alt der Stand hoechstens sein darf: CCP rechnet die Richtpreise taeglich
+# neu, sie bewegen sich langsam - eine Woche ist naeher an der Wahrheit als
+# der bisherige Rueckfall (Hub-Preise als Basis der Jobkosten, kein Preis
+# fuer Material ohne Sell-Order).
+MARKTPREISE_STAND_MAX_TAGE = 7
+# Eine echte Antwort hat rund 8'000 Richtpreise. Weniger als das hier ist
+# eine abgeschnittene Antwort - die wird weder gemerkt noch benutzt.
+MARKTPREISE_STAND_MIN = 1000
+# Nach einem Fehlschlag so lange NICHT erneut anfragen: der Abruf wartet bis
+# zu 60 s auf eine Antwort, und jedes Oeffnen eines Bauplans fragt ihn an.
+MARKTPREISE_SPERRE_SEK = 60
+_MP_SPERRE = {"bis": 0.0}
 
 
 def cache_leeren() -> None:
     """Vorgehaltene Listen verwerfen - fuer "Alles aktualisieren"."""
     _TTL_CACHE.clear()
+    _MP_SPERRE["bis"] = 0.0             # (emm1503) sofort wieder anfragen
+
+
+def _marktpreise_datei() -> str:
+    import os as _os
+    return _os.path.join(config.app_data_dir(), "market_prices_last.json")
+
+
+def _marktpreise_merken(erg) -> None:
+    """Den frisch geholten Stand auf die Platte legen (emm1503). Fehler dabei
+    sind nie ein Grund, den Abruf scheitern zu lassen."""
+    adj = (erg or {}).get("adjusted") or {}
+    if len(adj) < MARKTPREISE_STAND_MIN:
+        return
+    try:
+        import json as _json
+        import os as _os
+        _pfad = _marktpreise_datei()
+        _tmp = _pfad + ".tmp"
+        with open(_tmp, "w", encoding="utf-8") as _f:
+            _json.dump({"ts": time.time(), "adjusted": adj,
+                        "average": erg.get("average") or {}}, _f)
+        _os.replace(_tmp, _pfad)
+    except Exception:
+        pass
+
+
+def _marktpreise_rueckfall(jetzt=None):
+    """Der letzte gute Stand von der Platte - oder None, wenn es keinen gibt,
+    er zu alt oder unvollstaendig ist (emm1503). Traegt "alt": True und
+    "stand" (Zeitpunkt), damit der Aufrufer weiss, dass er NICHT frisch ist."""
+    try:
+        import json as _json
+        with open(_marktpreise_datei(), encoding="utf-8") as _f:
+            _d = _json.load(_f)
+        _ts = float(_d.get("ts") or 0)
+        _adj = {int(k): float(v) for k, v in (_d.get("adjusted") or {}).items()}
+        _avg = {int(k): float(v) for k, v in (_d.get("average") or {}).items()}
+    except Exception:
+        return None
+    _jetzt = time.time() if jetzt is None else jetzt
+    if len(_adj) < MARKTPREISE_STAND_MIN:
+        return None
+    if (_jetzt - _ts) > MARKTPREISE_STAND_MAX_TAGE * 86400:
+        return None
+    return {"adjusted": _adj, "average": _avg, "alt": True, "stand": _ts}
 
 
 def _ttl_geholt(schluessel, hole):
@@ -2606,8 +2881,26 @@ def system_info(system_id: int) -> dict:
     # Struktur-Dialog fuellt daraus die Stationsauswahl, damit niemand eine
     # ID abtippen oder einen Ingame-Link kopieren muss.
     return {"name": d.get("name", str(system_id)),
-            "security": float(d.get("security_status", 1.0)),
+            # (emm1795) keine Angabe = None, nie still Highsec
+            "security": (None if d.get("security_status") is None
+                         else float(d["security_status"])),
             "stations": [int(x) for x in (d.get("stations") or [])]}
+
+
+def system_id_von_name(name: str):
+    """System-NAME -> ID (oeffentlich). None = EVE kennt den Namen nicht;
+    keine Antwort wirft, damit der Aufrufer es spaeter noch einmal versucht."""
+    name = (name or "").strip()
+    if not name:
+        return None
+    r = _session.post(f"{config.ESI_BASE}/universe/ids/",
+                      params={"datasource": "tranquility"},
+                      json=[name], timeout=20)
+    r.raise_for_status()
+    for e in (r.json() or {}).get("systems") or []:
+        if (e.get("name") or "").strip().lower() == name.lower():
+            return int(e["id"])
+    return None
 
 
 def market_prices() -> dict:
@@ -2628,8 +2921,31 @@ def market_prices() -> dict:
     gerechnete Summe darf nicht aussehen wie eine orderbuch-genaue.
 
     Bis zu 15 Minuten vorgehalten - s. _TTL_CACHE oben.
+
+    SCHEITERT DER ABRUF (emm1503, nachgestellt 20.12.2026): der letzte gute
+    Stand von der Platte kommt zurueck ("alt": True). Vorher gab es dann gar
+    keine Richtpreise - und der Bauplan-Dialog merkte sich das Leere bis zum
+    Neustart; ein Plan an einem kleinen Hub ging in der ganzen Sitzung nicht
+    mehr auf. Gibt es keinen brauchbaren Stand, fliegt der Fehler wie bisher.
+    Nach einem Fehlschlag wird MARKTPREISE_SPERRE_SEK lang nicht erneut
+    angefragt.
     """
-    return _ttl_geholt("market_prices", _market_prices_frisch)
+    if time.time() >= _MP_SPERRE["bis"]:
+        try:
+            return _ttl_geholt("market_prices", _market_prices_frisch)
+        except Exception:
+            _MP_SPERRE["bis"] = time.time() + MARKTPREISE_SPERRE_SEK
+            _alt = _marktpreise_rueckfall()
+            if _alt is None:
+                raise
+            logging.getLogger(__name__).warning(
+                "market prices: request failed, using the stored state")
+            return _alt
+    _stand = _marktpreise_rueckfall()
+    if _stand is None:
+        raise requests.exceptions.ConnectionError(
+            "market prices: last request failed, retrying shortly")
+    return _stand
 
 
 def _market_prices_frisch() -> dict:
@@ -2647,7 +2963,9 @@ def _market_prices_frisch() -> dict:
         av = e.get("average_price")
         if av is not None:
             avg[_tid] = float(av)
-    return {"adjusted": adj, "average": avg}
+    _erg1503 = {"adjusted": adj, "average": avg}
+    _marktpreise_merken(_erg1503)       # (emm1503) letzter guter Stand
+    return _erg1503
 
 
 def adjusted_prices() -> dict:
@@ -2682,7 +3000,7 @@ def fetch_planets(client_id: str, character_id: int) -> list:
     """Kolonien des Charakters: [{planet_id, planet_type, solar_system_id,
     num_pins, last_update, upgrade_level}]. Braucht config.PI_SCOPE."""
     url = f"{config.ESI_BASE}/characters/{int(character_id)}/planets/"
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=30)
     r.raise_for_status()
     return r.json() or []
@@ -2697,7 +3015,7 @@ def fetch_planet_detail(client_id: str, character_id: int,
     schematic_id (was eine Fabrik herstellt). Braucht config.PI_SCOPE."""
     url = (f"{config.ESI_BASE}/characters/{int(character_id)}"
            f"/planets/{int(planet_id)}/")
-    r = _get_with_retry(url, headers=_auth_headers(client_id, character_id),
+    r = _get_with_retry(url, headers=_kopf_spaet(client_id, character_id),
                         timeout=30)
     r.raise_for_status()
     return r.json() or {}

@@ -241,8 +241,16 @@ def gebaute_runs(plan, zuordnung=None, extra=None, delivered_jobs=None,
     """
     aus_jobs, aus_haken = {}, {}
     _pid = (plan or {}).get("id")
+    # (emm1647) Jobs, deren Ware schon im eingefrorenen Bestand steckt, sind
+    # kein Fortschritt - dieselbe Regel wie im Run planner.
+    from .ui.mw_helpers import jobs_drin_von as _jdv1647, ohne_jobs as _ohj1647
+    _drin1647 = _jdv1647((plan or {}).get("frozen"))
+    delivered_jobs = (None if delivered_jobs is None
+                      else _ohj1647(delivered_jobs, _drin1647))
     for _j, e in (zuordnung or {}).items():
         if str((e or {}).get("plan_id")) != str(_pid):
+            continue
+        if _drin1647 and str(_j).isdigit() and int(_j) in _drin1647:
             continue
         try:
             t = int(e.get("type_id") or 0)
@@ -489,8 +497,213 @@ def zuteilbare_jobs(jobs, plaene, vergeben, fremde_bauer=None):
     return treffer, offen
 
 
+def inv_rest_je_plan(plaene, jobs=None, bp_von=None, mats_von=None,
+                     iso_ts=None):
+    """{Plan-Id (Text): {Material: Stueck}} - was jeder eingefrorene Plan an
+    Datacores und Decryptoren WIRKLICH noch braucht (emm1831).
+
+    NUTZER 29.12.2026: "Shopping List zeigt Decryptoren und Datacores ...
+    Stock locations allerdings sagt ich brauche nichts zu kaufne". GEMESSEN:
+    413 + 113 Augmentation Decryptor gebraucht, 465 da - die Seite zaehlte 0,
+    weil beide Plaene schon irgendetwas gebaut hatten (emm465: "wer baut, hat
+    seine Kopien"). Seit emm1641 merkt sich jeder Plan beim Oeffnen selbst,
+    was seine Invention noch verlangt (`inv_rest_stand`, Fehlschlaege drin) -
+    dieselbe Zahl, die Einkaufsliste und Reservierungen nehmen.
+
+    Nur ein Stand DIESES Einfrierens zaehlt; sonst fehlt der Plan im Ergebnis
+    und es bleibt bei der alten Regel. Mit `jobs` (alle ESI-Jobs), `bp_von`
+    (Item -> Blaupause) und `mats_von` (Blaupause, Plan -> [(Material, Stueck
+    je Versuch)]) kommt dazu, was seit dem Stand geschah: gestartete Versuche
+    sind bezahlt, fehlgeschlagene braucht der Plan noch einmal. Erfinden zwei
+    Plaene dasselbe, nimmt der vordere den gestarteten Job.
+
+    (emm1866) SOLANGE EINE INVENTION-RUNDE LAEUFT, gilt die Zahl der Shopping
+    list (`runde`): Fehlschlaege kauft sie erst nach der Runde nach (Nutzer
+    28.12.2026, emm1782), diese Seite nannte sie sofort. Ist die Runde durch,
+    zaehlt wieder alles - auch wenn der Plan seither zu war. Die Reservierung
+    haelt das Material unveraendert von Anfang an fest."""
+    from .ui.mw_helpers import MainWindowHelpers as _MH
+    aus, vergeben = {}, set()
+    for p in plaene or []:
+        st = (p or {}).get("inv_rest_stand")
+        fz = (p or {}).get("frozen") or {}
+        if not isinstance(st, dict) or not fz.get("ts"):
+            continue
+        try:
+            if float(st.get("frozen_ts")) != float(fz["ts"]):
+                continue
+            rest = {int(m): int(q or 0) for m, q in
+                    (st.get("mats") or {}).items()}
+            start_ab = float(st.get("jobs_ts") or 0)
+            fertig_ab = float(st.get("gel_ts") or start_ab)
+            rd = st.get("runde") if isinstance(st.get("runde"), dict) else None
+            runde = {int(m): int(q or 0) for m, q in
+                     ((rd or {}).get("mats") or {}).items()}
+            offen = int((rd or {}).get("offen") or 0)
+            runde_ts = float((rd or {}).get("gel_ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        laeuft = geliefert = False
+        bps = ({int(bp_von(t) or 0) for t in _MH.plan_baut_items(p)}
+               if jobs and bp_von and mats_von and iso_ts else set())
+        for j in (jobs or ()) if bps else ():
+            try:
+                bp, runs = int(j.get("product_type_id") or 0), int(
+                    j.get("runs") or 0)
+                if int(j.get("activity_id") or 0) != 8 or bp not in bps:
+                    continue
+                jid, n, fehl = j.get("job_id"), 0, 0
+                start = iso_ts(j.get("start_date"))
+                if (start is not None and start > start_ab
+                        and jid not in vergeben):
+                    vergeben.add(jid)
+                    n = runs
+                    offen -= runs
+                ende = iso_ts(j.get("completed_date"))
+                laeuft |= j.get("status") in ("active", "ready", "paused")
+                if j.get("status") == "delivered" and ende is not None:
+                    geliefert |= ende > runde_ts
+                    if ende > fertig_ab:
+                        fehl = max(0, runs - int(j.get("successful_runs") or 0))
+            except (TypeError, ValueError):
+                continue
+            if n or fehl:
+                for m, q in mats_von(bp, p) or ():
+                    m, q = int(m), int(q)
+                    rest[m] = rest.get(m, 0) + q * (fehl - n)
+                    if m in runde:
+                        runde[m] -= q * n
+        if rd and (laeuft or offen > 0 or not geliefert):
+            rest = runde
+        aus[str(p.get("id"))] = {m: max(0, q) for m, q in rest.items()}
+    return aus
+
+
+def jobs_nicht_im_hangar(jobs_je, jobs_ts, hangar_ts, iso_ts, jetzt):
+    """{job_id}, deren Ware der gelesene Hangar SICHER noch nicht zeigt
+    (emm1831): laufend, fertig und nicht abgeholt oder erst nach dem Hangar-
+    Stand abgeliefert. `jobs_je` {Charakter/Corp: [Jobs]}, die Staende je
+    Charakter/Corp als Zeitpunkt. Ist unklar, ob der Hangar die Ware schon
+    kennt (Job-Liste aelter als der Hangar), fehlt der Job hier."""
+    aus = set()
+    for k, js in (jobs_je or {}).items():
+        liste, hangar = (jobs_ts or {}).get(k), (hangar_ts or {}).get(k)
+        for j in js or ():
+            ende = iso_ts(j.get("completed_date") or j.get("end_date"))
+            if ende is None or j.get("job_id") is None:
+                continue
+            if j.get("status") == "delivered":
+                drin = hangar is None or ende <= hangar
+            else:
+                drin = (ende <= jetzt and (liste is None or hangar is None
+                                           or liste < hangar))
+            if not drin:
+                aus.add(int(j["job_id"]))
+    return aus
+
+
+def verbrauch_nach_hangar(plaene, jobs, nach_stand, zuordnung, basis_fn,
+                          recipes=None, umstritten=None):
+    """{Material: Stueck}, die im Spiel schon verbraucht sind, die EVEs
+    Hangar-Liste aber noch zeigt (emm1849) - dieselbe Regel wie im Bauplan
+    (`_verbrauch_nach_stand`, emm1647).
+
+    GEFUNDEN 29.12.2026 (zwei Plaene, alles gekauft, sieben Jobs gestartet):
+    hier stand die BASISmenge des Rezepts (ohne ME, `lag_verbrauch`), der
+    Bedarf fiel durch denselben Job aber nur um die Menge MIT ME. Die
+    Differenz stand als Fehlbetrag auf "Copy shopping list" (Vanadium 108,
+    Nitrogen Fuel Block 15 ...), waehrend Bauplan und Shopping list 0
+    zeigten. Ausserdem galt der AELTESTE Hangar aller Charaktere fuer jeden
+    Job - auch wenn der eigene Hangar den Verbrauch laengst zeigte.
+
+      * Job eines Plans: genau das, was sein Start aus dem Restbedarf nahm
+        (`restbedarf_map` mit und ohne ihn) - so aendert ein Start die
+        Fehlmenge um kein Stueck;
+      * Runs ueber den Plan hinaus und Jobs ohne Zuordnung, deren Item ein
+        Plan baut: der Anteil aus dessen Mengen;
+      * alles andere: `basis_fn(item, activity)` je Run (Regel 3).
+    `nach_stand` = {job_id} nach dem Hangar-Stand des Besitzers
+    (`mw_helpers.jobs_nach_stand`), `zuordnung` =
+    `store.job_zuordnung_details()`. Rein."""
+    import math as _m
+    from .ui.mw_helpers import (MainWindowHelpers as _MH, jobs_drin_von,
+                                restbedarf_map)
+    ids = {int(j) for j in (nach_stand or ())}
+    aus, mein, gesehen = {}, {}, set()
+    if not ids:
+        return aus
+    karten = {}
+    for p in plaene or []:
+        snap = ((p or {}).get("frozen") or {}).get("plan_snapshot")
+        if not isinstance(snap, dict):
+            continue
+        try:
+            plan = _MH._plan_snapshot_unpack(snap)
+        except Exception:
+            continue
+        karten[str(p.get("id"))] = (
+            p, {int(t): int(r or 0)
+                for t, r in (plan.get("build_runs") or {}).items()},
+            {int(t): v for t, v in (plan.get("build_mats") or {}).items()},
+            plan.get("mengen_regel"), jobs_drin_von(p.get("frozen")))
+
+    def _dazu(mats, runs=1):
+        for m, q in mats or ():
+            if int(q) * runs > 0:
+                aus[int(m)] = aus.get(int(m), 0) + int(q) * runs
+
+    def _anteil(k, t, r):
+        ges = k[1].get(t, 0)
+        return [(int(x[0]), _m.ceil(int(x[1]) * r / ges))
+                for x in (k[2].get(t) or ())]
+    zu = {str(j): e for j, e in (zuordnung or {}).items()}
+    for j in jobs or ():
+        try:
+            jid, t = int(j.get("job_id")), int(j.get("product_type_id") or 0)
+            r, akt = int(j.get("runs") or 0), int(j.get("activity_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if jid not in ids or jid in gesehen or r <= 0:
+            continue
+        gesehen.add(jid)
+        pid = str((zu.get(str(jid)) or {}).get("plan_id"))
+        k = karten.get(pid) if akt in (1, 9, 11) else None
+        if k and k[1].get(t, 0) > 0 and k[2].get(t) and jid not in k[4]:
+            _e = mein.setdefault(pid, (set(), {}))
+            _e[0].add(jid)
+            _e[1][t] = _e[1].get(t, 0) + r
+            continue
+        k = next((x for x in karten.values() if akt in (1, 9, 11)
+                  and x[1].get(t, 0) > 0 and x[2].get(t)), None)
+        if k:
+            _dazu(_anteil(k, t, r))
+        else:
+            _dazu(basis_fn(t, akt), r)
+    for pid, (jids, runs) in mein.items():
+        p, br, bm, regel, _drin = k = karten[pid]
+
+        def _gebaut(ohne):
+            return gebaute_runs(
+                p, {j: e for j, e in zu.items()
+                    if not (ohne and j.isdigit() and int(j) in jids)}, None,
+                delivered_jobs=[x for x in jobs or () if not (
+                    ohne and int(x.get("job_id") or 0) in jids)],
+                recipes=recipes, umstritten=umstritten,
+                frozen_ts=(p.get("frozen") or {}).get("ts"), plan_runs=br)
+        mit, ohne = _gebaut(False), _gebaut(True)
+        nachher = restbedarf_map(br, bm, mit, regel)[1]
+        for m, q in restbedarf_map(br, bm, ohne, regel)[1].items():
+            _dazu([(m, q - nachher.get(m, 0))])
+        for t, r in runs.items():
+            mehr = r - (min(br[t], mit.get(t, 0)) - min(br[t], ohne.get(t, 0)))
+            if mehr > 0:
+                _dazu(_anteil(k, t, mehr))
+    return aus
+
+
 def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
-                        delivered_jobs=None, recipes=None, umstritten=None):
+                        delivered_jobs=None, recipes=None, umstritten=None,
+                        inv_rest=None):
     """{type_id: [(plan_label, menge)]} - was die NOCH OFFENEN Runs der
     uebergebenen Plaene an Material brauchen (Zutaten aller Bau-Schritte +
     Datacores/Decryptoren), aus dem eingefrorenen Schnappschuss.
@@ -554,8 +767,19 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
     Wird keiner der drei Parameter uebergeben, verhaelt sich die Funktion
     exakt wie vorher (reines `zuordnung`/`extra`).
     """
-    from .ui.mw_helpers import MainWindowHelpers as _MH, restbedarf_map
+    from .ui.mw_helpers import (MainWindowHelpers as _MH, offener_bedarf,
+                                restbedarf_map, sh_stand_gilt)
+    # (emm1863) EINGEPLANTE TEILE SIND WEG (verkauft, von Hand verbaut): was
+    # ein Plan selbst baut, meldet er hier sonst nie (emm527) - die Shopping
+    # list verlangte 13'265 Fuel Blocks, diese Seite 0. Sagt die eigene Liste
+    # des Bauplans "das fehlt", zaehlt das Teil hier mit.
+    _fehlt1863 = {int(t) for p in plaene or []
+                  if sh_stand_gilt((p or {}).get("einkauf_stand"))
+                  for t, z in p["einkauf_stand"]["zeilen"].items()
+                  if len(z) > 1 and (z[1] or 0) > 0}
     _umstritten626 = umstritten if umstritten is not None else umstrittene_tids(plaene)
+    if inv_rest is None:
+        inv_rest = inv_rest_je_plan(plaene)                  # emm1831
     out = {}
     for p in plaene or []:
         snap = ((p or {}).get("frozen") or {}).get("plan_snapshot")
@@ -574,9 +798,29 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
             umstritten=_umstritten626,
             frozen_ts=((p.get("frozen") or {}).get("ts")),
             plan_runs=_runs)
+        # (emm1806) Vorstufen, die der Plan nicht mehr braucht (ihre
+        # Verbraucher laufen schon, mit Teilen eines anderen Plans): ihr
+        # Material ist kein Bedarf mehr - dieselbe Regel wie beim Anspruch.
+        _gebaut = _MH.belegt_mit_unnoetigen(p, plan, _gebaut)[0]
         _mats = {int(t): v for t, v in (plan.get("build_mats") or {}).items()}
         rem, summe = restbedarf_map(_runs, _mats, _gebaut,
                                     plan.get("mengen_regel"))
+        # (emm1863) ZUSATZ-RUNS ("+8 to run", `nachlauf_ziel`): die Shopping
+        # list rechnet ihr Material mit (`_restbedarf_mit_nachlauf`), hier
+        # fehlte es. Schon gestartete zaehlen nicht mehr.
+        _extra1863 = {}
+        _nz1863 = p.get("nachlauf_ziel") or {}
+        if _nz1863 and _nz1863.get("seit") == (p.get("frozen") or {}).get("ts"):
+            for _t, _z in (_nz1863.get("runs") or {}).items():
+                _t = int(_t)
+                _n = int(_z or 0) - max(_runs.get(_t, 0), _gebaut.get(_t, 0))
+                if _n > 0 and _runs.get(_t, 0) > 0:
+                    _extra1863[_t] = _n
+        for _m, _q in (offener_bedarf(
+                _runs, _mats, {_t: _r - _extra1863.get(_t, 0)
+                               for _t, _r in _runs.items()},
+                plan.get("mengen_regel")) if _extra1863 else {}).items():
+            summe[int(_m)] = summe.get(int(_m), 0) + int(_q)
         # WAS DIESER PLAN SELBST BAUT, MELDET ER NICHT (emm527 (a)+(b)):
         # je Plan, nicht mehr global ueber alle. Ein Plan, der dasselbe Teil
         # ZUKAUFT, meldet seinen Bedarf weiter - genau sein R.A.M.-Fall.
@@ -593,7 +837,7 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
                 continue
         _made1442 = plan.get("build_made") or {}
         for _sb in list(summe):
-            if int(_sb) in _tk1442:
+            if int(_sb) in _tk1442 or int(_sb) in _fehlt1863:
                 _r1442 = int(_runs.get(int(_sb), 0) or 0)
                 try:
                     _je1442 = max(1, int(_made1442.get(int(_sb), 0) or 0)
@@ -601,7 +845,8 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
                 except (TypeError, ValueError):
                     _je1442 = 1
                 _rest1442 = (int(summe[_sb])
-                             - int(rem.get(int(_sb), 0) or 0) * _je1442)
+                             - (int(rem.get(int(_sb), 0) or 0)
+                                + _extra1863.get(int(_sb), 0)) * _je1442)
                 if _rest1442 > 0:
                     summe[_sb] = _rest1442
                     continue
@@ -637,7 +882,14 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
         import math as _math
         if _gebaut:
             _anteil = 0.0
-        for feld in ("inv_buy", "inv_stock_used"):
+        # (emm1831) hat der Plan seinen Rest selbst gemerkt, gilt der - die
+        # Schaetzung oben ist nur noch der Rueckfall.
+        _rest1831 = inv_rest.get(str(p.get("id")))
+        for m, q in (_rest1831 or {}).items():
+            if q > 0:
+                summe[int(m)] = summe.get(int(m), 0) + int(q)
+        for feld in (("inv_buy", "inv_stock_used")
+                     if _rest1831 is None else ()):
             for m, q in (plan.get(feld) or {}).items():
                 try:
                     _q = _math.ceil(int(q or 0) * _anteil)
@@ -649,6 +901,92 @@ def bedarf_aus_plaenen(plaene, zuordnung=None, extra_runs=None, out_qty=None,
             if q > 0:
                 out.setdefault(int(m), []).append((label, int(q)))
     return out
+
+
+def unklare_jobs_abzug(offen, plaene, bedarf_fn, extra=None, fremd=None):
+    """JOBS, DIE ZU MEHREREN PLAENEN PASSEN, EINMAL ABZIEHEN (emm1861) ->
+    {Material: Stueck} fuer die Ansicht ueber ALLE Plaene.
+
+    Dieselbe Regel wie in der Shopping list (`mw_helpers.sh_jobs_abzug`):
+    wessen Job es ist, ist ueber alle Plaene zusammen egal - abgezogen wird
+    das Wenigste, was er sparen kann (`mw_helpers.jobs_ersparnis`, Regel 3).
+    `offen` = die nicht zugeordneten Jobs, `bedarf_fn(Plan, extra)` = der
+    Bedarf dieses einen Plans, wenn ihm die Runs in `extra` {Plan-id: {Teil:
+    Runs}} schon gehoeren. Baut noch ein Plan das Teil, der hier nicht
+    mitzaehlt (`fremd`), wird nichts abgezogen. Rein."""
+    from .ui.mw_helpers import MainWindowHelpers as _MH, jobs_ersparnis
+    je_teil, gesehen = {}, set()
+    for j in offen or ():
+        try:
+            jid, t, r = (int(j["job_id"]), int(j["product_type_id"]),
+                         int(j.get("runs") or 0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if r <= 0 or jid in gesehen or t in {int(x) for x in fremd or ()}:
+            continue
+        gesehen.add(jid)
+        ts = _MH._iso_job_ts(j.get("start_date"))
+        kand = tuple(str(p.get("id")) for p in plaene or ()
+                     if t in _MH.plan_baut_items(p) and (
+                         ts is None or ts >= float(
+                             (p.get("frozen") or {}).get("ts") or 0)))
+        if kand:
+            d = je_teil.setdefault(t, {})
+            d[kand] = d.get(kand, 0) + r
+    nach_id = {str(p.get("id")): p for p in plaene or ()}
+    dazu = {str(k): dict(v) for k, v in (extra or {}).items()}
+
+    def _summe(pid):
+        return {int(m): sum(int(q) for _l, q in v) for m, v in
+                (bedarf_fn(nach_id[pid], dazu) or {}).items()}
+    vorher, aus = {}, {}
+    for t in sorted(je_teil):
+        for kand, r in sorted(je_teil[t].items()):
+            spart = []
+            for pid in kand:
+                if pid not in vorher:
+                    vorher[pid] = _summe(pid)
+                d = dazu.setdefault(pid, {})
+                vor = d.get(t, 0)
+                d[t] = vor + r
+                jetzt = _summe(pid)
+                # die kleinste Zahl Runs, die schon dasselbe spart: mehr
+                # braucht dieser Plan davon nicht
+                lo, hi = 0, r
+                while lo < hi:
+                    mitte = (lo + hi) // 2
+                    d[t] = vor + mitte
+                    if _summe(pid) == jetzt:
+                        hi = mitte
+                    else:
+                        lo = mitte + 1
+                d[t] = vor + r
+                spart.append((lo, {m: vorher[pid].get(m, 0) - jetzt.get(m, 0)
+                                   for m in set(vorher[pid]) | set(jetzt)}))
+                vorher[pid] = jetzt
+            for m, q in jobs_ersparnis(spart, r).items():
+                aus[m] = aus.get(m, 0) + q
+    return aus
+
+
+def bedarf_minus(bedarf, abzug):
+    """`bedarf` {Material: [(Plan, Stueck)]} minus `abzug` {Material: Stueck}
+    (emm1861) - genommen vom groessten Posten zuerst, nie unter 0. Neue
+    Listen, die alten bleiben. Rein."""
+    aus = {}
+    for m, posten in (bedarf or {}).items():
+        rest = int((abzug or {}).get(int(m), 0) or 0)
+        neu = [[lb, int(q)] for lb, q in posten]
+        for e in sorted(neu, key=lambda x: -x[1]):
+            if rest == 0:
+                break
+            n = min(e[1], rest)
+            e[1] -= n
+            rest -= n
+        neu = [(lb, q) for lb, q in neu if q > 0]
+        if neu:
+            aus[m] = neu
+    return aus
 
 
 def plaene_fuer_lagerorte(settings):
@@ -697,7 +1035,7 @@ def passt(name, begriffe):
 
 def baum(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
          bedarf=None, nur_tids=None, begriffe=None, lag=None,
-         fremd_abzug=None, eigen_schutz=None):
+         fremd_abzug=None, eigen_schutz=None, fehlt_je=None):
     """Zeilen -> Baum fuer die Anzeige, Item zuerst (Nutzer: "Item zuerst").
 
     -> [{"tid", "name", "menge", "bedarf": [(plan, menge)], "short": n,
@@ -730,7 +1068,12 @@ def baum(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
     wird vom Bestand abgezogen, was laut `lag` schon weg ist, bevor
     verglichen wird - NUR fuer den Vergleich, `menge` in der Anzeige bleibt
     der ehrliche ESI-Wert (Regel 8, Nutzer soll sehen, was ESI wirklich
-    meldet)."""
+    meldet).
+
+    `fehlt_je` (emm1869, `fehlt_aus_listen`): {tid: Stueck} - was laut den
+    Einkaufslisten der Bauplaene fehlt. Dann gilt DIESE Zahl, und hier wird
+    nichts mehr gerechnet: Stock locations und Shopping list koennen sich
+    nicht mehr widersprechen."""
     bedarf = bedarf or {}
     lag = lag or {}
     agg = {}
@@ -795,13 +1138,12 @@ def baum(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
         # reservierte, nie eingefrorene Plaene fehlten der Seite komplett.
         # DIESELBE faire Aufteilung wie bestand_nach_reservierungen
         # (mw_helpers): verfuegbar = max(Basis - fremd, min(eigen, Basis)).
-        _basis789 = it_menge - int(lag.get(tid, 0) or 0)
-        _fr789 = int((fremd_abzug or {}).get(tid, 0) or 0)
-        _ei789 = int((eigen_schutz or {}).get(tid, 0) or 0)
-        _verfuegbar = max(0, max(_basis789 - _fr789, min(_ei789, _basis789)))
+        _verfuegbar = verfuegbar(it_menge, lag.get(tid), (fremd_abzug or
+                                 {}).get(tid), (eigen_schutz or {}).get(tid))
         out.append({"tid": tid, "name": namen.get(tid, f"#{tid}"),
                     "menge": it_menge, "bedarf": bd,
-                    "short": max(0, ges - _verfuegbar) if bd else 0,
+                    "short": (int(fehlt_je.get(tid, 0)) if fehlt_je is not None
+                              else max(0, ges - _verfuegbar) if bd else 0),
                     # emm770: davon in Behaeltern/Vertraegen - ein Job
                     # im Spiel kann nur den losen Hangar-Anteil nehmen.
                     "verpackt": it_verpackt,
@@ -816,9 +1158,168 @@ def baum(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
             if ges > 0:
                 out.append({"tid": tid, "name": namen.get(tid, f"#{tid}"),
                             "menge": 0, "bedarf": list(bd),
-                            "short": ges, "verpackt": 0, "orte": []})
+                            "short": (ges if fehlt_je is None
+                                      else int(fehlt_je.get(tid, 0))),
+                            "verpackt": 0, "orte": []})
     out.sort(key=lambda x: (0 if x["bedarf"] else 1, -x["short"], x["name"]))
     return out
+
+
+def fehlt_aus_listen(listen, plan_ids, namen, puffer, rechnen):
+    """Was in dieser Ansicht fehlt, aus den Einkaufslisten der Plaene
+    (emm1869) -> {"short": {tid: Stueck ohne Puffer}, "puffer": {tid: (Stueck
+    Puffer, Prozent)}, "plans": {tid: [(Plan, Stueck)]}} - oder None, wenn
+    einem der Plaene seine Liste fehlt (dann rechnet die Seite selbst).
+
+    `listen` = {Plan-id: {"zeilen", "roh", ...}} (`StillerPlan.stand`),
+    `namen` = {Plan-id: Name}, `puffer` = {tid: Prozent}. `rechnen` ist die
+    Rechnung der Shopping list selbst: [(id, Name, Stand)] -> Zeilen
+    (`sh_jobs_abzug` + `sh_plan_zeilen_einfach`)."""
+    if not plan_ids or any(p not in (listen or {}) for p in plan_ids):
+        return None
+    aus = {"short": {}, "puffer": {}, "plans": {}}
+    for r in rechnen([(str(p), namen.get(p) or str(p), listen[p])
+                      for p in plan_ids]):
+        t, mit = int(r["type_id"]), int(r["qty"])
+        roh = sum(int((listen[p].get("roh") or {}).get(t, 0) or 0)
+                  for p in plan_ids)
+        ohne = min(mit, roh) if roh > 0 else mit
+        aus["short"][t] = ohne
+        aus["plans"][t] = list(r["plan_bedarf"])
+        if mit > ohne:
+            aus["puffer"][t] = (mit - ohne, float((puffer or {}).get(t, 0) or 0))
+    return aus
+
+
+def fehlt_erklaeren(items, puffer):
+    """Damit "haben / brauchen" zu "missing" passt (emm1846/emm1869): der
+    Puffer kommt dazu, und `anders` nennt, was die Einkaufsliste anders
+    zaehlt als der Hangar - positiv: laufende Jobs und fertige Teile decken
+    es schon; negativ: es liegt da, ist aber vergeben. Aendert `items`."""
+    for it in items or []:
+        ges = sum(q for _p, q in it.get("bedarf") or [])
+        da = int(it.get("gesamt", it.get("menge")) or 0)
+        it["anders"] = max(0, ges - da) - int(it.get("short") or 0)
+        p = (puffer or {}).get(int(it["tid"]))
+        if p:
+            it["short"], it["puffer"] = int(it["short"]) + p[0], p
+
+
+def verfuegbar(menge, lag=0, fremd=0, eigen=0):
+    """Was von `menge` fuer die Ansicht zaehlt (emm789) - EINE Formel fuer
+    `baum` und `bestand_verfuegbar`."""
+    basis = int(menge or 0) - int(lag or 0)
+    return max(0, max(basis - int(fremd or 0), min(int(eigen or 0), basis)))
+
+
+def bestand_verfuegbar(zeilen, nur_orte=None, lag=None, fremd_abzug=None,
+                       eigen_schutz=None):
+    """{tid: Menge} - der Bestand, gegen den `baum` den Fehlbetrag rechnet,
+    ueber die eingeschalteten Orte (emm1848)."""
+    nur = None if nur_orte is None else {int(o) for o in nur_orte}
+    summe = {}
+    for z in zeilen or []:
+        if nur is not None and int(z.get("ort") or 0) not in nur:
+            continue
+        t = int(z["tid"])
+        summe[t] = summe.get(t, 0) + int(z.get("menge") or 0)
+    return {t: verfuegbar(m, (lag or {}).get(t), (fremd_abzug or {}).get(t),
+                          (eigen_schutz or {}).get(t))
+            for t, m in summe.items()}
+
+
+def erz_schritte(plan):
+    """Die Reprocessing-Schritte eines eingefrorenen Plans (oder [])."""
+    snap = ((plan or {}).get("frozen") or {}).get("plan_snapshot")
+    if not isinstance(snap, dict):
+        return []
+    return list((snap.get("reprocess") or {}).get("schritte") or [])
+
+
+def erz_tids(plaene):
+    """Alle Erze, die diese Plaene verarbeiten (fuer die Namen)."""
+    return {int(s["erz"]) for p in plaene or [] for s in erz_schritte(p)
+            if s.get("erz")}
+
+
+def erz_statt_mineral(plaene, bedarf_je_plan, da, plan_ids=None):
+    """{Plan: {tid: [(Name, Menge)]}} mit dem ERZ statt der Minerale, die
+    der Plan daraus gewinnt (emm1848) - oder None, wenn keiner der gezeigten
+    Plaene Erz verarbeitet.
+
+    GEFUNDEN in den Logiktests vom 29.12.2026 (beide Plaene des Nutzers,
+    frisch eingefroren): `bedarf_aus_plaenen` kennt nur die Zutaten der
+    Bau-Schritte. War das Erz gekauft, aber noch nicht reprocesst, wollte
+    "Giant Shopping List" 66'480'960 Tritanium und sieben weitere Minerale
+    zusaetzlich kaufen, waehrend Einkaufsfenster und Shopping list richtig
+    nichts verlangten; vor dem Einkauf standen die Minerale statt des Erzes
+    da.
+
+    Gerechnet wird mit denselben zwei Funktionen wie im Bauplan
+    (`_erz_bestand_lage` / `_restbedarf_jetzt`). `da` = der verfuegbare
+    Bestand der Ansicht; mehrere Plaene bedienen sich NACHEINANDER daraus,
+    sonst deckte dasselbe Tritanium zwei Plaene."""
+    from . import reprocess
+    nur = None if plan_ids is None else {str(x) for x in plan_ids}
+    gezeigt = [p for p in plaene or []
+               if nur is None or str(p.get("id")) in nur]
+    if not any(erz_schritte(p) for p in gezeigt):
+        return None
+    rest = {int(t): int(q or 0) for t, q in (da or {}).items()}
+    aus = {}
+    for p in gezeigt:
+        je = (bedarf_je_plan or {}).get(p.get("id")) or {}
+        need = {int(t): sum(int(q or 0) for _n, q in l or [])
+                for t, l in je.items()}
+        schritte = erz_schritte(p)
+        if schritte and need:
+            lage = reprocess.schritte_rest_portionen(schritte, need, rest,
+                                                     erz_da=rest)
+            fertig = set(p.get("checked_runplan") or ()) | {
+                k for k, v in lage.items() if int(v[0]) == 0}
+            need = reprocess.rest_anpassen(need, schritte, fertig, teil=lage)
+        name = next((l[0][0] for l in je.values() if l), None) or str(
+            p.get("label") or p.get("item_name") or p.get("id") or "?")
+        aus[p.get("id")] = {t: [(name, q)] for t, q in need.items() if q > 0}
+        for t, q in need.items():
+            rest[t] = max(0, rest.get(t, 0) - q)
+    return aus
+
+
+def puffer_je_item(plaene, bedarf_je_plan, plan_ids=None, vorgabe=0):
+    """{tid: Prozent} - der Puffer ("Buy extra") der Plaene, die ein Material
+    brauchen (emm1846). Brauchen es mehrere mit verschiedenem Puffer, gilt der
+    groesste (Regel 3). `plan_ids` None = alle; `vorgabe` fuer Plaene, die
+    noch keinen eigenen Puffer tragen (vor emm1680 gespeichert)."""
+    aus = {}
+    nur = None if plan_ids is None else {str(x) for x in plan_ids}
+    for p in plaene or []:
+        pid = p.get("id")
+        if nur is not None and str(pid) not in nur:
+            continue
+        wert = p.get("buy_surplus")
+        try:
+            proz = float((vorgabe if wert is None else wert) or 0)
+        except (TypeError, ValueError):
+            proz = 0.0
+        for t in (bedarf_je_plan or {}).get(pid) or {}:
+            aus[int(t)] = max(aus.get(int(t), 0.0), proz)
+    return aus
+
+
+def puffer_drauf(items, prozent):
+    """Den Puffer auf den Fehlbetrag schlagen (emm1846), damit hier dieselbe
+    Zahl steht wie in der Shopping list. Nutzer 29.12.2026 (61/20/14 gegen
+    65/21/15): "hast du das geloest?". Nur was fehlt, bekommt ihn; `puffer`
+    traegt (Stueck, Prozent) fuer die Anzeige. Aendert die Items."""
+    from .ui.mw_helpers import puffer_menge
+    for it in items or []:
+        fehlt = int(it.get("short") or 0)
+        proz = float((prozent or {}).get(int(it["tid"]), 0) or 0)
+        if fehlt <= 0 or proz <= 0:
+            continue
+        mit = puffer_menge(fehlt, proz)
+        it["short"], it["puffer"] = mit, (mit - fehlt, proz)
 
 
 def orte_mit_bestand(zeilen, ort_namen=None):
@@ -853,7 +1354,7 @@ def arten_je_ort(zeilen):
 
 def karten(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
            bedarf=None, nur_tids=None, begriffe=None, nur_orte=None, lag=None,
-           fremd_abzug=None, eigen_schutz=None):
+           fremd_abzug=None, eigen_schutz=None, fehlt_je=None):
     """Dieselben Daten wie `baum`, aber JE ORT gebuendelt - eine Karte je
     Station/Struktur (emm461, Nutzer: "ich haette lieber die Locations als
     Karten ... meistens hat man nur 4-5 Baustrukturen").
@@ -877,7 +1378,8 @@ def karten(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
         zeilen = [z for z in (zeilen or []) if int(z.get("ort") or 0) in _nur]
     b = baum(zeilen, namen, ort_namen, besitzer_namen, behaelter_namen,
              bedarf=bedarf, nur_tids=nur_tids, begriffe=begriffe, lag=lag,
-             fremd_abzug=fremd_abzug, eigen_schutz=eigen_schutz)
+             fremd_abzug=fremd_abzug, eigen_schutz=eigen_schutz,
+             fehlt_je=fehlt_je)
     karten_map = {}
     fehlt_ganz = []
     for it in b:
@@ -1032,7 +1534,97 @@ SCHRUMPF_BAND = 0.1
 SCHRUMPF_BAND_MIN = 10
 
 
-def bestand_schrumpf(neu, stand, jetzt=None):
+# WIE VIEL VON DEM VERSCHWUNDENEN BEI DEN ANDEREN AUFTAUCHEN MUSS, damit es
+# als "nur verschoben" gilt (emm1579). Nicht 100 %: waehrend er schiebt, bauen
+# die Charaktere weiter und verbrauchen Material.
+SCHRUMPF_ANGEKOMMEN = 0.5
+
+
+def schrumpf_bestaetigen(stand, namen):
+    """"Stimmt so" (emm1579): fuer `namen` gilt ab jetzt die kleinere Zahl als
+    bestaetigt - neuer Stand, der alte bleibt unangetastet. Rein."""
+    out = dict(stand or {})
+    for name in (namen or ()):
+        e = out.get(name)
+        if isinstance(e, dict):
+            neu = {k: v for k, v in e.items()
+                   if k not in ("andere", "andere_posten")}
+            neu.update(ok=int(e.get("letzte") or 0), seit=0.0, basis=0)
+            if "menge_jetzt" in neu:
+                neu["menge"] = neu.pop("menge_jetzt")
+            if "posten_jetzt" in neu:
+                neu["posten"] = neu.pop("posten_jetzt")
+            out[name] = neu
+    return out
+
+
+def schrumpf_orte(zeilen):
+    """{Ort: Zeilen} EINES Besitzers - ohne Laderaum, wie die Zaehlung der
+    Schrumpf-Pruefung (emm1579). Schluessel als Text (settings.json)."""
+    aus = {}
+    for z in (zeilen or ()):
+        if "schiff" not in z:
+            k = str(z.get("ort") or 0)
+            aus[k] = aus.get(k, 0) + 1
+    return aus
+
+
+def schrumpf_groesster_ort(vorher, jetzt):
+    """(Ort, Zeilen weniger) mit dem groessten Rueckgang - oder None. Damit
+    sagt der Hinweis, WO es weniger wurde, statt einen Grund zu raten. Rein."""
+    best = None
+    for ort, n in (vorher or {}).items():
+        d = int(n or 0) - int((jetzt or {}).get(ort, 0) or 0)
+        if d > 0 and (best is None or d > best[1]):
+            best = (int(ort), d)
+    return best
+
+
+SCHRUMPF_POSTEN = 60
+
+
+def schrumpf_posten(zeilen, n=SCHRUMPF_POSTEN):
+    """{"type_id": Stueck} der `n` groessten Posten eines Besitzers
+    (emm1582) - klein genug fuer settings.json, gross genug fuer die Frage
+    "ist DASSELBE Material woanders angekommen?". Schluessel als Text."""
+    je = {}
+    for z in (zeilen or ()):
+        try:
+            t, q = int(z.get("tid") or 0), int(z.get("menge") or 0)
+        except (TypeError, ValueError):
+            continue
+        if t > 0 and q > 0:
+            je[t] = je.get(t, 0) + q
+    return {str(t): q for t, q in sorted(je.items(),
+                                         key=lambda x: (-x[1], x[0]))[:n]}
+
+
+def _posten_angekommen(vorher, jetzt, andere_vorher, andere_jetzt):
+    """Anteil 0..1 des Verlorenen, der bei den ANDEREN als dasselbe Item
+    dazukam - oder None ohne Vergleich. Fehlt ein Item in einer vollen
+    Vorher-Liste, gilt ihr kleinster Posten (eher zu wenig angekommen)."""
+    if not vorher or not any(andere_vorher.values()):
+        return None
+
+    def _hat(d, t):
+        if t in d:
+            return int(d[t] or 0)
+        return min(d.values()) if len(d) >= SCHRUMPF_POSTEN else 0
+    weg = da = 0
+    for t, q in vorher.items():
+        v = int(q or 0) - int((jetzt or {}).get(t, 0) or 0)
+        if v <= 0:
+            continue
+        weg += v
+        plus = sum(max(0, int((andere_jetzt.get(n) or {}).get(t, 0) or 0)
+                       - _hat(d, t))
+                   for n, d in andere_vorher.items() if n in andere_jetzt)
+        da += min(v, plus)
+    return (da / float(weg)) if weg else None
+
+
+def bestand_schrumpf(neu, stand, jetzt=None, mengen=None, orte=None,
+                     posten=None):
     """([(Name, vorher, jetzt)], neuer Stand) - WELCHER Abruf war wohl
     unvollstaendig, obwohl ESI keinen Fehler gemeldet hat (emm477).
 
@@ -1062,9 +1654,56 @@ def bestand_schrumpf(neu, stand, jetzt=None):
     - Minuten spaeter, derselbe ESI-Cache, dieselbe gekuerzte Antwort -
     schrieb 582 als `ok` fest. Danach zeigte die Seite Fehlbetraege von
     18 Mio Pyerite und bot den Einkauf an, ohne ein Wort der Warnung.
+
+    `mengen` (emm1579): {Name: Stueck dieses Laufs}. Damit endet der
+    Hinweis, sobald das Material WOANDERS auftaucht: hat der Charakter
+    `v` Stueck verloren und haben alle anderen zusammen mindestens
+    `SCHRUMPF_ANGEKOMMEN` davon dazubekommen, wurde nur verschoben. Nutzer
+    24.12.2026: "viele Leute haben diese fehlermeldung in Stock Locations" -
+    sie stand bis zu zwei Stunden da, auch wenn alles laengst stimmte.
+    Verglichen wird gegen die Summe der anderen VOR dem Einbruch
+    (`andere`). Ohne `mengen` wie bisher.
+    `orte` (emm1579): {Name: `schrumpf_orte`} - gemerkt mit dem bestaetigten
+    Stand, damit der Hinweis den Ort nennen kann.
+    `posten` (emm1582): {Name: `schrumpf_posten`}. Damit zaehlt als
+    angekommen nur DASSELBE Item: vorher liess ein grosser Zukauf eines ganz
+    anderen Materials (20 Mio Tritanium) die Warnung verschwinden, obwohl
+    der Abruf wirklich gekuerzt war. Ohne gemerkte Posten (Stand von vorher)
+    gilt weiter der Vergleich der Stueckzahl.
     """
     warn, out = [], {}
     _alt = stand if isinstance(stand, dict) else {}
+
+    def _zahl(e, feld):
+        try:
+            return int(e[feld])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _andere(name, jetzt_):
+        """Stueck aller ANDEREN: dieses Laufs (fehlt einer: sein letzter
+        Stand) bzw. des vorigen Laufs. None, wenn nichts bekannt ist."""
+        summe, da = 0, False
+        for _n in set(_alt) | set(mengen or {}):
+            if _n == name:
+                continue
+            _e = _alt.get(_n) if isinstance(_alt.get(_n), dict) else {}
+            _w = _zahl(_e, "menge_jetzt")
+            if _w is None:
+                _w = _zahl(_e, "menge")
+            if jetzt_ and _n in mengen:
+                _w = int(mengen[_n] or 0)
+            elif not jetzt_ and _w is None and _n in _alt:
+                return None              # Stand von vor emm1579
+            if _w is not None:
+                summe, da = summe + _w, True
+        return summe if da else None
+
+    def _posten_andere(name):
+        """{Name: Posten} aller ANDEREN beim vorigen Lauf (emm1582)."""
+        return {_n: dict(_e["posten"]) for _n, _e in _alt.items()
+                if _n != name and isinstance(_e, dict)
+                and isinstance(_e.get("posten"), dict)}
     _jetzt = float(jetzt) if jetzt is not None else _time.time()
     for name, n in (neu or {}).items():
         try:
@@ -1090,10 +1729,38 @@ def bestand_schrumpf(neu, stand, jetzt=None):
         except (TypeError, ValueError):
             basis = 0
         _klein = ok >= SCHRUMPF_MIN and n < ok * SCHRUMPF_ANTEIL
+        _mj = (int(mengen[name] or 0)
+               if mengen is not None and name in mengen else None)
+        _ruhig = {"ok": max(n, 0), "letzte": n, "seit": 0.0, "basis": 0}
+        if _mj is not None:
+            _ruhig["menge"] = _mj
+        if orte is not None and name in orte:
+            _ruhig["orte"] = dict(orte[name] or {})
+        if posten is not None and name in posten:
+            _ruhig["posten"] = dict(posten[name] or {})
         if not _klein:
-            out[name] = {"ok": max(n, 0), "letzte": n, "seit": 0.0,
-                         "basis": 0}
+            out[name] = _ruhig
             continue
+        # (emm1579) NUR VERSCHOBEN? Das Material ist bei den anderen da.
+        _vorher = _zahl(e, "andere")
+        if _vorher is None and mengen is not None:
+            _vorher = _andere(name, False)
+        _mv = _zahl(e, "menge")
+        if _mj is not None and _mv is not None and _vorher is not None:
+            _weg = _mv - _mj
+            _dazu = (_andere(name, True) or 0) - _vorher
+            _ja = _weg > 0 and _dazu >= _weg * SCHRUMPF_ANGEKOMMEN
+            if _ja and posten is not None:
+                _av = e.get("andere_posten")
+                if not isinstance(_av, dict):
+                    _av = _posten_andere(name)
+                _ant = _posten_angekommen(e.get("posten"), posten.get(name),
+                                          _av, posten)
+                if _ant is not None:
+                    _ja = _ant >= SCHRUMPF_ANGEKOMMEN
+            if _ja:
+                out[name] = _ruhig
+                continue
         # DIE UHR LAEUFT WEITER, SOLANGE DIE ZAHL IM SELBEN BEREICH BLEIBT
         # (emm762). Bis dahin stand hier "letzte != n -> Uhr zurueck", also
         # ZWEI STUNDEN LANG EXAKT DIESELBE Zeilenzahl. Nutzer 29.10.2026:
@@ -1116,12 +1783,25 @@ def bestand_schrumpf(neu, stand, jetzt=None):
             seit = _jetzt
             basis = n
         if _jetzt - seit >= SCHRUMPF_BESTAETIGUNG_SEK:
-            out[name] = {"ok": max(n, 0), "letzte": n, "seit": 0.0,
-                         "basis": 0}
+            out[name] = _ruhig
         else:
             warn.append((name, ok, n))
             out[name] = {"ok": ok, "letzte": n, "seit": seit,
                          "basis": basis}
+            for _f1579, _w1579 in (("menge", _mv), ("menge_jetzt", _mj),
+                                   ("andere", _vorher),
+                                   ("orte", e.get("orte"))):
+                if _w1579 is not None:
+                    out[name][_f1579] = _w1579
+            if posten is not None:
+                # der Vergleich bleibt der von VOR dem Einbruch
+                for _f1582, _w1582 in (
+                        ("posten", e.get("posten")),
+                        ("posten_jetzt", posten.get(name)),
+                        ("andere_posten", e.get("andere_posten")
+                         or _posten_andere(name))):
+                    if _w1582:
+                        out[name][_f1582] = _w1582
     # Charaktere, die diesmal gar nicht geladen wurden (Fehler), behalten
     # ihren bestaetigten Wert - sonst faellt der naechste zu kleine Abruf
     # nicht mehr auf.
